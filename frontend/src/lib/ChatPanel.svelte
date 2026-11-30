@@ -3,6 +3,7 @@
   import {
     fetchConversation,
     fetchConversationSummaries,
+    fetchGenerationJobs,
     streamAssistantChat,
   } from './assistantApi.ts';
   import type {
@@ -22,6 +23,7 @@
     tool: AssistantToolName;
     status: 'running' | 'complete' | 'error';
     detail: string;
+    jobId: string | null;
   }
 
   interface MessageView extends AssistantConversationMessage {
@@ -93,6 +95,30 @@
     return '';
   }
 
+  function outputJobId(output: unknown): string | null {
+    if (!output || typeof output !== 'object') return null;
+    const job = (output as Record<string, unknown>).job;
+    if (!job || typeof job !== 'object') return null;
+    const id = (job as Record<string, unknown>).id;
+    return typeof id === 'string' ? id : null;
+  }
+
+  function toolJob(tool: ToolView): GenerationJob | undefined {
+    return tool.jobId ? jobs.find((job) => job.id === tool.jobId) : undefined;
+  }
+
+  function toolStatusLabel(tool: ToolView): string {
+    const job = toolJob(tool);
+    if (job) return jobLabels[job.status];
+    if (tool.status === 'complete') return tool.tool === 'generate_music' ? '已登记' : '已完成';
+    return tool.status === 'running' ? '执行中' : '失败';
+  }
+
+  function toolStatusDetail(tool: ToolView): string {
+    const job = toolJob(tool);
+    return job ? job.error || job.status_message || jobLabels[job.status] : tool.detail;
+  }
+
   async function processEvent(event: AssistantSseEvent): Promise<void> {
     switch (event.type) {
       case 'message.start':
@@ -116,7 +142,7 @@
           ...message,
           tools: [
             ...message.tools.filter((tool) => tool.id !== event.tool_call_id),
-            { id: event.tool_call_id, tool: event.tool, status: 'running', detail: '' },
+            { id: event.tool_call_id, tool: event.tool, status: 'running', detail: '', jobId: null },
           ],
         }));
         break;
@@ -125,7 +151,12 @@
           ...message,
           tools: message.tools.map((tool) =>
             tool.id === event.tool_call_id
-              ? { ...tool, status: 'complete', detail: outputDetail(event.output) }
+              ? {
+                  ...tool,
+                  status: 'complete',
+                  detail: outputDetail(event.output),
+                  jobId: outputJobId(event.output),
+                }
               : tool,
           ),
         }));
@@ -236,7 +267,31 @@
   }
 
   onMount(() => {
+    let active = true;
+    let refreshingJobs = false;
+    const refreshJobs = async () => {
+      if (!active || refreshingJobs) return;
+      refreshingJobs = true;
+      try {
+        const refreshed = await fetchGenerationJobs(backendUrl);
+        if (active) {
+          jobs = refreshed
+            .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+            .slice(0, 10);
+        }
+      } catch {
+        // 保留最后一次真实状态，本机服务恢复后自动继续同步。
+      } finally {
+        refreshingJobs = false;
+      }
+    };
     void restoreLatest();
+    void refreshJobs();
+    const interval = window.setInterval(() => void refreshJobs(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
   });
 
   onDestroy(() => {
@@ -285,10 +340,10 @@
         {#if message.tools.length > 0}
           <div class="tool-list">
             {#each message.tools as tool (tool.id)}
-              <div class="tool-row" class:tool-error={tool.status === 'error'}>
-                <span class="tool-status">{tool.status === 'running' ? '执行中' : tool.status === 'complete' ? '已完成' : '失败'}</span>
+              <div class="tool-row" class:tool-error={tool.status === 'error' || toolJob(tool)?.status === 'failed'}>
+                <span class="tool-status">{toolStatusLabel(tool)}</span>
                 <strong>{toolLabels[tool.tool]}</strong>
-                {#if tool.detail}<p>{tool.detail}</p>{/if}
+                {#if toolStatusDetail(tool)}<p>{toolStatusDetail(tool)}</p>{/if}
               </div>
             {/each}
           </div>

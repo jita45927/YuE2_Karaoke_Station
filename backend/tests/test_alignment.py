@@ -104,6 +104,16 @@ class LrcTextTests(unittest.TestCase):
         self.assertEqual(aligned[3]["start"], 2.0)
         self.assertEqual(aligned[-1]["line_text"], "line one")
 
+    def test_existing_demucs_checkpoint_skips_download(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            checkpoint_dir = Path(temporary) / "hub" / "checkpoints"
+            checkpoint_dir.mkdir(parents=True)
+            checkpoint = checkpoint_dir / align_worker.DEMUCS_CHECKPOINT_NAME
+            checkpoint.write_bytes(b"x" * align_worker.DEMUCS_CHECKPOINT_MIN_BYTES)
+            with patch.dict("os.environ", {"TORCH_HOME": temporary}):
+                with patch("urllib.request.urlopen", side_effect=AssertionError("不应联网")):
+                    self.assertEqual(align_worker.ensure_demucs_model(), checkpoint)
+
 
 class AlignmentServiceTests(unittest.TestCase):
     def setUp(self):
@@ -165,6 +175,20 @@ class AlignmentServiceTests(unittest.TestCase):
         self.assertTrue((target / "alignment.json").is_file())
         self.assertEqual(calls[0][1]["cache_dir"], self.data_dir / "cache")
         self.assertFalse(list(target.glob("*.tmp")))
+        service.close()
+
+    def test_retry_requeues_failed_lyrics_without_touching_audio(self):
+        self.create_song()
+        self.archive.record_lyrics("song-1", "failed", updated_at="2026-01-01T00:00:00Z", error="模型下载卡住")
+        audio = self.data_dir / "music" / "song-1" / "my song.mp3"
+        before = audio.read_bytes()
+
+        service = self.service(lambda *args, **kwargs: payload([word(0, 1.0, "line")]))
+        self.assertTrue(service.retry("song-1"))
+        self.assertEqual(self.manifest()["lyrics_status"], "pending")
+        self.assertTrue(service.run_once())
+        self.assertEqual(self.manifest()["lyrics_status"], "ready")
+        self.assertEqual(audio.read_bytes(), before)
         service.close()
 
     def test_low_coverage_is_marked_estimated_with_low_confidence_lines(self):

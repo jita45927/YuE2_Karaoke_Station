@@ -44,6 +44,13 @@ class UnsafeDownloadError(RunningHubError):
     pass
 
 
+def runninghub_error_message(message: object) -> str:
+    text = str(message)
+    if text.lower() == "workflow not exists":
+        return "RunningHub 工作流不存在或当前账号无权使用，请在设置中填写该账号可用的 Workflow ID"
+    return text
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise urllib.error.HTTPError(req.full_url, code, "重定向已禁止", headers, fp)
@@ -173,8 +180,10 @@ class RunningHubClient:
         )
         task_id = data.get("taskId")
         if not task_id:
-            message = data.get("errorMessage") or data.get("errorCode") or "云端未返回任务 ID"
-            raise RunningHubError(str(message))
+            message = runninghub_error_message(
+                data.get("errorMessage") or data.get("errorCode") or "云端未返回任务 ID"
+            )
+            raise RunningHubError(message)
         return {
             "task_id": str(task_id),
             "status": str(data.get("status") or "RUNNING"),

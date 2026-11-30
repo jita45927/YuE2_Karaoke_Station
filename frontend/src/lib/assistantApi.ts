@@ -4,11 +4,21 @@ import type {
   AssistantConversation,
   AssistantConversationSummary,
   AssistantSseEvent,
+  GenerationJob,
 } from './types.ts';
 
 async function baseUrl(override?: string): Promise<string> {
   const selected = override?.trim() || (await getBackendUrl());
   return selected.replace(/\/$/, '');
+}
+
+export async function fetchGenerationJobs(
+  override?: string,
+  signal?: AbortSignal,
+): Promise<GenerationJob[]> {
+  const response = await fetch(`${await baseUrl(override)}/api/generation/jobs`, { signal });
+  if (!response.ok) throw await responseError(response, '任务状态读取失败');
+  return (await response.json()) as GenerationJob[];
 }
 
 export async function fetchConversationSummaries(

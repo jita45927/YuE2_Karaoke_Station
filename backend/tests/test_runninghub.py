@@ -143,6 +143,13 @@ class RunningHubClientTests(unittest.TestCase):
             with self.assertRaises(SubmitRateLimitError):
                 client.submit(generation_request())
 
+    def test_missing_workflow_error_is_actionable(self):
+        response = FakeResponse(json.dumps({"errorMessage": "workflow not exists"}).encode())
+        client = RunningHubClient(self.settings)
+        with patch("app.runninghub_client.urllib.request.urlopen", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "Workflow ID"):
+                client.submit(generation_request())
+
     def test_url_whitelist_and_credentials_in_url_are_rejected(self):
         validate_download_url("https://cdn.myqcloud.com/a.mp3")
         for url in (

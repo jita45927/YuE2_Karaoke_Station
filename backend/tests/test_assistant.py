@@ -130,21 +130,23 @@ class AssistantApiTests(unittest.TestCase):
     def test_discussion_cannot_generate_and_conversation_is_persistent(self):
         self.llm.rounds = [
             {"text": "可以先把副歌写得更克制。", "calls": [generation_call()]},
-            {"text": "这轮只讨论，没有提交。", "calls": []},
+            {"text": "不应再次请求模型。", "calls": [generation_call("duplicate-call")]},
         ]
         response, events = self.chat("讨论一下如何生成民谣，先不要开始")
         self.assertEqual(self.jobs.list(), [])
         self.assertEqual(self.runninghub.submit_calls, 0)
         errors = [event for event in events if event["type"] == "tool.error"]
+        self.assertEqual(len(errors), 1)
         self.assertIn("没有明确生成指令", errors[0]["error"])
+        self.assertEqual(len(self.llm.requests), 1)
         self.assertEqual(events[-1]["type"], "message.complete")
 
         conversation_id = response.headers["x-conversation-id"]
         stored = self.client.get(f"/api/assistant/conversations/{conversation_id}").json()
         self.assertEqual([message["role"] for message in stored["messages"]], ["user", "assistant"])
-        self.assertIn("没有提交", stored["messages"][-1]["content"])
+        self.assertIn("操作未完成", stored["messages"][-1]["content"])
+        self.assertNotIn("不应再次请求模型", stored["messages"][-1]["content"])
         self.assertEqual(self.client.get("/api/assistant/conversations").json()["conversations"][0]["id"], conversation_id)
-        self.assertTrue(any(message.get("role") == "tool" for message in self.llm.requests[-1]["messages"]))
 
     def test_explicit_generation_duplicate_tool_calls_submit_only_once(self):
         self.llm.rounds = [
@@ -231,11 +233,41 @@ class AssistantApiTests(unittest.TestCase):
         playback = next(event for event in events if event["type"] == "playback")
         self.assertEqual(playback["event"], {"type": "stop"})
 
+    def test_natural_language_song_request_submits_once(self):
+        self.llm.rounds = [
+            {"text": "我会直接为你创作。", "calls": [generation_call()]},
+            {"text": "任务已登记，等待云端处理。", "calls": []},
+        ]
+        _, events = self.chat("我只是想要一首歌，曲风歌词什么的随便", request_id="natural-song-request")
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self.jobs.run_once()
+        self.assertEqual(self.runninghub.submit_calls, 1)
+
     def test_generation_intent_requires_current_explicit_command(self):
-        for text in ("讨论如何生成一首歌", "先不要生成", "可以生成吗", "我们聊聊开始创作的方法"):
+        for text in (
+            "讨论如何生成一首歌",
+            "先不要生成",
+            "可以生成吗",
+            "我们聊聊开始创作的方法",
+            "我不想要一首歌",
+            "先别写歌",
+            "教我写一首歌",
+        ):
             with self.subTest(text=text):
                 self.assertFalse(has_explicit_generation_intent(text))
-        for text in ("开始", "生成", "开始生成这首", "来一版", "那就跑一版"):
+        for text in (
+            "开始",
+            "生成",
+            "开始生成这首",
+            "来一版",
+            "那就跑一版",
+            "我只是想要一首歌，曲风歌词什么的随便",
+            "帮我写一首歌",
+            "给我创作一首歌",
+            "给我一首3分钟左右的日语治愈系女声歌曲",
+            "随便来一首",
+        ):
             with self.subTest(text=text):
                 self.assertTrue(has_explicit_generation_intent(text))
         self.assertEqual(

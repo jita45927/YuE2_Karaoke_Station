@@ -166,6 +166,14 @@ def create_app(
     def get_song_lyrics(song_id: str):
         return library.lyrics(song_id)
 
+    @application.post("/api/songs/{song_id}/lyrics/retry")
+    def retry_song_lyrics(song_id: str) -> dict:
+        try:
+            queued = alignment.retry(song_id)
+        except (OSError, ValueError, JobNotFoundError) as exc:
+            raise HTTPException(status_code=404, detail="歌曲不存在或歌词文件不可用") from exc
+        return {"ok": True, "queued": queued}
+
     @application.get("/api/assistant/conversations")
     def list_assistant_conversations() -> dict:
         return {"conversations": assistant.conversations.list()}

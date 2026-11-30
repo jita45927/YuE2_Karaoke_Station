@@ -12,7 +12,12 @@ from typing import Callable
 
 from app.archive import MusicArchive
 from app.models import CreateGenerationJobRequest, GenerationJob, GenerationRequest
-from app.runninghub_client import RunningHubClient, RunningHubError, UnknownSubmissionError
+from app.runninghub_client import (
+    RunningHubClient,
+    RunningHubError,
+    UnknownSubmissionError,
+    runninghub_error_message,
+)
 from app.settings_store import SettingsStore
 
 logger = logging.getLogger(__name__)
@@ -64,6 +69,11 @@ class GenerationJobService:
                 self._jobs[job.id] = job
         changed = False
         for job in self._jobs.values():
+            if job.error:
+                friendly_error = runninghub_error_message(job.error)
+                if friendly_error != job.error:
+                    job.error = friendly_error
+                    changed = True
             if job.status == "submitting":
                 job.status = "unknown"
                 job.status_message = "应用在提交期间退出，结果未知；不会自动重新提交"
@@ -310,7 +320,9 @@ class GenerationJobService:
                 expected="running",
                 status="failed",
                 status_message="RunningHub 生成失败",
-                error=str(result.get("error") or result.get("error_code") or "云端生成失败"),
+                error=runninghub_error_message(
+                    result.get("error") or result.get("error_code") or "云端生成失败"
+                ),
             )
         elif provider_status in {"CANCELLED", "CANCELED"}:
             self._set_status(

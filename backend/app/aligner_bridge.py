@@ -120,6 +120,9 @@ def run_aligner(
         environment["HF_HOME"] = str(cache / "hf")
         environment["TORCH_HOME"] = str(cache / "torch")
         environment["PYTHONIOENCODING"] = "utf-8"
+        environment.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+        environment.setdefault("HF_HUB_ETAG_TIMEOUT", "15")
+        environment.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
         with log_target.open("w", encoding="utf-8") as log:
             log.write("本地歌词后处理：CPU / int8\n")
             log.write(" ".join(command) + "\n")

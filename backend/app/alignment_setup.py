@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.aligner_bridge import find_aligner_python
+from app.aligner_bridge import WORKER_SCRIPT, find_aligner_python
 
 PYTHON_VERSION = "3.11.9"
 PYTHON_URLS = (
@@ -37,6 +37,7 @@ _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(api[_-]?key|token|secret|password|authorization|signature|sig)=([^\s&]+)"
 )
 _BEARER = re.compile(r"(?i)(authorization:\s*bearer\s+)[^\s]+")
+_PERCENT = re.compile(r"(\d{1,3})(?:\.\d+)?%")
 
 
 def _utc_now() -> str:
@@ -359,13 +360,14 @@ class AlignmentSetupService:
         self._update("downloading_demucs", "正在准备 htdemucs 人声分离模型")
         environment = os.environ.copy()
         environment["TORCH_HOME"] = str(self.data_dir / "cache" / "torch")
+        environment["HF_HOME"] = str(self.data_dir / "cache" / "hf")
+        environment.setdefault("HF_ENDPOINT", HF_ENDPOINTS[0])
+        environment["HF_HUB_ETAG_TIMEOUT"] = "15"
+        environment["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
         self._run(
-            [
-                interpreter,
-                "-c",
-                "from demucs.pretrained import get_model; get_model('htdemucs')",
-            ],
+            [interpreter, str(WORKER_SCRIPT), "--prepare-models"],
             env=environment,
+            timeout=1800,
         )
 
         whisper_ready = all(
@@ -441,12 +443,31 @@ class AlignmentSetupService:
             temporary.unlink(missing_ok=True)
             raise
 
+    def _observe_progress(self, line: str) -> None:
+        """把下载输出中的百分比写入状态，让界面显示真实进度条。"""
+        match = _PERCENT.search(line)
+        if not match:
+            return
+        with self._lock:
+            phase = self._state.get("phase")
+            if phase == "downloading_demucs":
+                message = "正在下载 htdemucs 人声分离模型"
+            elif phase == "downloading_whisper":
+                message = "正在下载 faster-whisper-small 歌词识别模型"
+            else:
+                return
+            percent = min(100.0, max(0.0, float(match.group(1))))
+            self._state["message"] = f"{message} {percent:.0f}%"
+            self._state["percent"] = percent
+            self._state["updated_at"] = _utc_now()
+
     def _run(
         self,
         command: list[str],
         *,
         env: dict[str, str] | None = None,
         check: bool = True,
+        timeout: float | None = None,
     ) -> int:
         if self._stop.is_set():
             raise SetupStopped()
@@ -468,13 +489,45 @@ class AlignmentSetupService:
         if self._stop.is_set():
             process.terminate()
         last_line = ""
+
+        def handle_line(raw: str) -> None:
+            nonlocal last_line
+            line = raw.strip()
+            if not line:
+                return
+            last_line = line
+            self._write_log(line)
+            self._detail(line)
+            self._observe_progress(line)
+
         try:
             if process.stdout is not None:
-                for line in process.stdout:
-                    last_line = line.strip()
-                    self._write_log(last_line)
-                    self._detail(last_line)
-            returncode = process.wait()
+                buffer = ""
+                while True:
+                    chunk = process.stdout.read(256)
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    while True:
+                        indexes = [
+                            index
+                            for index in (buffer.find("\n"), buffer.find("\r"))
+                            if index >= 0
+                        ]
+                        if not indexes:
+                            break
+                        index = min(indexes)
+                        handle_line(buffer[:index])
+                        buffer = buffer[index + 1 :]
+                handle_line(buffer)
+            try:
+                returncode = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                process.kill()
+                process.wait(timeout=5)
+                raise SetupError(
+                    f"命令执行超时（{timeout:.0f} 秒）：{_sanitize(last_line)}"
+                ) from exc
         finally:
             if process.stdout is not None:
                 process.stdout.close()

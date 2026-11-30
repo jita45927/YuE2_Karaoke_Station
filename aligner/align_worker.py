@@ -18,6 +18,17 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 _HAN_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF))
+DEMUCS_MODEL_NAME = "htdemucs"
+DEMUCS_HF_REPO = "adefossez/HTDemucs"
+DEMUCS_HF_FILES = ("htdemucs.yaml", "955717e8.safetensors")
+DEMUCS_CHECKPOINT_NAME = "955717e8-8726e21a.th"
+DEMUCS_CHECKPOINT_URL = (
+    "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th"
+)
+DEMUCS_CHECKPOINT_SHA_PREFIX = "8726e21a"
+DEMUCS_CHECKPOINT_MIN_BYTES = 50 * 1024 * 1024
+DOWNLOAD_CHUNK = 1024 * 256
+DOWNLOAD_TIMEOUT = 30
 
 
 def log(message: str) -> None:
@@ -101,11 +112,125 @@ def _can_reuse(vocals_out: Path, audio: Path, model_name: str) -> bool:
         return False
 
 
+def _torch_checkpoint_dir() -> Path:
+    home = os.getenv("TORCH_HOME") or str(Path.home() / ".cache" / "torch")
+    return Path(home).expanduser() / "hub" / "checkpoints"
+
+
+def _hf_snapshot_ready() -> bool:
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except Exception:
+        return False
+    try:
+        return all(
+            isinstance(try_to_load_from_cache(DEMUCS_HF_REPO, name), str)
+            for name in DEMUCS_HF_FILES
+        )
+    except Exception:
+        return False
+
+
+def _sha256_prefix(path: Path, length: int) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()[:length]
+
+
+def _download_checkpoint(target: Path) -> None:
+    """带超时、断点续传和哈希校验的模型下载，避免无限挂起。"""
+    import urllib.request
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for stale in target.parent.glob(DEMUCS_CHECKPOINT_NAME + ".*.partial"):
+        stale.unlink(missing_ok=True)
+    partial = target.with_suffix(target.suffix + ".download")
+    attempt = 0
+    while attempt < 3:
+        attempt += 1
+        offset = partial.stat().st_size if partial.is_file() else 0
+        headers = {"User-Agent": "yue2-karaoke-station/1.0"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        request = urllib.request.Request(DEMUCS_CHECKPOINT_URL, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
+                mode = "ab" if offset and getattr(response, "status", 200) == 206 else "wb"
+                if mode == "wb":
+                    offset = 0
+                total = response.headers.get("Content-Length")
+                total = int(total) + offset if total and total.isdigit() else 0
+                with partial.open(mode) as output:
+                    downloaded = offset
+                    last_report = downloaded
+                    while True:
+                        chunk = response.read(DOWNLOAD_CHUNK)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                        if downloaded - last_report >= 8 * 1024 * 1024:
+                            last_report = downloaded
+                            if total:
+                                log(
+                                    f"下载人声分离模型 {downloaded * 100 // total}%"
+                                    f"（{downloaded // (1024 * 1024)}/{total // (1024 * 1024)} MB）"
+                                )
+                            else:
+                                log(f"下载人声分离模型 {downloaded // (1024 * 1024)} MB")
+            if partial.stat().st_size >= DEMUCS_CHECKPOINT_MIN_BYTES:
+                digest = _sha256_prefix(partial, len(DEMUCS_CHECKPOINT_SHA_PREFIX))
+                if digest != DEMUCS_CHECKPOINT_SHA_PREFIX:
+                    partial.unlink(missing_ok=True)
+                    raise RuntimeError("人声分离模型校验失败，已删除损坏文件")
+                os.replace(partial, target)
+                return
+            raise RuntimeError("人声分离模型下载不完整")
+        except (OSError, RuntimeError) as exc:
+            if attempt >= 3:
+                raise RuntimeError(f"人声分离模型下载失败：{exc}") from exc
+            log(f"模型下载中断，重试 {attempt}/3：{exc}")
+            time.sleep(2 * attempt)
+
+
+def ensure_demucs_model() -> Path:
+    """确保 htdemucs 权重在本地可用，缺失时有限时下载，绝不无限等待。"""
+    checkpoint = _torch_checkpoint_dir() / DEMUCS_CHECKPOINT_NAME
+    if checkpoint.is_file() and checkpoint.stat().st_size >= DEMUCS_CHECKPOINT_MIN_BYTES:
+        log(f"人声分离模型已缓存：{checkpoint}")
+        return checkpoint
+    log("首次使用需准备 htdemucs 人声分离模型")
+    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    try:
+        from huggingface_hub import snapshot_download
+
+        log(f"优先从国内镜像下载人声分离模型（{os.environ['HF_ENDPOINT']}）")
+        snapshot_download(
+            repo_id=DEMUCS_HF_REPO,
+            allow_patterns=list(DEMUCS_HF_FILES),
+            max_workers=2,
+        )
+        if _hf_snapshot_ready():
+            log("人声分离模型已从 HuggingFace 缓存就绪")
+            return checkpoint
+        log("HuggingFace 缓存不完整，改走备用下载地址")
+    except Exception as exc:
+        log(f"HuggingFace 下载不可用，改用备用地址：{exc}")
+    _download_checkpoint(checkpoint)
+    log(f"人声分离模型下载完成：{checkpoint}")
+    return checkpoint
+
+
 def separate_vocals(audio: Path, vocals_out: Path, model_name: str, device: str = "cpu") -> None:
     started = time.time()
     workdir = Path(tempfile.mkdtemp(prefix="karaoke_demucs_"))
     temporary_vocals: Path | None = None
     try:
+        ensure_demucs_model()
         command = [
             sys.executable,
             "-m",
@@ -120,7 +245,24 @@ def separate_vocals(audio: Path, vocals_out: Path, model_name: str, device: str 
             str(audio),
         ]
         log(f"demucs 开始：{audio.name}（{device}，模型 {model_name}）")
-        process = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        environment = os.environ.copy()
+        environment["HF_HUB_OFFLINE"] = "1"
+        environment.setdefault("HF_HUB_ETAG_TIMEOUT", "15")
+        environment.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+        timeout = float(os.getenv("KARAOKE_DEMUCS_TIMEOUT_SECONDS", "1800"))
+        try:
+            process = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=environment,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"人声分离超时（超过 {timeout:.0f} 秒），详见日志 {vocals_out}"
+            ) from exc
         if process.returncode != 0:
             raise RuntimeError(f"demucs 失败: {(process.stderr or process.stdout or '')[-1200:]}")
         produced = workdir / model_name / audio.stem / "vocals.wav"
@@ -375,10 +517,10 @@ def align_to_lyrics(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="本地 CPU 歌词对齐 worker")
-    parser.add_argument("--audio", required=True)
-    parser.add_argument("--lyrics", required=True)
+    parser.add_argument("--audio")
+    parser.add_argument("--lyrics")
     parser.add_argument("--vocals-out")
-    parser.add_argument("--words-out", required=True)
+    parser.add_argument("--words-out")
     parser.add_argument("--model", default="small")
     parser.add_argument("--demucs-model", default="htdemucs")
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
@@ -386,7 +528,16 @@ def main() -> int:
     parser.add_argument("--language", default="zh")
     parser.add_argument("--reuse-vocals", action="store_true")
     parser.add_argument("--no-separate", action="store_true")
+    parser.add_argument("--prepare-models", action="store_true")
     args = parser.parse_args()
+
+    if args.prepare_models:
+        log(f"准备 {DEMUCS_MODEL_NAME} 人声分离模型")
+        ensure_demucs_model()
+        log("人声分离模型准备完成")
+        return 0
+    if not args.audio or not args.lyrics or not args.words_out:
+        parser.error("--audio、--lyrics 与 --words-out 为必需参数")
 
     audio = Path(args.audio).expanduser().resolve()
     lyrics_file = Path(args.lyrics).expanduser().resolve()

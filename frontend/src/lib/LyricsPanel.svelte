@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { findLyricLineIndex } from './lrc';
+  import { alignmentSetup } from './alignmentSetupStore.ts';
+  import { retrySongLyrics } from './playerApi';
   import type { LyricsState, LyricsStatus } from './types';
 
   export let songId: string | null = null;
@@ -21,6 +23,8 @@
   };
 
   let viewport: HTMLElement;
+  let retrying = false;
+  let retryError = '';
 
   $: details = state?.song_id === songId ? state : null;
   $: lines = details?.lines ?? [];
@@ -29,12 +33,29 @@
   $: lowConfidence = new Set(details?.low_confidence_line_indexes ?? []);
   $: scrollKey = `${currentIndex}|${refreshToken}`;
   $: if (viewport && scrollKey) void scrollToLine(currentIndex);
+  $: downloadingModel =
+    $alignmentSetup?.status === 'running' &&
+    ($alignmentSetup.phase === 'downloading_demucs' || $alignmentSetup.phase === 'downloading_whisper');
+  $: downloadPercent = $alignmentSetup?.percent ?? null;
 
   async function scrollToLine(index: number) {
     if (index < 0) return;
     await tick();
     const active = viewport?.querySelector(`[data-line-index="${index}"]`);
     active?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  async function retry(): Promise<void> {
+    if (!songId || retrying) return;
+    retrying = true;
+    retryError = '';
+    try {
+      await retrySongLyrics(songId);
+    } catch (error) {
+      retryError = error instanceof Error ? error.message : '歌词重试失败';
+    } finally {
+      retrying = false;
+    }
   }
 </script>
 
@@ -83,10 +104,33 @@
     {:else if viewStatus === 'pending' || viewStatus === 'processing'}
       <div class="empty processing">
         <span class="spinner" aria-hidden="true"></span>
-        <p>{viewStatus === 'processing' ? '正在本机分离人声并识别词级时间…' : '歌词已排队，音频无需等待即可播放'}</p>
+        {#if downloadingModel}
+          <p>{$alignmentSetup?.message || '正在下载歌词模型'}</p>
+          {#if downloadPercent !== null}
+            <div
+              class="download-bar"
+              role="progressbar"
+              aria-label={$alignmentSetup?.message || '正在下载歌词模型'}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(downloadPercent)}
+            >
+              <span style:width={`${Math.min(100, Math.max(0, downloadPercent))}%`}></span>
+            </div>
+          {/if}
+        {:else}
+          <p>{viewStatus === 'processing' ? '正在本机分离人声并识别词级时间…' : '歌词已排队，音频无需等待即可播放'}</p>
+          {#if $alignmentSetup?.status === 'running'}<p class="hint">{$alignmentSetup.message}</p>{/if}
+        {/if}
       </div>
     {:else if viewStatus === 'failed'}
       <p class="empty">歌词未生成，不影响音频播放</p>
+      <div class="retry-row">
+        <button type="button" on:click={() => void retry()} disabled={retrying}>
+          {retrying ? '正在重新排队…' : '重试歌词对齐'}
+        </button>
+        {#if retryError}<span class="retry-error">{retryError}</span>{/if}
+      </div>
     {:else if viewStatus === 'missing'}
       <p class="empty">暂无同步歌词</p>
     {:else}
@@ -114,6 +158,14 @@
   .empty { margin: 0; min-height: 180px; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; color: #55555f; text-align: center; font-size: 11px; line-height: 1.8; }
   .processing { flex-direction: column; gap: 12px; }
   .processing p { margin: 0; }
+  .processing .hint { color: #6d6d78; font-size: 10px; }
+  .download-bar { width: min(240px, 70%); height: 4px; overflow: hidden; border-radius: 2px; background: #2b2b33; }
+  .download-bar span { display: block; height: 100%; border-radius: 2px; background: #b8cf65; transition: width .3s ease; }
+  .retry-row { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-bottom: 18px; }
+  .retry-row button { padding: 5px 12px; border: 1px solid #4a4a55; border-radius: 6px; color: #b8b8c2; font-size: 10px; background: transparent; cursor: pointer; }
+  .retry-row button:hover:not(:disabled) { color: #e8ff65; border-color: rgba(232,255,101,.35); }
+  .retry-row button:disabled { opacity: .5; cursor: default; }
+  .retry-error { color: #bc8188; font-size: 9px; }
   .spinner { width: 20px; height: 20px; border: 2px solid #34343d; border-top-color: #b8cf65; border-radius: 50%; animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button { transition: none; } .spinner { animation: none; } }

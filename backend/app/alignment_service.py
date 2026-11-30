@@ -61,6 +61,11 @@ class LyricsAlignmentService:
         logger.info("歌词对齐已排队：%s", song_id)
         return True
 
+    def retry(self, song_id: str) -> bool:
+        """把失败的歌词重新置为待处理并排队，不触碰音频文件。"""
+        self.archive.record_lyrics(song_id, "pending", updated_at=_utc_now(), error=None)
+        return self.enqueue(song_id)
+
     def _next(self) -> str | None:
         with self._condition:
             return self._queue.popleft() if self._queue else None

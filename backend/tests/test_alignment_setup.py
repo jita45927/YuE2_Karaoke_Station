@@ -177,6 +177,22 @@ class AlignmentSetupTests(unittest.TestCase):
         self.assertIn("snapshot_download", whisper_command[2])
         self.assertEqual(whisper_command[-1], str(self.service.model_dir))
 
+    def test_download_progress_updates_state_message_and_percent(self):
+        self.service._update("downloading_demucs", "正在准备 htdemucs 人声分离模型")
+        self.service._observe_progress("[aligner] 下载人声分离模型 49%（40/80 MB）")
+        state = self.service.snapshot()
+        self.assertEqual(state["percent"], 49.0)
+        self.assertIn("htdemucs", state["message"])
+        self.assertIn("49%", state["message"])
+
+        self.service._update("downloading_whisper", "正在准备歌词识别模型")
+        self.service._observe_progress("Fetching 6 files: 100%|##########| 6/6")
+        self.assertEqual(self.service.snapshot()["percent"], 100.0)
+
+        self.service._update("installing_dependencies", "正在安装依赖")
+        self.service._observe_progress("Downloading 50%")
+        self.assertIsNone(self.service.snapshot()["percent"])
+
     def test_real_content_length_download_reports_percent(self):
         target = self.data_dir / "runtime" / "installer.exe"
         with patch(

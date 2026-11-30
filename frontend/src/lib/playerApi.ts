@@ -44,4 +44,12 @@ export async function fetchSongLyrics(song: Song, signal?: AbortSignal): Promise
   return fetch(await resolvePlayerResourceUrl(song.lyrics_url), { signal });
 }
 
+export async function retrySongLyrics(songId: string): Promise<void> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/retry`,
+    { method: 'POST' },
+  );
+  if (!response.ok) throw await responseError(response, '歌词重试失败，请稍后再试');
+}
+
 export { responseError };
