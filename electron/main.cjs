@@ -7,6 +7,7 @@ const { DesktopLyricsController } = require('./desktopLyrics.cjs');
 const { findFreePort, isBackendHealthPayload } = require('./backendRuntime.cjs');
 const { terminateProcessTree } = require('./processTree.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
+const { resolveUserDataPath } = require('./runtimePaths.cjs');
 
 const projectRoot = path.resolve(__dirname, '..');
 let backendPort = '';
@@ -18,6 +19,21 @@ if (userDataOverride) {
     app.setPath('userData', path.resolve(userDataOverride));
   } catch (error) {
     console.error('Unable to apply user data directory override:', error.message);
+  }
+}
+// 便携版数据随 exe 所在目录：electron-builder portable 启动时注入
+// PORTABLE_EXECUTABLE_DIR，把用户数据放到该目录下的固定子目录，
+// 便于整个便携包复制/移动时带上曲库和设置。失败时保留默认目录，不阻断启动。
+const portableDir = String(process.env.PORTABLE_EXECUTABLE_DIR || '').trim();
+if (app.isPackaged && !userDataOverride && portableDir) {
+  try {
+    app.setPath('userData', resolveUserDataPath({
+      isPackaged: app.isPackaged,
+      portableDir,
+      fallbackPath: app.getPath('userData'),
+    }));
+  } catch (error) {
+    console.error('Unable to apply portable data directory:', error.message);
   }
 }
 const rendererUrl = process.env.ELECTRON_RENDERER_URL;
@@ -348,6 +364,8 @@ app.on('window-all-closed', () => {
 });
 app.on('before-quit', () => {
   if (splashWindow && !splashWindow.isDestroyed()) splashWindow.destroy();
+  // 桌面歌词位置/外观为防抖写盘，退出前同步落盘一次，避免丢失最后一次修改
+  desktopLyrics?.flush?.();
   desktopLyrics?.dispose();
   stopSidecar();
 });

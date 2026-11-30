@@ -156,6 +156,8 @@ class SongLibrary:
     def audio(self, song_id: str, range_header: str | None):
         song = self.get(song_id)
         if song.status != "ready":
+            if song.status == "failed":
+                raise HTTPException(status_code=409, detail="歌曲生成失败，无法播放")
             raise HTTPException(status_code=409, detail="歌曲尚未生成完成")
         manifest = self._manifest(song_id)
         path = self._audio_path(song_id, manifest or {})
@@ -165,6 +167,23 @@ class SongLibrary:
         headers = {"Accept-Ranges": "bytes"}
         if not range_header:
             return FileResponse(path, media_type="audio/mpeg", headers=headers)
+        # 多段 Range（含逗号）不在服务端拼接。Starlette 的 FileResponse 会自动把多段
+        # Range 转成 multipart 206，这里绕开它，明确忽略 Range 并返回完整 200。
+        if "," in range_header:
+            def full_chunks():
+                with path.open("rb") as audio_file:
+                    while True:
+                        chunk = audio_file.read(64 * 1024)
+                        if not chunk:
+                            break
+                        yield chunk
+
+            return StreamingResponse(
+                full_chunks(),
+                status_code=200,
+                media_type="audio/mpeg",
+                headers={**headers, "Content-Length": str(size)},
+            )
         match = _RANGE.fullmatch(range_header.strip())
         if not match:
             raise HTTPException(status_code=416, detail="无效 Range", headers={"Content-Range": f"bytes */{size}"})
@@ -248,6 +267,13 @@ class SongLibrary:
     def delete(self, song_id: str) -> None:
         """删除一首歌：先取消并移除关联任务（阻断在途提交/归档），再删本地音频目录。"""
         validate_song_id(song_id)
+        has_job = any(job.song_id == song_id for job in self.jobs.list())
+        try:
+            has_dir = self.archive.song_dir(song_id).is_dir()
+        except ValueError:
+            has_dir = False
+        if not has_job and not has_dir:
+            raise HTTPException(status_code=404, detail="歌曲不存在")
         # 必须先删任务再删文件：worker 在任务锁内确认任务存活后才归档，已删歌曲不会复活
         self.jobs.delete_song_jobs(song_id)
         self.archive.remove(song_id)

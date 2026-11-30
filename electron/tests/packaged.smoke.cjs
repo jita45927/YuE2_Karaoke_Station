@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { findFreePort } = require('../backendRuntime.cjs');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
 const executable = process.argv[2] || path.join(
@@ -11,9 +12,10 @@ const executable = process.argv[2] || path.join(
   'win-unpacked',
   'YuE2 Karaoke Station.exe',
 );
-const port = 9337;
-const backendPort = Number(process.env.KARAOKE_SMOKE_BACKEND_PORT) || 8765;
-const backendUrl = `http://127.0.0.1:${backendPort}`;
+// 端口在 run() 中动态分配，避免与已安装版本或其他冒烟实例抢占固定端口
+let port = 0;
+let backendPort = 0;
+let backendUrl = '';
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yue2-packaged-smoke-'));
 const userDataPath = path.join(temporaryRoot, 'user-data');
 let browserConnection = null;
@@ -272,6 +274,15 @@ async function stopApp() {
 async function run() {
   assert.equal(process.platform, 'win32', '便携包 smoke 必须在 Windows 上运行');
   assert.ok(fs.existsSync(executable), `便携包不存在：${executable}`);
+
+  // CDP 与后端端口优先使用显式环境变量，否则各取一个系统空闲端口且保证两者不同
+  const configuredCdpPort = Number(process.env.KARAOKE_SMOKE_CDP_PORT);
+  port = configuredCdpPort > 0 ? configuredCdpPort : await findFreePort();
+  const configuredBackendPort = Number(process.env.KARAOKE_SMOKE_BACKEND_PORT);
+  backendPort = configuredBackendPort > 0 ? configuredBackendPort : await findFreePort();
+  while (backendPort === port) backendPort = await findFreePort();
+  backendUrl = `http://127.0.0.1:${backendPort}`;
+
   seedLibrary();
 
   await launch();

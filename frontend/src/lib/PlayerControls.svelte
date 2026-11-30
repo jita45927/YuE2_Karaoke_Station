@@ -38,6 +38,8 @@
 
   function handleKeyboard(event: KeyboardEvent): void {
     if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+    // 有模式对话框打开时，阻止全局快捷键穿透到播放器
+    if (document.querySelector('[aria-modal="true"]')) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('input, textarea, select, button, [contenteditable="true"]')) return;
 

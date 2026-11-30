@@ -464,7 +464,7 @@ class GenerationJobService:
                 self.run_once()
             except Exception:
                 # 单个持久化或运行时异常不能杀死恢复线程；下一次循环仍会读取已保存状态。
-                pass
+                logger.exception("生成任务后台线程发生异常，将在下一轮继续")
             with self._condition:
                 if not self._stop.is_set():
                     self._condition.wait(self.poll_interval)

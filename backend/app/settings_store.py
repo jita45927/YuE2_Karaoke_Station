@@ -1,5 +1,7 @@
 import json
+import logging
 import os
+import subprocess
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -8,8 +10,45 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+logger = logging.getLogger(__name__)
+_HARDENED_PATHS: set[str] = set()
+
 DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2125927455889383426"
 ComputeDevice = Literal["auto", "cpu", "cuda"]
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _restrict_permissions(path: Path) -> None:
+    """把密钥文件权限收紧为仅当前用户可读写；Windows 没有 chmod 语义，改用 icacls。"""
+    target = str(path)
+    if target in _HARDENED_PATHS:
+        return
+    if not _is_windows():
+        try:
+            os.chmod(path, 0o600)
+            _HARDENED_PATHS.add(target)
+        except OSError as exc:
+            logger.warning("收紧密钥文件权限失败：%s", exc)
+        return
+    username = os.environ.get("USERNAME", "")
+    if not username:
+        return
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{username}"
+    try:
+        result = subprocess.run(
+            ["icacls", target, "/inheritance:r", "/grant:r", f"{user}:(F)"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("收紧密钥文件权限失败：%s", exc)
+        return
+    if result.returncode == 0:
+        _HARDENED_PATHS.add(target)
 
 
 class RunningHubSettings(BaseModel):
@@ -161,7 +200,7 @@ class SettingsStore:
                 temporary.write("\n")
                 temporary.flush()
                 os.fsync(temporary.fileno())
-            os.chmod(temporary_path, 0o600)
+            _restrict_permissions(temporary_path)
             os.replace(temporary_path, self.path)
             temporary_path = None
         finally:

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.models import GenerationRequest
 from app.runninghub_client import (
     RunningHubClient,
+    RunningHubError,
     SubmitRateLimitError,
     UnsafeDownloadError,
     node_info_list,
@@ -149,6 +150,20 @@ class RunningHubClientTests(unittest.TestCase):
         with patch("app.runninghub_client.urllib.request.urlopen", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "Workflow ID"):
                 client.submit(generation_request())
+
+    def test_cancel_rejection_reports_reason_without_exposing_key_in_url(self):
+        client = RunningHubClient(self.settings)
+        with patch.object(
+            client, "_post_url", return_value={"code": 400, "msg": "节点不存在"}
+        ):
+            with self.assertRaisesRegex(RunningHubError, "节点不存在"):
+                client.cancel("rh-1")
+
+    def test_cancel_post_error_is_wrapped_with_reason(self):
+        client = RunningHubClient(self.settings)
+        with patch.object(client, "_post_url", side_effect=RunningHubError("网络异常")):
+            with self.assertRaisesRegex(RunningHubError, "云端拒绝取消（网络异常）"):
+                client.cancel("rh-1")
 
     def test_url_whitelist_and_credentials_in_url_are_rejected(self):
         validate_download_url("https://cdn.myqcloud.com/a.mp3")

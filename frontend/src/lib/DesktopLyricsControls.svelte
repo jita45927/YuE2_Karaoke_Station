@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { createPatchCoalescer } from './appearanceCoalesce.ts';
   import { getDesktopLyricsBridge } from './desktopLyrics.ts';
   import type {
     DesktopLyricsAppearancePatch,
@@ -11,6 +12,16 @@
   let snapshot: DesktopLyricsSnapshot | null = null;
   let busy = false;
   let error: string | null = null;
+
+  // 外观补丁合并提交，避免滑块拖动时高频触发 IPC
+  const appearanceQueue = createPatchCoalescer<DesktopLyricsAppearancePatch>(
+    (patch) => bridge!.updateAppearance(patch),
+    {
+      onError: (reason) => {
+        error = reason instanceof Error ? reason.message : '桌面歌词外观保存失败';
+      },
+    },
+  );
 
   async function run(action: () => Promise<DesktopLyricsSnapshot>): Promise<void> {
     if (busy) return;
@@ -25,14 +36,14 @@
     }
   }
 
-  async function updateAppearance(patch: DesktopLyricsAppearancePatch): Promise<void> {
+  // 先本地乐观更新，再入队合并提交
+  function applyAppearance(patch: DesktopLyricsAppearancePatch): void {
     if (!bridge) return;
     error = null;
-    try {
-      snapshot = await bridge.updateAppearance(patch);
-    } catch (reason) {
-      error = reason instanceof Error ? reason.message : '桌面歌词外观保存失败';
+    if (snapshot) {
+      snapshot = { ...snapshot, appearance: { ...snapshot.appearance, ...patch } };
     }
+    appearanceQueue.push(patch);
   }
 
   onMount(() => {
@@ -50,7 +61,10 @@
       .catch((reason: unknown) => {
         error = reason instanceof Error ? reason.message : '桌面歌词设置读取失败';
       });
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      appearanceQueue.dispose();
+    };
   });
 </script>
 
@@ -75,7 +89,8 @@
         type="range" min="18" max="45" step="1"
         value={snapshot?.appearance.fontSize ?? 42}
         disabled={!bridge}
-        on:input={(event) => void updateAppearance({ fontSize: Number(event.currentTarget.value) })}
+        on:input={(event) => applyAppearance({ fontSize: Number(event.currentTarget.value) })}
+        on:change={() => void appearanceQueue.flushNow()}
       />
     </label>
     <label>
@@ -85,7 +100,8 @@
         type="range" min="0.15" max="1" step="0.01"
         value={snapshot?.appearance.opacity ?? 0.92}
         disabled={!bridge}
-        on:input={(event) => void updateAppearance({ opacity: Number(event.currentTarget.value) })}
+        on:input={(event) => applyAppearance({ opacity: Number(event.currentTarget.value) })}
+        on:change={() => void appearanceQueue.flushNow()}
       />
     </label>
     <label>
@@ -95,7 +111,8 @@
         type="range" min="0" max="8" step="0.5"
         value={snapshot?.appearance.strokeWidth ?? 2}
         disabled={!bridge}
-        on:input={(event) => void updateAppearance({ strokeWidth: Number(event.currentTarget.value) })}
+        on:input={(event) => applyAppearance({ strokeWidth: Number(event.currentTarget.value) })}
+        on:change={() => void appearanceQueue.flushNow()}
       />
     </label>
     <label>
@@ -105,7 +122,8 @@
         type="range" min="0" max="32" step="1"
         value={snapshot?.appearance.shadowBlur ?? 12}
         disabled={!bridge || !snapshot?.appearance.shadow}
-        on:input={(event) => void updateAppearance({ shadowBlur: Number(event.currentTarget.value) })}
+        on:input={(event) => applyAppearance({ shadowBlur: Number(event.currentTarget.value) })}
+        on:change={() => void appearanceQueue.flushNow()}
       />
     </label>
     <label class="color-setting">
@@ -115,7 +133,8 @@
         type="color"
         value={snapshot?.appearance.color ?? '#ffffff'}
         disabled={!bridge}
-        on:input={(event) => void updateAppearance({ color: event.currentTarget.value })}
+        on:input={(event) => applyAppearance({ color: event.currentTarget.value })}
+        on:change={() => void appearanceQueue.flushNow()}
       />
     </label>
     <label class="color-setting">
@@ -125,7 +144,8 @@
         type="color"
         value={snapshot?.appearance.strokeColor ?? '#101014'}
         disabled={!bridge}
-        on:input={(event) => void updateAppearance({ strokeColor: event.currentTarget.value })}
+        on:input={(event) => applyAppearance({ strokeColor: event.currentTarget.value })}
+        on:change={() => void appearanceQueue.flushNow()}
       />
     </label>
   </div>
@@ -136,7 +156,10 @@
         type="checkbox"
         checked={snapshot?.appearance.shadow ?? true}
         disabled={!bridge}
-        on:change={(event) => void updateAppearance({ shadow: event.currentTarget.checked })}
+        on:change={(event) => {
+          applyAppearance({ shadow: event.currentTarget.checked });
+          void appearanceQueue.flushNow();
+        }}
       />
       文字阴影
     </label>

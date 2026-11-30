@@ -84,6 +84,12 @@
     }
   }
 
+  // 选中某条历史对话
+  function selectConversation(id: string): void {
+    currentId = id;
+    onSelect(id);
+  }
+
   // 相对时间显示
   function relativeTime(iso: string): string {
     try {
@@ -132,13 +138,19 @@
       <div class="hp-empty">暂无历史对话<br /><small>点下方新建一个</small></div>
     {:else}
       {#each summaries as item (item.id)}
-        <button
-          type="button"
+        <div
           class="hp-item"
           class:active={item.id === currentId}
-          on:click={() => {
-            currentId = item.id;
-            onSelect(item.id);
+          role="button"
+          tabindex="0"
+          on:click={() => selectConversation(item.id)}
+          on:keydown={(event) => {
+            // 删除按钮自身的键盘事件不应同时选中会话
+            if ((event.target as HTMLElement | null)?.closest('.hp-item-del')) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              selectConversation(item.id);
+            }
           }}
         >
           <div class="hp-item-title">{item.title || '新对话'}</div>
@@ -146,22 +158,16 @@
             <span class="hp-item-count">{item.count || 0} 条</span>
             <span class="hp-item-time">{relativeTime(item.updated_at)}</span>
           </div>
-          <div
-            role="button"
-            tabindex="0"
+          <button
+            type="button"
             class="hp-item-del"
             title="删除这条"
-            on:click={(e) => handleDelete(item.id, e)}
-            on:keydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                void handleDelete(item.id);
-              }
-            }}
+            aria-label="删除对话"
+            on:click={(event) => handleDelete(item.id, event)}
           >
             <svg viewBox="0 0 24 24" fill="none"><path d="M6 7h12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m2 0v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V7" /></svg>
-          </div>
-        </button>
+          </button>
+        </div>
       {/each}
     {/if}
   </div>
@@ -261,6 +267,7 @@
     transition: background 0.12s;
   }
   .hp-item:hover { background: #1c1c22; color: #d0d0da; }
+  .hp-item:focus-visible { outline: 2px solid var(--accent, #e8ff65); outline-offset: 2px; }
   .hp-item.active {
     background: rgba(232, 255, 101, 0.08);
     color: var(--accent, #e8ff65);
@@ -300,8 +307,10 @@
     align-items: center;
     justify-content: center;
   }
-  .hp-item:hover .hp-item-del { display: flex; }
+  .hp-item:hover .hp-item-del,
+  .hp-item:focus-within .hp-item-del { display: flex; }
   .hp-item-del:hover { background: rgba(255, 107, 107, 0.15); color: #ff6b6b; }
+  .hp-item-del:focus-visible { outline: 2px solid var(--accent, #e8ff65); outline-offset: 1px; }
   .hp-item-del svg { width: 12px; height: 12px; }
 
   .hp-footer {

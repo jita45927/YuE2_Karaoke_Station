@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from email.message import Message
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.assistant_llm import OpenAICompatibleClient
 from app.assistant_service import AssistantService
-from app.assistant_tools import TOOL_NAMES, has_explicit_generation_intent
+from app.assistant_tools import TOOL_NAMES, ToolError, _generate, has_explicit_generation_intent
 from app.job_service import GenerationJobService
 from app.library import SongLibrary
 from app.main import create_app
@@ -297,6 +298,22 @@ class AssistantApiTests(unittest.TestCase):
             TOOL_NAMES,
             {"generate_music", "get_status", "cancel_generation", "play_song", "stop_playback", "get_song_info"},
         )
+
+
+class GenerateToolValidationTests(unittest.TestCase):
+    def test_instrumental_cot_error_shows_actual_value(self):
+        # 只走到纯器乐参数校验，不需要真实的任务服务
+        ctx = SimpleNamespace(explicit_generation=True, generation_job=None)
+        args = {
+            "title": "纯器乐练习",
+            "style": "instrumental ambient",
+            "lyrics": "[Intro]\n[Outro]",
+            "cot": "off",
+            "duration_seconds": 60,
+        }
+        with self.assertRaises(ToolError) as captured:
+            _generate(args, ctx)
+        self.assertIn("cot=off", str(captured.exception))
 
 
 class FakeResponse:

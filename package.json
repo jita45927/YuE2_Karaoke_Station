@@ -16,7 +16,7 @@
     "check": "npm run check --workspace frontend",
     "build": "npm run build --workspace frontend",
     "test:backend": "python -m unittest discover -s backend/tests -v",
-    "test:electron": "node --test electron/tests/desktopLyricsSettings.test.cjs electron/tests/desktopLyrics.test.cjs electron/tests/backendRuntime.test.cjs electron/tests/processTree.test.cjs electron/tests/windowErrors.test.cjs",
+    "test:electron": "node --test electron/tests/desktopLyricsSettings.test.cjs electron/tests/desktopLyrics.test.cjs electron/tests/backendRuntime.test.cjs electron/tests/processTree.test.cjs electron/tests/windowErrors.test.cjs electron/tests/runtimePaths.test.cjs",
     "smoke:electron": "electron electron/tests/desktopLyrics.smoke.cjs",
     "build:backend": ".venv\\Scripts\\python.exe -m PyInstaller --noconfirm --clean --onedir --name karaoke-backend --distpath backend-dist --workpath build/pyinstaller --specpath build/pyinstaller --paths backend backend/app/main.py",
     "dist:win": "npm run build && npm run build:backend && electron-builder --win portable --x64 --publish never",

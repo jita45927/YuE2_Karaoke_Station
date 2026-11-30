@@ -247,21 +247,8 @@ class RunningHubClient:
             reason = str(data.get("msg") or data.get("errorCode") or code)
         except RunningHubError as exc:
             reason = str(exc)
-
-        request = urllib.request.Request(
-            f"https://www.runninghub.cn/proxy/{key}/interrupt",
-            data=b"{}",
-            method="POST",
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-                response.read()
-                if response.status != 200:
-                    raise RunningHubError(f"interrupt HTTP {response.status}")
-        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
-            raise RunningHubError(f"云端拒绝取消（{reason or '排队取消失败'}）") from exc
-        return {"ok": True, "task_id": task_id, "method": "interrupt"}
+        # 不再回退到把 apiKey 拼进 URL 的接口：密钥只走请求体与 Authorization 头。
+        raise RunningHubError(f"云端拒绝取消（{reason or '排队取消失败'}）")
 
     def download(self, url: str) -> bytes:
         validate_download_url(url)

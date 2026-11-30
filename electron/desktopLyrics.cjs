@@ -192,6 +192,8 @@ class DesktopLyricsController {
     window.once('closed', () => {
       detachErrors();
       if (this.window === window) this.window = null;
+      // 窗口已销毁，仅同步刷新设置文件，保证最后一次位置不丢
+      this.store.flush();
       this.notifyMain();
     });
     // 窗口始终穿透：单击落到下方窗口，拖动由渲染进程检测按键后通过 IPC 驱动
@@ -296,10 +298,15 @@ class DesktopLyricsController {
       clearTimeout(this.moveTimer);
       this.moveTimer = null;
     }
-    if (!this.isUsable(this.window)) return;
+    if (!this.isUsable(this.window)) {
+      this.store.flush();
+      return;
+    }
     const { x, y } = this.window.getBounds();
     const saved = this.store.settings.position;
     if (saved.x !== x || saved.y !== y) this.store.setPosition(x, y);
+    // 拖动结束、隐藏或窗口关闭时立即落盘，其余高频移动由 store 防抖合并
+    this.store.flush();
   }
 
   restoreVisibleBounds() {
@@ -372,8 +379,14 @@ class DesktopLyricsController {
     this.window = null;
   }
 
+  // 退出前同步落盘：设置文件写盘已防抖，此处清空待写状态并立即写入
+  flush() {
+    return this.store.flush();
+  }
+
   dispose() {
     this.closeWindow();
+    this.flush();
     this.unregisterIpc();
   }
 }

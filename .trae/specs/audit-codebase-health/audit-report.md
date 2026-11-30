@@ -255,10 +255,10 @@ A-18 至 A-27，优先 A-20（写盘频率）与 A-24（密钥面），其余随
 ### 8.1 现有验证入口
 
 ```text
-npm run test:backend          # 批次 1 后 68 项；批次 2 后 82 项，全绿
-npm --prefix frontend test    # 批次 1 后 31 项；批次 2 后 43 项，全绿
+npm run test:backend          # 批次 1 后 68；批次 2 后 82；批次 3 后 95，全绿
+npm --prefix frontend test    # 批次 1 后 31；批次 2 后 43；批次 3 后 47，全绿
 npm run check                 # svelte-check 0/0
-npm run test:electron         # 批次 1 后 14 项；批次 2 后 25 项，全绿
+npm run test:electron         # 批次 1 后 14；批次 2 后 25；批次 3 后 29，全绿
 npm run smoke:packaged        # 需先释放 8765/9337，或改用动态端口
 ```
 
@@ -395,4 +395,42 @@ npm run smoke:packaged        # 需先释放 8765/9337，或改用动态端口
 - `npm run test:backend` 82 项通过；`npm --prefix frontend test` 43 项通过；`npm run check` 0 错误 0 警告；`npm run test:electron` 25 项通过。
 - 临时数据目录、验证脚本与隔离服务已清理，`git status` 无 `data/` 或产物改动。
 - 单文件规模：[ChatPanel.svelte](file:///d:/资料/my-project/YuE2_Karaoke_Station/frontend/src/lib/ChatPanel.svelte) 547 行、[playerStore.ts](file:///d:/资料/my-project/YuE2_Karaoke_Station/frontend/src/lib/playerStore.ts) 609 行，均低于 800 行硬上限且改动前已超过 500 行建议值，批次 2 未扩大拆分范围。
+
+## 13. 批次 3 修复记录
+
+批次 3 覆盖全部 P3（A-18 至 A-27）。除 A-26 中依赖证书、发布渠道与安装器实测的部分暂缓外，其余均已修复并回归。
+
+### 后端
+
+| 项 | 修复内容 | 回归用例 |
+| --- | --- | --- |
+| A-21 | [job_service.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/app/job_service.py) 后台线程异常改为 `logger.exception` 记录，线程继续下一轮 | 线程存活、异常后继续轮询 2 例 |
+| A-22 | [assistant_tools.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/app/assistant_tools.py) 纯器乐 cot 校验文案改为 f-string，显示实际 cot 值 | 断言消息含 `cot=off` |
+| A-23 | [library.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/app/library.py)：多段 Range 忽略 Range 返回完整 200（绕开 FileResponse 的多段 multipart 转换）；failed 音频 409 改为“歌曲生成失败，无法播放”；DELETE 不存在的歌曲返回 404 | HTTP 级 TestClient 3 例 |
+| A-24 | [runninghub_client.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/app/runninghub_client.py) 取消不再回退到把 apiKey 拼进 URL 的接口，密钥只走请求体与 `Authorization`；[settings_store.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/app/settings_store.py) 在 Windows 用 `icacls /inheritance:r /grant:r` 收紧 `settings.json` ACL，成功路径缓存、失败仅告警 | 取消失败文案 2 例 + ACL 2 例 |
+| A-27 | [aligner_bridge.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/app/aligner_bridge.py) 候选增加 `python`、Windows `py -3.11` 探测与注册表 `PythonCore\3.11\InstallPath`，仍以 3.11 + 三类依赖探测为准 | 候选去重、launcher、探测失败 3 例 |
+
+### 前端
+
+| 项 | 修复内容 | 回归 |
+| --- | --- | --- |
+| A-18 | [HistoryPanel.svelte](file:///d:/资料/my-project/YuE2_Karaoke_Station/frontend/src/lib/HistoryPanel.svelte) 历史项改为 `div[role=button]`，删除改为真实 `button`；`:focus-within` 显示删除按钮；删除按钮的键盘事件不再触发选中 | `npm run check` |
+| A-19 | [ServiceSettingsDialog.svelte](file:///d:/资料/my-project/YuE2_Karaoke_Station/frontend/src/lib/ServiceSettingsDialog.svelte) 打开时聚焦对话框、Tab 焦点陷阱、关闭恢复原焦点；[PlayerControls.svelte](file:///d:/资料/my-project/YuE2_Karaoke_Station/frontend/src/lib/PlayerControls.svelte) 检测到 `[aria-modal="true"]` 时跳过全局快捷键 | `npm run check` |
+| A-20 | 新增 [appearanceCoalesce.ts](file:///d:/资料/my-project/YuE2_Karaoke_Station/frontend/src/lib/appearanceCoalesce.ts)，桌面歌词外观 120ms 合并 IPC + 本地乐观更新，`change` 立即 flush | `appearanceCoalesce.test.mjs` 4 例 |
+
+### Electron
+
+| 项 | 修复内容 | 回归 |
+| --- | --- | --- |
+| A-20 | [desktopLyricsStore.cjs](file:///d:/资料/my-project/YuE2_Karaoke_Station/electron/desktopLyricsStore.cjs) 位置与外观改为 200ms 合并写盘并提供 `flush()`；窗口关闭、`before-quit`、控制器 `dispose` 均同步落盘 | 异步写盘与 flush 用例 |
+| A-25 | [packaged.smoke.cjs](file:///d:/资料/my-project/YuE2_Karaoke_Station/electron/tests/packaged.smoke.cjs) CDP 与后端端口改为动态空闲端口（可用 `KARAOKE_SMOKE_CDP_PORT`/`KARAOKE_SMOKE_BACKEND_PORT` 覆盖），并保证两者不同 | `node --check` |
+| A-26 | 新增 [runtimePaths.cjs](file:///d:/资料/my-project/YuE2_Karaoke_Station/electron/runtimePaths.cjs)；便携版在 `PORTABLE_EXECUTABLE_DIR` 下使用 `YuE2KaraokeData`，[main.cjs](file:///d:/资料/my-project/YuE2_Karaoke_Station/electron/main.cjs) 在 `--user-data-dir` 之后应用 | `runtimePaths.test.cjs` 3 例 |
+
+### 验证结果与遗留
+
+- `npm run test:backend` 95 项通过；`npm --prefix frontend test` 47 项通过；`npm run check` 0 错误 0 警告；`npm run test:electron` 29 项通过。
+- A-23 的多段 Range、failed 音频 409、DELETE 404 均由 HTTP 级 TestClient 断言；A-24 的 URL 回退已删除，取消失败统一返回原因。
+- 未执行：打包冒烟（需重新构建 win-unpacked）、便携版实机复制/移动验证、设置文件 ACL 的真机多用户观察。
+- 暂缓（需外部条件）：A-26 代码签名（需证书）、electron-updater 自动更新（需发布渠道）、NSIS 卸载时询问删除数据（需安装器构建与实测）。
+- 单文件规模：[test_alignment.py](file:///d:/资料/my-project/YuE2_Karaoke_Station/backend/tests/test_alignment.py) 499 行，其余改动文件均低于 500 行。
 

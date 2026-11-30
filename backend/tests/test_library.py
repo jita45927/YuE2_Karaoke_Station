@@ -145,6 +145,33 @@ class LibraryApiTests(unittest.TestCase):
                 self.assertEqual(songs.status_code, 200)
                 self.assertEqual(songs.headers["access-control-allow-origin"], origin)
 
+    def test_multi_range_falls_back_to_full_file(self):
+        job = self.create_ready_job()
+        response = self.client.get(
+            f"/api/songs/{job.song_id}/audio",
+            headers={"Range": "bytes=0-1,3-4"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, MP3_FRAME)
+        self.assertEqual(response.headers["Accept-Ranges"], "bytes")
+        self.assertNotIn("Content-Range", response.headers)
+
+    def test_failed_song_audio_reports_generation_failure(self):
+        job = self.jobs.create(job_body(request_id="failed-audio"))
+        self.jobs.run_once()
+        self.fake.queries.append({"status": "FAILED", "error": "bad input"})
+        self.jobs.run_once()
+        self.assertEqual(self.jobs.get(job.id).status, "failed")
+
+        response = self.client.get(f"/api/songs/{job.song_id}/audio")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], "歌曲生成失败，无法播放")
+
+    def test_delete_unknown_song_returns_404(self):
+        response = self.client.delete("/api/songs/unknown-song")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "歌曲不存在")
+
     def test_delete_reports_cloud_cancel_rejection_and_keeps_song(self):
         job = self.jobs.create(job_body(request_id="running-delete"))
         self.jobs.run_once()

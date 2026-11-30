@@ -264,6 +264,32 @@ class JobServiceTests(unittest.TestCase):
         target = self.data_dir / "music" / job.song_id
         self.assertFalse((target / "manifest.json").exists())
         self.assertFalse(list(target.glob("*.tmp")))
+    def test_worker_logs_exception_and_returns_instead_of_dying(self):
+        def failing_run_once():
+            # 模拟单轮异常：先请求停止，保证 _worker 处理完本轮后正常返回
+            self.service._stop.set()
+            raise RuntimeError("simulated worker failure")
+
+        with patch.object(self.service, "run_once", side_effect=failing_run_once):
+            with self.assertLogs("app.job_service", level="ERROR") as captured:
+                self.service._worker()
+        self.assertTrue(
+            any("生成任务后台线程发生异常" in line for line in captured.output)
+        )
+
+    def test_worker_continues_to_next_round_after_exception(self):
+        calls = []
+
+        def run_once():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("first round failure")
+            self.service._stop.set()
+
+        with patch.object(self.service, "run_once", side_effect=run_once):
+            with self.assertLogs("app.job_service", level="ERROR"):
+                self.service._worker()
+        self.assertGreaterEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

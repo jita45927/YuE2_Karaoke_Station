@@ -365,7 +365,7 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
     # 有正文歌词的歌曲（包括 EDM 带 vocal 的情况）不强制 cot=full，让 LLM 选
     if explicit_instrumental and body_lines == 0 and payload.get("cot", "") != "full":
         raise ToolError(
-            "纯器乐歌曲 cot 必须设为 full（当前值: cot={payload.get('cot')}）。"
+            f"纯器乐歌曲 cot 必须设为 full（当前值: cot={payload.get('cot')}）。"
             "cot=off 会让 RunningHub 忽略段落标记，直接按 duration_seconds 硬切。"
             "请改为 cot=full 后重试。"
         )

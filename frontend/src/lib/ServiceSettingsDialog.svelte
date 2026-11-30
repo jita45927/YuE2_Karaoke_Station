@@ -22,6 +22,12 @@
   let errorMessage = '';
   let successMessage = '';
   let controller: AbortController | null = null;
+  let dialogElement: HTMLDivElement | null = null;
+  let previouslyFocused: HTMLElement | null = null;
+
+  // 对话框内可聚焦元素选择器，用于 Tab 焦点循环
+  const focusableSelector =
+    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
   async function load(): Promise<void> {
     controller?.abort();
@@ -92,14 +98,58 @@
     if (event.key === 'Escape' && !saving) dispatch('close');
   }
 
-  onMount(() => void load());
-  onDestroy(() => controller?.abort());
+  // 将 Tab 焦点限制在对话框内部
+  function handleDialogKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Tab' || !dialogElement) return;
+    const focusables = Array.from(
+      dialogElement.querySelectorAll<HTMLElement>(focusableSelector),
+    ).filter((element) => element.tabIndex !== -1);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialogElement.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    const outside = !active || active === dialogElement || !dialogElement.contains(active);
+    if (event.shiftKey) {
+      if (outside || active === first) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (outside || active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  onMount(() => {
+    previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogElement?.focus();
+    void load();
+  });
+  onDestroy(() => {
+    controller?.abort();
+    // 关闭后把焦点还给打开前的元素
+    if (previouslyFocused && document.contains(previouslyFocused)) {
+      previouslyFocused.focus();
+    }
+  });
 </script>
 
 <svelte:window on:keydown={handleKeydown} />
 
 <div class="settings-backdrop">
-  <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div
+    class="settings-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="settings-title"
+    tabindex="-1"
+    bind:this={dialogElement}
+    on:keydown={handleDialogKeydown}
+  >
     <header class="dialog-heading">
       <div>
         <span class="eyebrow">LOCAL PREFERENCES</span>
@@ -172,6 +222,7 @@
 <style>
   .settings-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 28px; background: rgba(5,5,8,.76); backdrop-filter: blur(8px); }
   .settings-dialog { width: min(760px, 100%); max-height: calc(100vh - 56px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #32323b; border-radius: 16px; background: #15151b; box-shadow: 0 28px 90px rgba(0,0,0,.5); }
+  .settings-dialog:focus { outline: none; }
   .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 24px 26px 19px; border-bottom: 1px solid var(--line); }
   .dialog-heading h2 { margin: 0; font-size: 22px; }
   .dialog-heading p, .section-heading p { margin: 8px 0 0; color: #777781; font-size: 10px; line-height: 1.6; }

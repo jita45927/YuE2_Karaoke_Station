@@ -25,15 +25,65 @@ _CANDIDATE_PATHS = (
 )
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _probe_py_launcher() -> str | None:
+    """Windows 下通过 py launcher 探测 3.11 解释器路径；失败返回 None。"""
+    if not _is_windows():
+        return None
+    try:
+        process = subprocess.run(
+            ["py", "-3.11", "-c", "import sys;print(sys.executable)"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if process.returncode != 0:
+        return None
+    executable = process.stdout.strip().strip('"').strip()
+    return executable or None
+
+
+def _registry_pythons() -> list[str]:
+    """Windows 注册表里登记过的 Python 3.11 安装路径；非 Windows 返回空列表。"""
+    if not _is_windows():
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    results: list[str] = []
+    subkey = r"SOFTWARE\Python\PythonCore\3.11\InstallPath"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view) as key:
+                    value, _ = winreg.QueryValueEx(key, "")
+            except OSError:
+                continue
+            if value:
+                results.append(str(Path(str(value)) / "python.exe"))
+    return results
+
+
 def _candidates() -> list[str]:
     values: list[str] = []
     configured = os.getenv("KARAOKE_ALIGNER_PYTHON", "").strip()
     if configured:
         values.append(configured)
     values.extend(_CANDIDATE_PATHS)
-    discovered = shutil.which("python3.11")
-    if discovered:
-        values.append(discovered)
+    for name in ("python3.11", "python"):
+        discovered = shutil.which(name)
+        if discovered:
+            values.append(discovered)
+    launcher = _probe_py_launcher()
+    if launcher:
+        values.append(launcher)
+    values.extend(_registry_pythons())
     return list(dict.fromkeys(value for value in values if value))
 
 

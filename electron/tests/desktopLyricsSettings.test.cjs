@@ -112,6 +112,7 @@ test('位置、外观和锁定原子持久化并可供新实例恢复', (t) => {
   store.setPosition(321, 234);
   store.updateAppearance({ fontSize: 44, color: '#FFEEAA', opacity: 0.66, shadow: false });
   store.setLocked(true);
+  store.flush();
 
   const restored = new DesktopLyricsStore(file).snapshot();
   assert.deepEqual(restored.position, { x: 321, y: 234 });
@@ -122,6 +123,31 @@ test('位置、外观和锁定原子持久化并可供新实例恢复', (t) => {
   assert.equal(restored.locked, true);
   assert.throws(() => store.setPosition(Infinity, 0), /有限数字/);
   assert.throws(() => store.setLocked('true'), /布尔值/);
+});
+
+test('位置和外观合并写盘：防抖期间不落盘，超时或 flush 后立即可读', async (t) => {
+  const directory = temporaryDirectory();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'desktop-lyrics.json');
+  const store = new DesktopLyricsStore(file);
+
+  store.setPosition(10, 20);
+  store.updateAppearance({ fontSize: 40 });
+  // 防抖窗口内不应写盘，内存状态已更新
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(store.settings.position, { x: 10, y: 20 });
+
+  // 等待超过 200ms 尾随窗口后，定时器写出新值
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const debounced = new DesktopLyricsStore(file).snapshot();
+  assert.deepEqual(debounced.position, { x: 10, y: 20 });
+  assert.equal(debounced.appearance.fontSize, 40);
+
+  // 再次修改后立即读文件仍是旧值；flush() 同步落盘后可读到新值
+  store.setPosition(30, 40);
+  assert.deepEqual(new DesktopLyricsStore(file).snapshot().position, { x: 10, y: 20 });
+  assert.equal(store.flush(), true);
+  assert.deepEqual(new DesktopLyricsStore(file).snapshot().position, { x: 30, y: 40 });
 });
 
 test('写盘失败时保留内存状态且不向调用方抛错', (t) => {
@@ -138,4 +164,6 @@ test('写盘失败时保留内存状态且不向调用方抛错', (t) => {
   assert.equal(store.settings.appearance.fontSize, 30);
   assert.equal(store.settings.locked, true);
   assert.ok(store.lastSaveError instanceof Error);
+  // 立即落盘一次并清空待写定时器，避免测试结束后残留写盘计划
+  assert.equal(store.flush(), false);
 });

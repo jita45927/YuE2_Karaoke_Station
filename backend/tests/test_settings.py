@@ -3,12 +3,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
 
+import app.settings_store as settings_store_module
 from app.main import create_app
 from app.settings_store import (
     DEFAULT_RUNNINGHUB_WORKFLOW_ID,
@@ -127,6 +128,49 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(list(self.settings_path.parent.glob("*.tmp")), [])
         stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
         self.assertEqual(stored["runninghub"]["api_key"], "original-secret")
+
+
+class SecretPermissionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.settings_path = Path(self.temporary_directory.name) / "settings.json"
+        self.store = SettingsStore(self.settings_path)
+        settings_store_module._HARDENED_PATHS.clear()
+
+    def tearDown(self) -> None:
+        settings_store_module._HARDENED_PATHS.clear()
+        self.temporary_directory.cleanup()
+
+    def test_windows_branch_runs_icacls_for_current_user(self) -> None:
+        completed = MagicMock(returncode=0)
+        completed.stdout = b""
+        with (
+            patch("app.settings_store._is_windows", return_value=True),
+            patch("app.settings_store.subprocess.run", return_value=completed) as runner,
+            patch.dict("os.environ", {"USERDOMAIN": "TESTDOM", "USERNAME": "tester"}),
+        ):
+            result = self.store.update(SettingsUpdate(runninghub_api_key="win-secret"))
+
+        self.assertTrue(result.has_runninghub_key)
+        args = runner.call_args.args[0]
+        self.assertEqual(args[0], "icacls")
+        self.assertTrue(args[1].endswith(".tmp"))
+        self.assertEqual(args[2:], ["/inheritance:r", "/grant:r", "TESTDOM\\tester:(F)"])
+        self.assertEqual(runner.call_args.kwargs["timeout"], 10)
+        self.assertFalse(runner.call_args.kwargs["check"])
+
+    def test_icacls_failure_does_not_block_settings_update(self) -> None:
+        with (
+            patch("app.settings_store._is_windows", return_value=True),
+            patch("app.settings_store.subprocess.run", side_effect=OSError("missing icacls")),
+            patch.dict("os.environ", {"USERDOMAIN": "TESTDOM", "USERNAME": "tester"}),
+            self.assertLogs("app.settings_store", level="WARNING"),
+        ):
+            result = self.store.update(SettingsUpdate(runninghub_api_key="still-saved"))
+
+        self.assertTrue(result.has_runninghub_key)
+        stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(stored["runninghub"]["api_key"], "still-saved")
 
 
 if __name__ == "__main__":

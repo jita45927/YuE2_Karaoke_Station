@@ -524,5 +524,55 @@ class AlignmentDeviceApiTests(unittest.TestCase):
             client.close()
 
 
+class AlignerCandidateDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        aligner_bridge.find_aligner_python.cache_clear()
+
+    def tearDown(self):
+        aligner_bridge.find_aligner_python.cache_clear()
+
+    def test_candidates_include_env_value_and_are_deduplicated(self):
+        configured = r"C:\Python311\python.exe"  # 同时出现在内置候选中，用于验证去重
+        completed = MagicMock(returncode=0)
+        completed.stdout = ""
+        with (
+            patch.dict("os.environ", {"KARAOKE_ALIGNER_PYTHON": configured}),
+            patch("app.aligner_bridge.shutil.which", return_value=r"C:\Tools\python.exe"),
+            patch("app.aligner_bridge.subprocess.run", return_value=completed),
+        ):
+            candidates = aligner_bridge._candidates()
+        self.assertIn(configured, candidates)
+        self.assertEqual(candidates.count(configured), 1)
+        self.assertEqual(len(candidates), len(set(candidates)))
+
+    def test_py_launcher_result_is_added(self):
+        executable = r"C:\Program Files\Python311\python.exe"
+        completed = MagicMock(returncode=0)
+        completed.stdout = f'"{executable}"\n'
+        with (
+            patch.dict("os.environ", {"KARAOKE_ALIGNER_PYTHON": ""}),
+            patch("app.aligner_bridge._is_windows", return_value=True),
+            patch("app.aligner_bridge.shutil.which", return_value=None),
+            patch("app.aligner_bridge.subprocess.run", return_value=completed) as runner,
+        ):
+            candidates = aligner_bridge._candidates()
+        self.assertIn(executable, candidates)
+        self.assertEqual(
+            runner.call_args.args[0],
+            ["py", "-3.11", "-c", "import sys;print(sys.executable)"],
+        )
+        self.assertEqual(runner.call_args.kwargs["timeout"], 20)
+
+    def test_probe_failure_is_ignored(self):
+        with (
+            patch.dict("os.environ", {"KARAOKE_ALIGNER_PYTHON": ""}),
+            patch("app.aligner_bridge._is_windows", return_value=True),
+            patch("app.aligner_bridge.shutil.which", return_value=None),
+            patch("app.aligner_bridge.subprocess.run", side_effect=OSError("py missing")),
+        ):
+            candidates = aligner_bridge._candidates()
+        self.assertIsInstance(candidates, list)
+
+
 if __name__ == "__main__":
     unittest.main()
