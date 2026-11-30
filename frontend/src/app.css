@@ -49,8 +49,10 @@ svg { width: 20px; height: 20px; stroke: currentColor; stroke-width: 1.7; stroke
 .settings-button svg { width: 16px; height: 16px; }
 .avatar { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #d9d9df; border: 1px solid #36363e; background: #232329; }
 
-.workspace { min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(360px, 0.38fr) minmax(580px, 0.62fr); }
-.assistant-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 29px 28px 18px; border-right: 1px solid var(--line); background: rgba(20, 20, 25, 0.58); }
+.workspace { min-height: 0; flex: 1; display: grid; grid-template-columns: 650px 1fr; }
+.assistant-panel { min-width: 0; min-height: 0; display: flex; flex-direction: row; border-right: 1px solid var(--line); background: rgba(20, 20, 25, 0.58); }
+.assistant-panel :global(.history-panel) { flex: 0 0 200px; width: 200px; min-width: 200px; max-width: 200px; height: 100%; }
+.assistant-panel :global(.chat-panel-root) { flex: 1; min-width: 0; padding: 29px 28px 18px; }
 .panel-heading, .music-heading { display: flex; align-items: center; justify-content: space-between; }
 .eyebrow { display: block; margin-bottom: 7px; font-size: 9px; font-weight: 600; letter-spacing: 2px; color: #686872; }
 h1, h2, h3, p { margin-top: 0; }

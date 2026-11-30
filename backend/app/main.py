@@ -352,6 +352,18 @@ def create_app(
             raise HTTPException(status_code=404, detail="会话不存在")
         return conversation
 
+    @application.delete("/api/assistant/conversations/{conversation_id}")
+    def delete_assistant_conversation(conversation_id: str) -> dict:
+        ok = assistant.conversations.delete(conversation_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"ok": True, "id": conversation_id}
+
+    @application.delete("/api/assistant/conversations")
+    def delete_all_assistant_conversations() -> dict:
+        count = assistant.conversations.delete_all()
+        return {"ok": True, "deleted": count}
+
     @application.post("/api/assistant/chat")
     def assistant_chat(body: AssistantChatRequest) -> StreamingResponse:
         try:

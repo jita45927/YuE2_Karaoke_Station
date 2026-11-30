@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ChatPanel from './lib/ChatPanel.svelte';
+  import HistoryPanel from './lib/HistoryPanel.svelte';
   import AlignmentSetupStatus from './lib/AlignmentSetupStatus.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LyricsPanel from './lib/LyricsPanel.svelte';
@@ -24,6 +25,7 @@
   let desktopSyncActive = false;
   let desktopSyncRevision = 0;
   let desktopSyncQueue: Promise<void> = Promise.resolve();
+  let currentConversationId: string | null = null;
 
   const emptyPlayback: PlaybackState = {
     song_id: null,
@@ -136,7 +138,17 @@
 
   <main class="workspace">
     <aside class="assistant-panel">
-      <ChatPanel onAssistantEvent={handleAssistantEvent} />
+      <HistoryPanel
+        currentId={currentConversationId}
+        onSelect={(id) => { currentConversationId = id; }}
+        onCreate={(id) => { currentConversationId = id; }}
+        onChange={() => { /* 预留刷新 */ }}
+      />
+      <ChatPanel
+        syncConversationId={currentConversationId}
+        onConversationChanged={(id) => { currentConversationId = id; }}
+        onAssistantEvent={handleAssistantEvent}
+      />
     </aside>
 
     <section class="music-panel">

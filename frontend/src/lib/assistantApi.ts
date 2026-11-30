@@ -44,6 +44,41 @@ export async function fetchConversation(
   return (await response.json()) as AssistantConversation;
 }
 
+export async function createConversation(
+  title = '',
+  override?: string,
+): Promise<AssistantConversation> {
+  const response = await fetch(`${await baseUrl(override)}/api/assistant/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  });
+  if (!response.ok) throw await responseError(response, '创建会话失败');
+  return (await response.json()) as AssistantConversation;
+}
+
+export async function deleteConversation(
+  conversationId: string,
+  override?: string,
+): Promise<{ ok: boolean; id: string }> {
+  const response = await fetch(
+    `${await baseUrl(override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
+    { method: 'DELETE' },
+  );
+  if (!response.ok) throw await responseError(response, '删除会话失败');
+  return (await response.json()) as { ok: boolean; id: string };
+}
+
+export async function deleteAllConversations(
+  override?: string,
+): Promise<{ ok: boolean; deleted: number }> {
+  const response = await fetch(`${await baseUrl(override)}/api/assistant/conversations`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) throw await responseError(response, '清空会话失败');
+  return (await response.json()) as { ok: boolean; deleted: number };
+}
+
 function decodeEventBlock(block: string): AssistantSseEvent | null {
   let eventName = '';
   const data: string[] = [];

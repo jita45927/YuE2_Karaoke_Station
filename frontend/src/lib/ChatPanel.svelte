@@ -7,6 +7,7 @@
     streamAssistantChat,
   } from './assistantApi.ts';
   import type {
+    AssistantConversation,
     AssistantEventCallback,
     AssistantSseEvent,
     AssistantToolName,
@@ -16,6 +17,8 @@
 
   export let backendUrl = '';
   export let onAssistantEvent: AssistantEventCallback = () => {};
+  export let syncConversationId: string | null = null;
+  export let onConversationChanged: (id: string | null) => void = () => {};
 
   interface ToolView {
     id: string;
@@ -244,37 +247,61 @@
     }
   }
 
-  async function restoreLatest(): Promise<void> {
+  function hydrateMessages(storedMessages: AssistantConversation['messages']): MessageView[] {
+    return storedMessages.map((message) => ({
+      ...message,
+      streaming: false,
+      tools: Array.isArray(message.tools)
+        ? message.tools
+            .filter(
+              (t): t is typeof t & { tool: AssistantToolName; tool_call_id: string; status: 'complete' | 'error'; detail: string; job_id: string | null } =>
+                typeof t === 'object' &&
+                t !== null &&
+                typeof (t as any).tool === 'string' &&
+                typeof (t as any).tool_call_id === 'string' &&
+                ['complete', 'error'].includes((t as any).status) &&
+                typeof (t as any).detail === 'string' &&
+                ((t as any).job_id === null || typeof (t as any).job_id === 'string'),
+            )
+            .map((t) => ({
+              id: t.tool_call_id,
+              tool: t.tool,
+              status: t.status,
+              detail: t.detail,
+              jobId: t.job_id,
+            }))
+        : [],
+    }));
+  }
+
+  async function loadConversation(id: string): Promise<void> {
+    restoreController?.abort();
     restoreController = new AbortController();
+    loading = true;
+    errorMessage = '';
+    try {
+      const stored = await fetchConversation(id, backendUrl, restoreController.signal);
+      conversationId = stored.id;
+      messages = hydrateMessages(stored.messages);
+      onConversationChanged(stored.id);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        errorMessage = error instanceof Error ? error.message : '会话读取失败';
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function restoreLatest(): Promise<void> {
+    restoreController?.abort();
+    restoreController = new AbortController();
+    loading = true;
+    errorMessage = '';
     try {
       const summaries = await fetchConversationSummaries(backendUrl, restoreController.signal);
       if (summaries.length > 0) {
-        const stored = await fetchConversation(summaries[0].id, backendUrl, restoreController.signal);
-        conversationId = stored.id;
-        messages = stored.messages.map((message) => ({
-          ...message,
-          streaming: false,
-          tools: Array.isArray(message.tools)
-            ? message.tools
-                .filter(
-                  (t): t is typeof t & { tool: AssistantToolName; tool_call_id: string; status: 'complete' | 'error'; detail: string; job_id: string | null } =>
-                    typeof t === 'object' &&
-                    t !== null &&
-                    typeof (t as any).tool === 'string' &&
-                    typeof (t as any).tool_call_id === 'string' &&
-                    ['complete', 'error'].includes((t as any).status) &&
-                    typeof (t as any).detail === 'string' &&
-                    ((t as any).job_id === null || typeof (t as any).job_id === 'string'),
-                )
-                .map((t) => ({
-                  id: t.tool_call_id,
-                  tool: t.tool,
-                  status: t.status,
-                  detail: t.detail,
-                  jobId: t.job_id,
-                }))
-            : [],
-        }));
+        await loadConversation(summaries[0].id);
       }
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -282,6 +309,30 @@
       }
     } finally {
       loading = false;
+    }
+  }
+
+  // 监听外部 syncConversationId 变化 → 切换到对应会话
+  let _lastSyncId: string | null | undefined = undefined;
+  $: if (
+    syncConversationId !== _lastSyncId &&
+    syncConversationId !== conversationId &&
+    syncConversationId !== null
+  ) {
+    _lastSyncId = syncConversationId;
+    void loadConversation(syncConversationId);
+  }
+
+  // 外部明确要求清空（null）→ 回到新对话空状态
+  $: if (syncConversationId === null && conversationId !== null && _lastSyncId !== null) {
+    _lastSyncId = null;
+    if (!busy) {
+      conversationId = null;
+      currentAssistantId = '';
+      messages = [];
+      jobs = [];
+      errorMessage = '';
+      draft = '';
     }
   }
 
@@ -311,7 +362,10 @@
         backendUrl,
         activeController.signal,
       );
-      if (id) conversationId = id;
+      if (id) {
+        conversationId = id;
+        onConversationChanged(id);
+      }
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         errorMessage = error instanceof Error ? error.message : '助手请求失败';
@@ -364,7 +418,7 @@
   });
 </script>
 
-<div class="chat-panel">
+<div class="chat-panel chat-panel-root">
   <div class="chat-heading">
     <div>
       <span class="chat-eyebrow">AI CREATIVE PARTNER</span>
@@ -391,7 +445,7 @@
 
     {#each messages as message (message.id)}
       <article class:user={message.role === 'user'} class:assistant={message.role === 'assistant'}>
-        <span class="message-role">{message.role === 'user' ? '你' : '创作助手'}</span>
+        <span class="message-role" style="display:none">{message.role === 'user' ? '你' : '创作助手'}</span>
         {#if message.content}
           <div class="message-bubble">{message.content}{#if message.streaming}<span class="cursor">▍</span>{/if}</div>
         {:else if message.streaming}
@@ -462,7 +516,7 @@
   .message-role { display: block; margin: 0 0 6px 3px; color: #666670; font-size: 9px; }
   .user .message-role { text-align: right; margin-right: 3px; }
   .message-bubble { padding: 10px 12px; border: 1px solid rgba(255,255,255,.06); border-radius: 4px 12px 12px 12px; color: #c4c4cc; font-size: 12px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(255,255,255,.026); }
-  .user .message-bubble { border-color: rgba(232,255,101,.1); border-radius: 12px 4px 12px 12px; color: #dedee3; background: rgba(232,255,101,.045); }
+  .user .message-bubble { border-color: rgba(232,255,101,.22); border-radius: 12px 4px 12px 12px; color: #dedee3; background: rgba(232,255,101,.11); }
   .message-bubble.thinking { color: #777781; }
   .cursor { color: var(--accent); animation: blink 1s steps(1) infinite; }
   .tool-list { display: grid; gap: 6px; margin-top: 7px; }

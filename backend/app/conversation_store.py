@@ -206,3 +206,35 @@ class ConversationStore:
             self._write(path, conversation)
             self._update_index_locked(conversation)
             return conversation
+
+    def delete(self, conversation_id: str) -> bool:
+        """删除单个会话。返回是否成功删除。"""
+        if not _ID.fullmatch(conversation_id):
+            return False
+        with self._lock:
+            path = self._path(conversation_id)
+            if path is None or not path.is_file():
+                return False
+            path.unlink(missing_ok=True)
+            # 同步更新 index
+            raw = self._read(self.index_path)
+            entries = raw if isinstance(raw, list) else []
+            entries = [
+                item for item in entries
+                if isinstance(item, dict) and item.get("id") != conversation_id
+            ]
+            self._write(self.index_path, entries)
+            return True
+
+    def delete_all(self) -> int:
+        """删除所有会话，返回删除数量。"""
+        deleted = 0
+        with self._lock:
+            for path in list(self.directory.glob("*.json")):
+                if path.name == self.index_path.name:
+                    continue
+                path.unlink(missing_ok=True)
+                deleted += 1
+            # 清空 index
+            self._write(self.index_path, [])
+        return deleted
