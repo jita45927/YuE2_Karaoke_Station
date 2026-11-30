@@ -6,6 +6,7 @@
     fetchGenerationJobs,
     streamAssistantChat,
   } from './assistantApi.ts';
+  import { createStreamGuard } from './streamGuard.ts';
   import type {
     AssistantConversation,
     AssistantEventCallback,
@@ -69,20 +70,29 @@
   let messageList: HTMLDivElement;
   let activeController: AbortController | null = null;
   let restoreController: AbortController | null = null;
+  const streamGuard = createStreamGuard();
+
+  function cancelActiveStream(): void {
+    streamGuard.cancel();
+    activeController?.abort();
+    activeController = null;
+    busy = false;
+  }
   let _jobsRefreshPromise: Promise<void> | null = null;
   let _jobsRefreshController: AbortController | null = null;
   let _panelActive = false;
 
   async function refreshJobsNow(force = false): Promise<void> {
     if (!_panelActive) return;
-    if (_jobsRefreshController) _jobsRefreshController.abort();
-    const controller = new AbortController();
-    _jobsRefreshController = controller;
-    const timeoutId = window.setTimeout(() => controller.abort(), 3000);
+    // 先判断复用，避免等待（或中断）一个已经在跑的请求
     if (_jobsRefreshPromise && !force) {
       await _jobsRefreshPromise;
       return;
     }
+    if (_jobsRefreshController) _jobsRefreshController.abort();
+    const controller = new AbortController();
+    _jobsRefreshController = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 3000);
     _jobsRefreshPromise = (async () => {
       try {
         const refreshed = await fetchGenerationJobs(backendUrl, controller.signal);
@@ -276,6 +286,7 @@
   }
 
   async function loadConversation(id: string): Promise<void> {
+    cancelActiveStream();
     restoreController?.abort();
     restoreController = new AbortController();
     loading = true;
@@ -336,8 +347,9 @@
     void loadConversation(syncConversationId);
   }
 
-  // 外部明确要求清空（null）→ 回到新对话空状态
-  $: if (syncConversationId === null && conversationId !== null && _lastSyncId !== null) {
+  // 外部明确要求清空（null）→ 回到新对话空状态，并重置同步标记，
+  // 否则再次点选上一会话时 _lastSyncId 仍是旧 id，不会触发加载
+  $: if (syncConversationId === null && _lastSyncId !== null) {
     _lastSyncId = null;
     if (!busy) {
       conversationId = null;
@@ -364,6 +376,12 @@
     messages = [...messages, localMessage('user', text, `user-${requestId()}`)];
     busy = true;
     activeController = new AbortController();
+    const turn = streamGuard.begin();
+    const conversationAtStart = conversationId;
+    const handleEvent = async (event: AssistantSseEvent): Promise<void> => {
+      if (!streamGuard.isCurrent(turn)) return;
+      await processEvent(event);
+    };
     try {
       const id = await streamAssistantChat(
         {
@@ -371,24 +389,28 @@
           conversation_id: conversationId,
           request_id: requestId(),
         },
-        processEvent,
+        handleEvent,
         backendUrl,
         activeController.signal,
       );
-      if (id) {
+      if (id && streamGuard.isCurrent(turn) && conversationId === conversationAtStart) {
         conversationId = id;
         onConversationChanged(id);
       }
     } catch (error) {
+      // 会话已切换或本轮已取消时，不再把旧流的错误写进新会话
+      if (!streamGuard.isCurrent(turn)) return;
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         errorMessage = error instanceof Error ? error.message : '助手请求失败';
       }
     } finally {
-      if (currentAssistantId) {
-        updateAssistant(currentAssistantId, (message) => ({ ...message, streaming: false }));
+      if (streamGuard.isCurrent(turn)) {
+        if (currentAssistantId) {
+          updateAssistant(currentAssistantId, (message) => ({ ...message, streaming: false }));
+        }
+        busy = false;
+        activeController = null;
       }
-      busy = false;
-      activeController = null;
     }
   }
 
@@ -424,6 +446,7 @@
   });
 
   onDestroy(() => {
+    streamGuard.cancel();
     activeController?.abort();
     restoreController?.abort();
   });

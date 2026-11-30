@@ -25,13 +25,24 @@ class DesktopLyricsStore {
 
   save() {
     const directory = path.dirname(this.filePath);
-    fs.mkdirSync(directory, { recursive: true });
     const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
     try {
+      fs.mkdirSync(directory, { recursive: true });
       fs.writeFileSync(temporaryPath, `${JSON.stringify(this.settings, null, 2)}\n`, 'utf8');
       fs.renameSync(temporaryPath, this.filePath);
+      this.lastSaveError = null;
+      return true;
+    } catch (error) {
+      // 磁盘满、文件被占用等写盘失败时保留内存状态，不向拖窗等事件回调抛错。
+      this.lastSaveError = error;
+      console.error('[desktop-lyrics] 设置写入失败，已降级为内存状态:', error.message);
+      return false;
     } finally {
-      if (fs.existsSync(temporaryPath)) fs.rmSync(temporaryPath, { force: true });
+      try {
+        if (fs.existsSync(temporaryPath)) fs.rmSync(temporaryPath, { force: true });
+      } catch {
+        // 临时文件清理失败不影响内存状态
+      }
     }
   }
 

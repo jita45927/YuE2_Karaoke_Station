@@ -129,6 +129,42 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("POST", response.headers["access-control-allow-methods"])
 
+    def test_cors_allows_any_local_dev_port(self):
+        for origin in ("http://127.0.0.1:5175", "http://localhost:5175"):
+            with self.subTest(origin=origin):
+                preflight = self.client.options(
+                    "/api/generation/jobs",
+                    headers={
+                        "Origin": origin,
+                        "Access-Control-Request-Method": "POST",
+                    },
+                )
+                self.assertEqual(preflight.status_code, 200)
+                self.assertEqual(preflight.headers["access-control-allow-origin"], origin)
+                songs = self.client.get("/api/songs", headers={"Origin": origin})
+                self.assertEqual(songs.status_code, 200)
+                self.assertEqual(songs.headers["access-control-allow-origin"], origin)
+
+    def test_delete_reports_cloud_cancel_rejection_and_keeps_song(self):
+        job = self.jobs.create(job_body(request_id="running-delete"))
+        self.jobs.run_once()
+        self.assertEqual(self.jobs.get(job.id).status, "running")
+        self.fake.cancel_result = {"ok": False}
+
+        response = self.client.delete(f"/api/songs/{job.song_id}")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("删除失败", response.json()["detail"])
+        self.assertEqual(self.jobs.get(job.id).status, "running")
+
+    def test_delete_running_song_cancels_and_removes_tracking(self):
+        job = self.jobs.create(job_body(request_id="running-delete-ok"))
+        self.jobs.run_once()
+        response = self.client.delete(f"/api/songs/{job.song_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.fake.cancel_calls, 1)
+        self.assertEqual(self.jobs.list(), [])
+        self.assertNotIn(job.song_id, [song["id"] for song in self.client.get("/api/songs").json()])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,7 @@ class GenerationJob(BaseModel):
     progress: float | None = None
     status_message: str | None = None
     error: str | None = None
+    query_failures: int = 0
     created_at: str
     updated_at: str
 

@@ -36,6 +36,10 @@ class UnknownSubmissionError(RunningHubError):
     pass
 
 
+class RunningHubPermanentError(RunningHubError):
+    """鉴权失败、工作流不存在等重试也无法恢复的错误。"""
+
+
 class SubmitRateLimitError(RunningHubError):
     pass
 
@@ -49,6 +53,23 @@ def runninghub_error_message(message: object) -> str:
     if text.lower() == "workflow not exists":
         return "RunningHub 工作流不存在或当前账号无权使用，请在设置中填写该账号可用的 Workflow ID"
     return text
+
+
+def is_permanent_error(exc: Exception) -> bool:
+    """区分重试无意义的永久错误（401/403/404 等 4xx、鉴权、工作流不存在）。"""
+    if isinstance(exc, RunningHubPermanentError):
+        return True
+    text = str(exc)
+    match = re.search(r"HTTP (\d{3})", text)
+    if match:
+        code = int(match.group(1))
+        return 400 <= code < 500 and code not in (408, 429)
+    lowered = text.lower()
+    return (
+        "workflow not exists" in lowered
+        or "工作流不存在" in text
+        or "未设置 RunningHub API Key" in text
+    )
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -123,7 +144,7 @@ class RunningHubClient:
     def _credentials(self) -> tuple[str, str]:
         runninghub = self.settings.secrets().runninghub
         if not runninghub.api_key:
-            raise RunningHubError("未设置 RunningHub API Key，请先完成服务配置")
+            raise RunningHubPermanentError("未设置 RunningHub API Key，请先完成服务配置")
         return runninghub.api_key, runninghub.workflow_id
 
     def _check_submit_rate(self) -> None:
@@ -157,7 +178,10 @@ class RunningHubClient:
                 return self._read_json_response(response)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
-            raise RunningHubError(f"RunningHub HTTP {exc.code}: {detail}") from exc
+            message = f"RunningHub HTTP {exc.code}: {detail}"
+            if 400 <= exc.code < 500 and exc.code not in (408, 429):
+                raise RunningHubPermanentError(message) from exc
+            raise RunningHubError(message) from exc
         except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
             if submitting:
                 raise UnknownSubmissionError("提交结果未知，已停止自动重试，请核对云端任务") from exc

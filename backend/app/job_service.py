@@ -16,11 +16,13 @@ from app.runninghub_client import (
     RunningHubClient,
     RunningHubError,
     UnknownSubmissionError,
+    is_permanent_error,
     runninghub_error_message,
 )
 from app.settings_store import SettingsStore
 
 logger = logging.getLogger(__name__)
+MAX_QUERY_RETRIES = 5
 
 
 def utc_now() -> str:
@@ -140,7 +142,12 @@ class GenerationJobService:
                     return existing.model_copy(deep=True)
             job = self._new_job(body)
             self._jobs[job.id] = job
-            self._save_locked()
+            try:
+                self._save_locked()
+            except Exception:
+                # 落盘失败必须回滚内存任务，否则 worker 仍会提交云端造成重复扣费
+                self._jobs.pop(job.id, None)
+                raise
             self._condition.notify_all()
             return job.model_copy(deep=True)
 
@@ -204,14 +211,40 @@ class GenerationJobService:
             job = self._jobs.get(job_id)
             if job is None:
                 raise JobNotFoundError(job_id)
-            if job.status == "running" and job.provider_task_id:
-                try:
-                    self.client.cancel(job.provider_task_id)
-                except Exception:
-                    pass
-            del self._jobs[job_id]
-            self._save_locked()
-            self._condition.notify_all()
+            self._cancel_cloud_locked(job)
+            self._discard_locked(job_id, "任务已删除")
+
+    def delete_song_jobs(self, song_id: str) -> None:
+        """删除某首歌的全部任务。先取消云端任务，再置 cancelled 并移除记录，阻断在途提交/归档。"""
+        with self._condition:
+            targets = [job for job in self._jobs.values() if job.song_id == song_id]
+            for job in targets:
+                self._cancel_cloud_locked(job)
+            for job in targets:
+                if job.id in self._jobs:
+                    self._discard_locked(job.id, "歌曲已删除")
+
+    def _cancel_cloud_locked(self, job: GenerationJob) -> None:
+        """在任务锁内取消运行中的云端任务；取消失败抛错，避免留下无跟踪的付费任务。"""
+        if job.status != "running" or not job.provider_task_id:
+            return
+        try:
+            result = self.client.cancel(job.provider_task_id)
+        except RunningHubError as exc:
+            raise JobConflictError(str(exc)) from exc
+        if not result.get("ok"):
+            raise RunningHubError("云端拒绝取消")
+
+    def _discard_locked(self, job_id: str, message: str) -> None:
+        """在持有任务锁时先置终态再移除记录，使在途提交/归档立即失效。"""
+        job = self._jobs.get(job_id)
+        if job is None:
+            return
+        job.status = "cancelled"
+        job.status_message = message
+        del self._jobs[job_id]
+        self._save_locked()
+        self._condition.notify_all()
 
     def purge_failed(self) -> int:
         """批量删除所有 status=failed 的任务。返回删除数量。"""
@@ -269,7 +302,7 @@ class GenerationJobService:
                 error=str(exc),
             )
             return
-        self._set_status(
+        updated = self._set_status(
             job.id,
             expected="submitting",
             status="running",
@@ -277,6 +310,14 @@ class GenerationJobService:
             status_message="RunningHub 生成中",
             error=None,
         )
+        if updated is None:
+            # 提交飞行期间任务/歌曲被删除：立即取消刚创建的云端任务，避免产生无跟踪任务
+            orphan_task_id = result.get("task_id")
+            if orphan_task_id:
+                try:
+                    self.client.cancel(str(orphan_task_id))
+                except Exception:
+                    logger.exception("无法取消已删除任务的云端提交：%s", orphan_task_id)
 
     @staticmethod
     def _audio_url(results: list[dict]) -> str | None:
@@ -285,6 +326,15 @@ class GenerationJobService:
                 return str(result["url"])
         return None
 
+    def _archive_if_active(self, job_id: str, audio: bytes) -> bool:
+        """在任务锁内确认任务仍存活后归档，避免与删除竞态导致已删歌曲被写回。"""
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if job is None or job.status != "running":
+                return False
+            self.archive.store(job, audio)
+            return True
+
     def _poll(self, job: GenerationJob) -> None:
         if not job.provider_task_id:
             self._set_status(job.id, status="unknown", error="缺少云端任务号")
@@ -292,10 +342,30 @@ class GenerationJobService:
         try:
             result = self.client.query(job.provider_task_id)
         except Exception as exc:
+            if is_permanent_error(exc):
+                self._set_status(
+                    job.id,
+                    expected="running",
+                    status="failed",
+                    status_message="云端查询失败，任务无法继续",
+                    error=runninghub_error_message(str(exc)),
+                )
+                return
+            failures = job.query_failures + 1
+            if failures >= MAX_QUERY_RETRIES:
+                self._set_status(
+                    job.id,
+                    expected="running",
+                    status="failed",
+                    status_message="云端查询连续失败，已停止重试",
+                    error=str(exc),
+                )
+                return
             self._set_status(
                 job.id,
                 expected="running",
-                status_message=f"查询暂时失败，将自动重试：{exc}",
+                query_failures=failures,
+                status_message=f"查询暂时失败，将自动重试（{failures}/{MAX_QUERY_RETRIES}）：{exc}",
             )
             return
         provider_status = str(result.get("status") or "").upper()
@@ -311,16 +381,15 @@ class GenerationJobService:
                 )
                 return
             current = self._set_status(
-                job.id, expected="running", status_message="正在安全下载并归档音频"
+                job.id,
+                expected="running",
+                status_message="正在安全下载并归档音频",
+                query_failures=0,
             )
             if current is None:
                 return
             try:
                 audio = self.client.download(audio_url)
-                if self.get(job.id).status != "running":
-                    return
-                current = self.get(job.id)
-                self.archive.store(current, audio)
             except Exception as exc:
                 self._set_status(
                     job.id,
@@ -329,6 +398,20 @@ class GenerationJobService:
                     status_message="音频下载或归档失败",
                     error=str(exc),
                 )
+                return
+            try:
+                archived = self._archive_if_active(job.id, audio)
+            except Exception as exc:
+                self._set_status(
+                    job.id,
+                    expected="running",
+                    status="failed",
+                    status_message="音频下载或归档失败",
+                    error=str(exc),
+                )
+                return
+            if not archived:
+                # 归档前任务已被删除：丢弃音频，绝不写回已删歌曲目录
                 return
             completed = self._set_status(
                 job.id,
@@ -363,6 +446,7 @@ class GenerationJobService:
                 job.id,
                 expected="running",
                 status_message=str(result.get("status") or "RunningHub 生成中"),
+                query_failures=0,
             )
 
     def start(self) -> None:

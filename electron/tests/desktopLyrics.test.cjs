@@ -51,6 +51,7 @@ class FakeBrowserWindow extends EventEmitter {
   getBounds() { return { ...this.bounds }; }
   setBounds(bounds) { this.bounds = { ...bounds }; this.emit('move'); }
   setPosition(x, y) { this.bounds = { ...this.bounds, x, y }; this.emit('move'); }
+  destroy() { this.visible = false; this.destroyed = true; this.emit('closed'); }
   close() { this.emit('close'); this.visible = false; this.destroyed = true; this.emit('closed'); }
 }
 
@@ -213,6 +214,36 @@ test('状态同步只发送精简当前/下一行并保留无歌词播放状态'
   });
   assert.equal(noLyrics.state.playing, true);
   assert.equal(noLyrics.state.status, 'failed');
+});
+
+test('歌词页加载失败时销毁坏窗口，下一次显示重新创建', (t) => {
+  const { controller, ipcMain, mainWindow } = setup(t);
+  invoke(ipcMain, CHANNELS.show, mainWindow.webContents);
+  const first = controller.window;
+  first.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'file:///x', true);
+  assert.equal(controller.window, first);
+
+  first.webContents.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'file:///x', true);
+  assert.equal(controller.window, null);
+  assert.equal(first.destroyed, true);
+
+  const snapshot = invoke(ipcMain, CHANNELS.show, mainWindow.webContents);
+  assert.equal(snapshot.visible, true);
+  assert.notEqual(controller.window, first);
+  assert.match(controller.window.loaded.file, /desktop-lyrics\.html$/);
+});
+
+test('位置写盘失败时拖动仍更新内存状态且不抛错', (t) => {
+  const { controller, directory, ipcMain, mainWindow } = setup(t);
+  invoke(ipcMain, CHANNELS.show, mainWindow.webContents);
+  const blocker = path.join(directory, 'blocked');
+  fs.writeFileSync(blocker, 'not-a-directory');
+  controller.store.filePath = path.join(blocker, 'desktop-lyrics.json');
+
+  const window = controller.window;
+  window.setBounds({ x: 30, y: 40, width: 700, height: 130 });
+  assert.doesNotThrow(() => controller.flushPosition());
+  assert.deepEqual(controller.store.settings.position, { x: 30, y: 40 });
 });
 
 test('移动、外观、锁定和越屏纠正持久化，新控制器可恢复', (t) => {

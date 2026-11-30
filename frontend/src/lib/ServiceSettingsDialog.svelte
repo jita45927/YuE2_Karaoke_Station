@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import DesktopLyricsControls from './DesktopLyricsControls.svelte';
+  import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
   import { getBackendUrl, responseError } from './playerApi.ts';
   import type { ServiceSettings, UpdateSettingsRequest } from './types.ts';
 
@@ -34,8 +35,8 @@
       if (!response.ok) throw await responseError(response, '服务设置读取失败，请确认本机服务已启动');
       settings = (await response.json()) as ServiceSettings;
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        errorMessage = error instanceof Error ? error.message : '服务设置读取失败';
+      if (!isAbortError(error)) {
+        errorMessage = normalizeNetworkError(error).message;
       }
     } finally {
       loading = false;
@@ -79,8 +80,8 @@
       llmApiKey = '';
       successMessage = '服务设置已安全保存；留空的密钥保持原值。';
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        errorMessage = error instanceof Error ? error.message : '服务设置保存失败';
+      if (!isAbortError(error)) {
+        errorMessage = normalizeNetworkError(error).message;
       }
     } finally {
       saving = false;

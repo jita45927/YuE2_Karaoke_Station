@@ -98,6 +98,23 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(stored["llm"]["api_key"], "llm-secret")
         self.assertEqual(stored["llm"]["model"], "updated-model")
 
+    def test_corrupt_settings_is_quarantined_and_self_heals(self) -> None:
+        self.settings_path.write_text("{broken", encoding="utf-8")
+
+        response = self.client.get("/api/settings")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["runninghub_workflow_id"], DEFAULT_RUNNINGHUB_WORKFLOW_ID)
+
+        backups = list(self.settings_path.parent.glob("settings.json.corrupt-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "{broken")
+
+        healed = self.client.put("/api/settings", json={"runninghub_workflow_id": "123456"})
+        self.assertEqual(healed.status_code, 200)
+        self.assertEqual(healed.json()["runninghub_workflow_id"], "123456")
+        stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        self.assertEqual(stored["runninghub"]["workflow_id"], "123456")
+
     def test_failed_atomic_replace_preserves_previous_file(self) -> None:
         self.store.update(SettingsUpdate(runninghub_api_key="original-secret"))
         original_bytes = self.settings_path.read_bytes()

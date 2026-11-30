@@ -1,4 +1,5 @@
 import { derived, get, readonly, writable } from 'svelte/store';
+import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
 import { bindAudioGraph, releaseAudioGraph, unlockAudioGraph } from './audioGraph.ts';
 import { fetchSongs, fetchSongLyrics, resolvePlayerResourceUrl, responseError } from './playerApi.ts';
 import {
@@ -170,18 +171,12 @@ export function load(library: Song[]): void {
 }
 
 export async function refreshLibrary(): Promise<Song[]> {
-  // abort 上一次还在跑的请求，避免并发 hang 住导致防抖锁死
-  if (refreshController) refreshController.abort();
+  // 已有请求在跑时直接复用它；只有在真正发请求时才创建 controller 与超时
+  if (refreshPromise) return refreshPromise;
+
   const controller = new AbortController();
   refreshController = controller;
-  const timeoutId = window.setTimeout(() => controller.abort(), 3000);
-
-  // 已有请求在跑时复用它（但每次新 refresh 都会 abort 旧请求，强制发新的）
-  if (refreshPromise) {
-    const result = await refreshPromise;
-    window.clearTimeout(timeoutId);
-    return result;
-  }
+  const timeoutId = setTimeout(() => controller.abort(), 3000);
 
   libraryLoading.set(true);
   refreshPromise = (async () => {
@@ -191,13 +186,13 @@ export async function refreshLibrary(): Promise<Song[]> {
       if (!controller.signal.aborted) libraryError.set(null);
       return get(songStore);
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        libraryError.set(error instanceof Error ? error.message : '曲库读取失败');
+      if (!isAbortError(error)) {
+        libraryError.set(normalizeNetworkError(error).message);
         console.warn('[playerStore] 曲库刷新失败', error);
       }
       return get(songStore);
     } finally {
-      window.clearTimeout(timeoutId);
+      clearTimeout(timeoutId);
       libraryLoading.set(false);
       refreshPromise = null;
       if (refreshController === controller) refreshController = null;

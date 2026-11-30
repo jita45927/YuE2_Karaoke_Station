@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.job_service import GenerationJobService
+from app.job_service import MAX_QUERY_RETRIES, GenerationJobService
 from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError, UnknownSubmissionError
 from app.settings_store import SettingsStore
@@ -40,9 +40,13 @@ class FakeClient:
         self.submit_error = None
         self.queries = []
         self.audio = MP3_FRAME
+        self.on_submit = None
+        self.on_download = None
 
     def submit(self, request):
         self.submit_calls += 1
+        if self.on_submit is not None:
+            self.on_submit(request)
         if self.submit_error:
             raise self.submit_error
         return {"task_id": "rh-task", "status": "RUNNING"}
@@ -55,6 +59,8 @@ class FakeClient:
         return result
 
     def download(self, url):
+        if self.on_download is not None:
+            self.on_download(url)
         return self.audio
 
     def cancel(self, task_id):
@@ -170,6 +176,76 @@ class JobServiceTests(unittest.TestCase):
                 self.service._set_status(job.id, status="failed")
         self.assertEqual((self.data_dir / "jobs.json").read_bytes(), original)
         self.assertFalse(list(self.data_dir.glob("*.tmp")))
+
+    def test_create_save_failure_rolls_back_memory_and_never_submits(self):
+        with patch.object(self.service, "_save_locked", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.service.create(job_body())
+        self.assertEqual(self.service.list(), [])
+        self.assertFalse(self.service.run_once())
+        self.assertEqual(self.fake.submit_calls, 0)
+
+    def test_permanent_query_error_fails_immediately(self):
+        job = self.service.create(job_body())
+        self.service.run_once()
+        self.fake.queries.append(RunningHubError("RunningHub HTTP 401: unauthorized"))
+        self.service.run_once()
+        failed = self.service.get(job.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertIn("401", failed.error)
+        self.assertEqual(self.fake.query_calls, 1)
+
+    def test_transient_query_errors_fail_after_retry_limit(self):
+        job = self.service.create(job_body())
+        self.service.run_once()
+        self.fake.queries.extend(
+            [RunningHubError("RunningHub 连接失败，请稍后重试")] * MAX_QUERY_RETRIES
+        )
+        for _ in range(MAX_QUERY_RETRIES - 1):
+            self.service.run_once()
+            self.assertEqual(self.service.get(job.id).status, "running")
+            self.assertIn("自动重试", self.service.get(job.id).status_message)
+        self.service.run_once()
+        failed = self.service.get(job.id)
+        self.assertEqual(failed.status, "failed")
+        self.assertIn("连接失败", failed.error)
+
+    def test_transient_query_error_recovers_and_resets_counter(self):
+        job = self.service.create(job_body())
+        self.service.run_once()
+        self.fake.queries.extend(
+            [RunningHubError("RunningHub 连接失败，请稍后重试"), {"status": "RUNNING"}]
+        )
+        self.service.run_once()
+        self.assertEqual(self.service.get(job.id).query_failures, 1)
+        self.service.run_once()
+        current = self.service.get(job.id)
+        self.assertEqual(current.status, "running")
+        self.assertEqual(current.query_failures, 0)
+
+    def test_delete_during_submit_cancels_untracked_cloud_task(self):
+        job = self.service.create(job_body())
+        self.fake.on_submit = lambda _request: self.service.delete_song_jobs(job.song_id)
+        self.service.run_once()
+        self.assertEqual(self.service.list(), [])
+        self.assertEqual(self.fake.cancel_calls, 1)
+        self.assertFalse((self.data_dir / "music" / job.song_id).exists())
+
+    def test_delete_before_archive_does_not_restore_song(self):
+        self.fake.queries.append(
+            {
+                "status": "SUCCESS",
+                "results": [{"nodeId": "41", "url": "https://cdn.myqcloud.com/a.mp3"}],
+            }
+        )
+        job = self.service.create(job_body())
+        self.service.run_once()
+        self.assertEqual(self.service.get(job.id).status, "running")
+        self.fake.on_download = lambda _url: self.service.delete_song_jobs(job.song_id)
+        self.service.run_once()
+        self.assertEqual(self.service.list(), [])
+        self.assertEqual(self.fake.cancel_calls, 1)
+        self.assertFalse((self.data_dir / "music" / job.song_id).exists())
 
     def test_atomic_archive_failure_does_not_publish_manifest(self):
         job = self.service.create(job_body())

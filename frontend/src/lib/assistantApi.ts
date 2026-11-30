@@ -1,3 +1,4 @@
+import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
 import { getBackendUrl, responseError } from './playerApi.ts';
 import type {
   AssistantChatRequest,
@@ -16,9 +17,9 @@ async function backendFetch(url: string, init?: RequestInit): Promise<Response> 
   try {
     return await fetch(url, init);
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (isAbortError(error)) throw error;
     // 启动早期后端 sidecar 尚未就绪时，fetch 只会抛 Failed to fetch
-    throw new Error('无法连接本机服务，请确认服务已启动后重试');
+    throw normalizeNetworkError(error);
   }
 }
 
@@ -109,6 +110,9 @@ function decodeEventBlock(block: string): AssistantSseEvent | null {
   return null;
 }
 
+export const ASSISTANT_STREAM_INCOMPLETE_MESSAGE =
+  '助手回复未完整接收，连接可能已中断，请重试';
+
 export async function streamAssistantChat(
   request: AssistantChatRequest,
   onEvent: (event: AssistantSseEvent) => void | Promise<void>,
@@ -127,24 +131,40 @@ export async function streamAssistantChat(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let terminalEventReceived = false;
   const flushBlock = async (block: string) => {
     const event = decodeEventBlock(block);
-    if (event) await onEvent(event);
+    if (!event) return;
+    // message.complete 或 error 都代表后端已明确结束本轮回答
+    if (event.type === 'message.complete' || event.type === 'error') {
+      terminalEventReceived = true;
+    }
+    await onEvent(event);
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    buffer = buffer.replace(/\r\n/g, '\n');
-    let boundary = buffer.indexOf('\n\n');
-    while (boundary >= 0) {
-      const block = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
-      await flushBlock(block);
-      boundary = buffer.indexOf('\n\n');
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      buffer = buffer.replace(/\r\n/g, '\n');
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        await flushBlock(block);
+        boundary = buffer.indexOf('\n\n');
+      }
+      if (done) break;
     }
-    if (done) break;
+    if (buffer.trim()) await flushBlock(buffer);
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // 流已结束或已断开时取消 reader 失败无需处理
+    }
   }
-  if (buffer.trim()) await flushBlock(buffer);
+
+  if (!terminalEventReceived) throw new Error(ASSISTANT_STREAM_INCOMPLETE_MESSAGE);
   return response.headers.get('x-conversation-id') || request.conversation_id || '';
 }

@@ -1,13 +1,25 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { DesktopLyricsController } = require('./desktopLyrics.cjs');
+const { findFreePort, isBackendHealthPayload } = require('./backendRuntime.cjs');
+const { terminateProcessTree } = require('./processTree.cjs');
+const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 
 const projectRoot = path.resolve(__dirname, '..');
-const backendPort = process.env.KARAOKE_BACKEND_PORT || '8765';
-const backendUrl = `http://127.0.0.1:${backendPort}`;
+let backendPort = '';
+let backendUrl = '';
+
+const userDataOverride = app.commandLine.getSwitchValue('user-data-dir');
+if (userDataOverride) {
+  try {
+    app.setPath('userData', path.resolve(userDataOverride));
+  } catch (error) {
+    console.error('Unable to apply user data directory override:', error.message);
+  }
+}
 const rendererUrl = process.env.ELECTRON_RENDERER_URL;
 let mainWindow = null;
 let splashWindow = null;
@@ -33,7 +45,7 @@ function runtimeDataPath() {
 }
 
 function startSidecar() {
-  if (sidecar || process.env.KARAOKE_BACKEND_EXTERNAL === '1') return;
+  if (sidecar || process.env.KARAOKE_BACKEND_EXTERNAL === '1') return true;
 
   let executable = pythonExecutable();
   let args = [
@@ -51,7 +63,7 @@ function startSidecar() {
     args = [];
     if (!fs.existsSync(executable)) {
       console.error('Packaged local backend is missing:', executable);
-      return;
+      return false;
     }
   }
 
@@ -77,18 +89,43 @@ function startSidecar() {
   child.on('exit', () => {
     if (sidecar === child) sidecar = null;
   });
+  return true;
+}
+
+async function resolveBackendPort() {
+  const configured = String(process.env.KARAOKE_BACKEND_PORT || '').trim();
+  if (configured) return configured;
+  if (!app.isPackaged) return '8765';
+  return String(await findFreePort());
+}
+
+async function waitForBackend(url, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${url}/api/health`, {
+        signal: AbortSignal.timeout(1200),
+      });
+      if (response.ok && isBackendHealthPayload(await response.json())) return true;
+    } catch {
+      // 后端尚未就绪或不是本应用服务，继续等待
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+function failStartup(message) {
+  console.error(message);
+  dialog.showErrorBox('启动失败', message);
+  app.quit();
 }
 
 function stopSidecar() {
   const child = sidecar;
   if (!child || child.exitCode !== null) return;
   sidecar = null;
-  child.kill('SIGTERM');
-  const forceStop = setTimeout(() => {
-    if (child.exitCode === null) child.kill('SIGKILL');
-  }, 2000);
-  forceStop.unref();
-  child.once('exit', () => clearTimeout(forceStop));
+  void terminateProcessTree(child, { graceMs: 2000 });
 }
 
 function splashPayload() {
@@ -156,6 +193,16 @@ function createSplash() {
   splashWindow.on('closed', () => { splashWindow = null; });
 }
 
+function attachMainWindowDiagnostics(window) {
+  attachLoadFailureHandlers(window.webContents, (failure) => {
+    const title = failure.kind === 'render-process-gone' ? '界面进程异常退出' : '界面加载失败';
+    dialog.showErrorBox(
+      title,
+      `${failure.message}\n\n请重新启动应用；若仍无法打开，请重新安装应用。`,
+    );
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -177,6 +224,7 @@ function createWindow() {
   });
 
   desktopLyrics?.setMainWindow(mainWindow);
+  attachMainWindowDiagnostics(mainWindow);
   // 主窗口渲染完成 → 放行 splash 收尾；若 splash 已不在，则直接显示主窗口
   mainWindow.once('ready-to-show', () => {
     markMainReady();
@@ -201,13 +249,41 @@ function createWindow() {
   });
 
   if (rendererUrl) {
-    void mainWindow.loadURL(rendererUrl);
+    void mainWindow.loadURL(rendererUrl).catch((error) => {
+      console.error('Unable to load renderer URL:', error.message);
+    });
   } else {
-    void mainWindow.loadFile(path.join(projectRoot, 'frontend', 'dist', 'index.html'));
+    void mainWindow.loadFile(path.join(projectRoot, 'frontend', 'dist', 'index.html')).catch((error) => {
+      console.error('Unable to load renderer file:', error.message);
+    });
   }
 }
 
-app.whenReady().then(() => {
+const isDevInstance = Boolean(process.env.ELECTRON_RENDERER_URL);
+const isSmokeInstance = process.env.KARAOKE_SMOKE === '1';
+const hasSingleInstance = isDevInstance || isSmokeInstance || app.requestSingleInstanceLock();
+
+if (!hasSingleInstance) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+  app.whenReady().then(bootstrap);
+}
+
+async function bootstrap() {
+  try {
+    backendPort = await resolveBackendPort();
+  } catch (error) {
+    failStartup(`无法分配本机服务端口：${error.message}`);
+    return;
+  }
+  backendUrl = `http://127.0.0.1:${backendPort}`;
+
   ipcMain.handle('app:get-runtime-info', () => ({
     platform: process.platform,
     backend_url: backendUrl,
@@ -238,7 +314,14 @@ app.whenReady().then(() => {
   desktopLyrics.registerIpc();
 
   createSplash();
-  startSidecar();
+  if (!startSidecar()) {
+    failStartup('本机音乐服务组件缺失，请重新安装应用。');
+    return;
+  }
+  if (!(await waitForBackend(backendUrl, 20000))) {
+    failStartup(`本机音乐服务未能启动（端口 ${backendPort}）。请检查端口占用情况后重试。`);
+    return;
+  }
   createWindow();
   desktopLyrics.setMainWindow(mainWindow);
 
@@ -258,7 +341,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
-});
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

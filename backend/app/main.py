@@ -117,11 +117,9 @@ def create_app(
     )
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://127.0.0.1:5173",
-            "http://localhost:5173",
-            "null",
-        ],
+        # null 供 file:// 打包页面使用；本地开发允许任意端口（5173/5175 等）
+        allow_origins=["null"],
+        allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
         allow_credentials=False,
         allow_methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Range"],
@@ -217,6 +215,8 @@ def create_app(
             library.delete(song_id)
         except HTTPException:
             raise
+        except (JobConflictError, RunningHubError) as exc:
+            raise HTTPException(status_code=409, detail=f"删除失败：{exc}") from exc
         return {"ok": True, "song_id": song_id}
 
     @application.post("/api/songs/import", response_model=Song)

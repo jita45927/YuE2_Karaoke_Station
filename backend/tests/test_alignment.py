@@ -1,15 +1,19 @@
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
 
+from app import aligner_bridge
 from app.aligner_bridge import run_aligner
 from app.alignment_service import LyricsAlignmentService
 from app.archive import MusicArchive
@@ -191,6 +195,32 @@ class AlignmentServiceTests(unittest.TestCase):
         self.assertEqual(audio.read_bytes(), before)
         service.close()
 
+    def test_retry_while_queued_keeps_existing_alignment(self):
+        self.create_song()
+        self.archive.record_lyrics(
+            "song-1",
+            "ready",
+            updated_at="2026-01-01T00:00:00Z",
+            lines=[{"start_seconds": 1.0, "text": "line one", "estimated": False, "confidence": 0.9}],
+        )
+        service = self.service(lambda *args, **kwargs: payload([]))
+        self.assertTrue(service.enqueue("song-1"))
+
+        self.assertFalse(service.retry("song-1"))
+        manifest = self.manifest()
+        self.assertEqual(manifest["lyrics_status"], "ready")
+        self.assertEqual(len(manifest["lyrics"]["lines"]), 1)
+        service.close()
+
+    def test_retry_while_processing_is_ignored(self):
+        self.create_song()
+        self.archive.record_lyrics("song-1", "processing", updated_at="2026-01-01T00:00:00Z")
+        service = self.service(lambda *args, **kwargs: payload([]))
+
+        self.assertFalse(service.retry("song-1"))
+        self.assertEqual(self.manifest()["lyrics_status"], "processing")
+        service.close()
+
     def test_low_coverage_is_marked_estimated_with_low_confidence_lines(self):
         self.create_song()
         service = self.service(lambda *args, **kwargs: payload(
@@ -367,6 +397,93 @@ class AlignmentServiceTests(unittest.TestCase):
         client.close()
         jobs.close()
         alignment.close()
+
+
+class AlignerBridgeShutdownTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name)
+        self.audio = self.root / "song.mp3"
+        self.audio.write_bytes(MP3_FRAME)
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def run_worker(self):
+        return run_aligner(
+            self.audio,
+            "line one",
+            self.root / "vocals.wav",
+            cache_dir=self.root / "cache",
+            log_path=self.root / "align.log",
+            timeout=30,
+        )
+
+    def test_timeout_terminates_worker_tree(self):
+        process = MagicMock()
+        process.poll.return_value = None
+        process.wait.side_effect = subprocess.TimeoutExpired("cmd", 30)
+        with (
+            patch("app.aligner_bridge.find_aligner_python", return_value="python"),
+            patch("app.aligner_bridge.subprocess.Popen", return_value=process),
+            patch("app.aligner_bridge.subprocess.run"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "超时"):
+                self.run_worker()
+        process.terminate.assert_called_once()
+        process.kill.assert_called_once()
+        self.assertIsNone(aligner_bridge._PROCESS)
+
+    def test_close_terminates_active_worker_process(self):
+        finished = threading.Event()
+
+        class BlockingProcess:
+            pid = 4242
+
+            def poll(self):
+                return 0 if finished.is_set() else None
+
+            def terminate(self):
+                finished.set()
+
+            def kill(self):
+                finished.set()
+
+            def wait(self, timeout=None):
+                if not finished.wait(timeout=timeout or 10):
+                    raise subprocess.TimeoutExpired("cmd", timeout)
+                return 0
+
+        process = BlockingProcess()
+        errors = []
+
+        def target():
+            try:
+                self.run_worker()
+            except Exception as exc:  # worker 被杀后缺少结果文件属于预期失败
+                errors.append(exc)
+
+        with (
+            patch("app.aligner_bridge.find_aligner_python", return_value="python"),
+            patch("app.aligner_bridge.subprocess.Popen", return_value=process),
+            patch("app.aligner_bridge.subprocess.run"),
+        ):
+            thread = threading.Thread(target=target, daemon=True)
+            thread.start()
+            try:
+                for _ in range(200):
+                    if aligner_bridge._PROCESS is process:
+                        break
+                    time.sleep(0.01)
+                self.assertIs(aligner_bridge._PROCESS, process)
+                LyricsAlignmentService(self.root / "data").close()
+                thread.join(timeout=5)
+            finally:
+                finished.set()
+                thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsNone(aligner_bridge._PROCESS)
 
 
 class AlignmentDeviceApiTests(unittest.TestCase):

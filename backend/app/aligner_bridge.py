@@ -101,6 +101,44 @@ def _log_tail(log_path: Path, count: int = 12) -> str:
         return ""
 
 
+_PROCESS_LOCK = threading.Lock()
+_PROCESS: subprocess.Popen | None = None
+
+
+def _terminate_process(process: subprocess.Popen) -> None:
+    """结束对齐 worker；Windows 上优先结束整棵子进程树（python/demucs/torch）。"""
+    if process.poll() is not None:
+        return
+    if os.name == "nt" and getattr(process, "pid", None):
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        process.terminate()
+        process.wait(timeout=5)
+        return
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    try:
+        process.kill()
+        process.wait(timeout=5)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def terminate_running_aligner() -> None:
+    """终止当前正在运行的对齐子进程（供服务关闭时调用）。"""
+    with _PROCESS_LOCK:
+        process = _PROCESS
+    if process is not None:
+        _terminate_process(process)
+
+
 def run_aligner(
     audio_path: str | Path,
     lyrics_text: str,
@@ -113,6 +151,7 @@ def run_aligner(
     device: str = "cpu",
 ) -> dict[str, Any]:
     """同步调用 worker；调用方负责在线程中排队，失败时保留真实异常。"""
+    global _PROCESS
     interpreter = find_aligner_python()
     if interpreter is None:
         raise RuntimeError("未找到可用的 Python 3.11 对齐环境（需 torch、demucs、faster-whisper）")
@@ -166,17 +205,24 @@ def run_aligner(
             log.write(f"本地歌词后处理：{label} / {compute_type}\n")
             log.write(" ".join(command) + "\n")
             log.flush()
+            process = subprocess.Popen(
+                command,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=environment,
+            )
+            with _PROCESS_LOCK:
+                _PROCESS = process
             try:
-                process = subprocess.run(
-                    command,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout_seconds,
-                    env=environment,
-                )
+                returncode = process.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired as exc:
+                _terminate_process(process)
                 raise RuntimeError(f"歌词对齐超时，详见日志 {log_target}") from exc
-        if process.returncode != 0 or not words_file.is_file():
+            finally:
+                with _PROCESS_LOCK:
+                    if _PROCESS is process:
+                        _PROCESS = None
+        if returncode != 0 or not words_file.is_file():
             tail = _log_tail(log_target)
             raise RuntimeError(f"对齐 worker 失败（退出码 {process.returncode}）：{tail}")
         try:

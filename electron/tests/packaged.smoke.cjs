@@ -117,7 +117,7 @@ async function connectBrowser() {
 }
 
 async function launch() {
-  const env = { ...process.env, KARAOKE_BACKEND_PORT: String(backendPort) };
+  const env = { ...process.env, KARAOKE_BACKEND_PORT: String(backendPort), KARAOKE_SMOKE: '1' };
   delete env.ELECTRON_RENDERER_URL;
   delete env.KARAOKE_BACKEND_EXTERNAL;
   delete env.KARAOKE_DATA_DIR;

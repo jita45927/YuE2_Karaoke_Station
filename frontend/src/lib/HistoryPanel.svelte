@@ -5,6 +5,7 @@
     deleteConversation,
     fetchConversationSummaries,
   } from './assistantApi.ts';
+  import { createLatestOnly } from './latestOnly.ts';
   import type { AssistantConversationSummary } from './types.ts';
 
   export let currentId: string | null = null;
@@ -16,16 +17,21 @@
   let summaries: AssistantConversationSummary[] = [];
   let loading = false;
   let error: string | null = null;
+  const refreshGate = createLatestOnly();
 
   async function refresh(): Promise<void> {
+    const token = refreshGate.next();
     loading = true;
     error = null;
     try {
-      summaries = await fetchConversationSummaries();
+      const next = await fetchConversationSummaries();
+      if (!refreshGate.isLatest(token)) return;
+      summaries = next;
     } catch (err) {
+      if (!refreshGate.isLatest(token)) return;
       error = err instanceof Error ? err.message : '加载失败';
     } finally {
-      loading = false;
+      if (refreshGate.isLatest(token)) loading = false;
     }
   }
 

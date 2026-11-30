@@ -246,16 +246,11 @@ class SongLibrary:
         return FileResponse(lrc_path, media_type="text/plain; charset=utf-8")
 
     def delete(self, song_id: str) -> None:
-        """删除一首歌：删本地音频目录 + 删关联的 job 记录。"""
+        """删除一首歌：先取消并移除关联任务（阻断在途提交/归档），再删本地音频目录。"""
         validate_song_id(song_id)
+        # 必须先删任务再删文件：worker 在任务锁内确认任务存活后才归档，已删歌曲不会复活
+        self.jobs.delete_song_jobs(song_id)
         self.archive.remove(song_id)
-        # 清关联的 jobs
-        for job in self.jobs.list():
-            if job.song_id == song_id:
-                try:
-                    self.jobs.delete(job.id)
-                except Exception:
-                    pass
 
     def import_song(
         self,

@@ -123,3 +123,19 @@ test('位置、外观和锁定原子持久化并可供新实例恢复', (t) => {
   assert.throws(() => store.setPosition(Infinity, 0), /有限数字/);
   assert.throws(() => store.setLocked('true'), /布尔值/);
 });
+
+test('写盘失败时保留内存状态且不向调用方抛错', (t) => {
+  const directory = temporaryDirectory();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const blocker = path.join(directory, 'blocked');
+  fs.writeFileSync(blocker, 'not-a-directory');
+  const store = new DesktopLyricsStore(path.join(blocker, 'desktop-lyrics.json'));
+
+  assert.doesNotThrow(() => store.setPosition(12, 34));
+  assert.doesNotThrow(() => store.updateAppearance({ fontSize: 30 }));
+  assert.doesNotThrow(() => store.setLocked(true));
+  assert.deepEqual(store.settings.position, { x: 12, y: 34 });
+  assert.equal(store.settings.appearance.fontSize, 30);
+  assert.equal(store.settings.locked, true);
+  assert.ok(store.lastSaveError instanceof Error);
+});

@@ -7,6 +7,7 @@ const {
   validatePlaybackState,
 } = require('./desktopLyricsSettings.cjs');
 const { DesktopLyricsStore } = require('./desktopLyricsStore.cjs');
+const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 
 const CHANNELS = Object.freeze({
   getSnapshot: 'desktop-lyrics:get-snapshot',
@@ -178,6 +179,10 @@ class DesktopLyricsController {
       },
     });
     this.window = window;
+    const detachErrors = attachLoadFailureHandlers(
+      window.webContents,
+      (failure) => this.handleWindowFailure(window, failure),
+    );
     window.setAlwaysOnTop(true, 'screen-saver');
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -185,6 +190,7 @@ class DesktopLyricsController {
     window.on('move', () => this.schedulePositionSave());
     window.on('close', () => this.flushPosition());
     window.once('closed', () => {
+      detachErrors();
       if (this.window === window) this.window = null;
       this.notifyMain();
     });
@@ -193,8 +199,30 @@ class DesktopLyricsController {
     this.store.setPosition(bounds.x, bounds.y);
 
     const loading = target.url ? window.loadURL(target.url) : window.loadFile(target.file);
-    void loading.catch((error) => console.error('Unable to load desktop lyrics:', error.message));
+    void loading.catch((error) => {
+      console.error('Unable to load desktop lyrics:', error.message);
+      if (!String(error.message).includes('ERR_ABORTED')) {
+        this.handleWindowFailure(window, { message: error.message });
+      }
+    });
     return window;
+  }
+
+  // 页面加载或渲染进程失败后销毁坏窗口，下一次 show() 会重新创建。
+  handleWindowFailure(window, failure) {
+    if (this.window !== window) return;
+    this.window = null;
+    this.endDrag();
+    if (this.isUsable(window)) {
+      try {
+        if (typeof window.destroy === 'function') window.destroy();
+        else window.close();
+      } catch (error) {
+        console.error('Unable to destroy desktop lyrics window:', error.message);
+      }
+    }
+    console.error('[desktop-lyrics] 歌词窗口已销毁以便重建:', failure?.message || '未知原因');
+    this.notifyMain();
   }
 
   // 圆点单击播放/暂停：由歌词窗口发起，转发给主窗口处理

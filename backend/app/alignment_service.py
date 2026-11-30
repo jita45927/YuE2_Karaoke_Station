@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from app.aligner_bridge import run_aligner
+from app.aligner_bridge import run_aligner, terminate_running_aligner
 from app.archive import MusicArchive, atomic_write_text
 from app.lrc import (
     aggregate_words,
@@ -64,8 +64,20 @@ class LyricsAlignmentService:
         return True
 
     def retry(self, song_id: str) -> bool:
-        """把失败的歌词重新置为待处理并排队，不触碰音频文件。"""
-        self.archive.record_lyrics(song_id, "pending", updated_at=_utc_now(), error=None)
+        """把失败的歌词重新置为待处理并排队，不触碰音频文件。
+
+        已在队列或正在处理时直接返回，避免把已有的对齐结果改回 pending 并清空 lines。
+        """
+        self.archive.song_dir(song_id)
+        with self._condition:
+            if song_id in self._queued:
+                return False
+        manifest = self.archive.read_manifest(self.archive.song_dir(song_id))
+        status = manifest.get("lyrics_status")
+        if status == "processing":
+            return False
+        if status != "pending":
+            self.archive.record_lyrics(song_id, "pending", updated_at=_utc_now(), error=None)
         return self.enqueue(song_id)
 
     def _next(self) -> str | None:
@@ -328,6 +340,8 @@ class LyricsAlignmentService:
         self._stop.set()
         with self._condition:
             self._condition.notify_all()
+        # join 前先终止正在运行的 worker 子进程，否则线程会一直等模型跑完
+        terminate_running_aligner()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5)

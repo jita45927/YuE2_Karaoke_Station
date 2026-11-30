@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -73,7 +74,20 @@ class SettingsStore:
     def _read(self) -> StoredSettings:
         if not self.path.exists():
             return StoredSettings()
-        return StoredSettings.model_validate_json(self.path.read_text(encoding="utf-8"))
+        try:
+            return StoredSettings.model_validate_json(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # 文件损坏或无法读取时隔离坏文件并回退默认值，使 GET/PUT 可自愈
+            self._quarantine_corrupt()
+            return StoredSettings()
+
+    def _quarantine_corrupt(self) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+        target = self.path.with_name(f"{self.path.name}.corrupt-{stamp}")
+        try:
+            os.replace(self.path, target)
+        except OSError:
+            pass
 
     @staticmethod
     def _public(settings: StoredSettings) -> ServiceSettings:
