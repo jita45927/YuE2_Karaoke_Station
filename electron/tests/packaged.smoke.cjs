@@ -163,6 +163,11 @@ function seedLibrary() {
 }
 
 async function fillAndSaveSettings(page) {
+  // 设置读取完成前保存按钮处于禁用状态，必须等它可用再点击
+  await waitFor(
+    () => page.evaluate("Boolean(document.querySelector('.save-button') && !document.querySelector('.save-button').disabled)"),
+    '设置加载完成',
+  );
   await page.evaluate(`(() => {
     const values = {
       'RunningHub Workflow ID': 'mock-workflow',
@@ -219,20 +224,25 @@ async function setPreferences(page) {
 
 async function verifyDesktopLyrics() {
   const main = await connectPage('index.html');
+  // 主窗口每 80ms 用真实播放状态同步桌面歌词，因此必须播放种子歌曲，
+  // 直接注入 syncState 会被下一次真实同步覆盖。
+  await main.evaluate(`[...document.querySelectorAll('.song-title')]
+    .find((node) => node.textContent === '便携曲库恢复验证')
+    .closest('button').click()`);
+  await waitFor(
+    () => main.evaluate("[...document.querySelectorAll('.lyrics-viewport li span')].some(node => node.textContent === '便携歌词已恢复')"),
+    '种子歌曲歌词载入',
+  );
   await main.evaluate(`window.karaoke.desktopLyrics.show()`);
-  await main.evaluate(`window.karaoke.desktopLyrics.syncState({
-    song_id: 'packaged-smoke-song', status: 'ready', playing: true, position_seconds: 0,
-    current_line: { text: '便携桌面歌词同步', start_seconds: 0 }, next_line: null
-  })`);
-  await main.evaluate(`window.karaoke.desktopLyrics.updateAppearance({ fontSize: 51 })`);
+  await main.evaluate(`window.karaoke.desktopLyrics.updateAppearance({ fontSize: 45 })`);
   const lyrics = await connectPage('desktop-lyrics.html');
   await waitFor(
-    () => lyrics.evaluate("document.querySelector('[data-testid=current-line]')?.textContent?.trim() === '便携桌面歌词同步'"),
+    () => lyrics.evaluate("document.querySelector('[data-testid=current-line]')?.textContent?.trim() === '便携歌词已恢复'"),
     '便携包桌面歌词同步',
   );
   assert.equal(
     await lyrics.evaluate("document.querySelector('main').style.getPropertyValue('--lyrics-size')"),
-    '51px',
+    '45px',
   );
   lyrics.close();
   main.close();
@@ -314,7 +324,7 @@ async function run() {
   assert.equal(await page.evaluate("document.querySelector('[aria-label=\"OpenAI API Key\"]').value"), '');
   await page.evaluate("document.querySelector('[aria-label=\"关闭设置\"]').click()");
   const restored = await page.evaluate('window.karaoke.desktopLyrics.show()');
-  assert.equal(restored.appearance.fontSize, 51);
+  assert.equal(restored.appearance.fontSize, 45);
   assert.ok(fs.existsSync(path.join(userDataPath, 'data', 'settings.json')));
   page.close();
   await stopApp();
