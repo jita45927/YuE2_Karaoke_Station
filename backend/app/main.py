@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.alignment_service import LyricsAlignmentService
+from app.alignment_setup import AlignmentSetupService
 from app.assistant_service import (
     AssistantChatRequest,
     AssistantError,
@@ -36,7 +37,9 @@ def create_app(
     job_service: GenerationJobService | None = None,
     runninghub_client: RunningHubClient | None = None,
     alignment_service: LyricsAlignmentService | None = None,
+    alignment_setup_service: AlignmentSetupService | None = None,
     assistant_service: AssistantService | None = None,
+    auto_setup: bool = False,
 ) -> FastAPI:
     data_dir = data_dir or Path(
         os.getenv(
@@ -46,13 +49,19 @@ def create_app(
     )
     store = settings_store or SettingsStore(data_dir / "settings.json")
     jobs = job_service or GenerationJobService(data_dir, store, runninghub_client)
-    alignment = alignment_service or LyricsAlignmentService(data_dir)
+    setup = alignment_setup_service or AlignmentSetupService(data_dir)
+    alignment = alignment_service or LyricsAlignmentService(
+        data_dir,
+        readiness_gate=setup.is_ready if auto_setup else None,
+    )
     jobs.set_on_audio_ready(alignment.enqueue)
     library = SongLibrary(data_dir, jobs)
     assistant = assistant_service or AssistantService(data_dir, store, jobs, library)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        if auto_setup:
+            setup.start()
         alignment.start()
         jobs.start()
         try:
@@ -60,6 +69,7 @@ def create_app(
         finally:
             jobs.close()
             alignment.close()
+            setup.close()
 
     application = FastAPI(
         title="YuE2 Karaoke Station Local API",
@@ -71,6 +81,7 @@ def create_app(
     application.state.job_service = jobs
     application.state.song_library = library
     application.state.lyrics_alignment = alignment
+    application.state.alignment_setup = setup
     application.state.assistant_service = assistant
     application.add_middleware(
         TrustedHostMiddleware,
@@ -92,6 +103,14 @@ def create_app(
     @application.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse()
+
+    @application.get("/api/alignment/setup")
+    def get_alignment_setup() -> dict:
+        return setup.snapshot()
+
+    @application.post("/api/alignment/setup/retry")
+    def retry_alignment_setup() -> dict:
+        return setup.retry()
 
     @application.get("/api/settings", response_model=ServiceSettings)
     def get_settings() -> ServiceSettings:
@@ -189,7 +208,7 @@ def create_app(
     return application
 
 
-app = create_app()
+app = create_app(auto_setup=True)
 
 
 if __name__ == "__main__":

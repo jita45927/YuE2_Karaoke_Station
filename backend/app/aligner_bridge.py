@@ -18,6 +18,7 @@ WORKER_SCRIPT = Path(
     )
 )
 _CANDIDATE_PATHS = (
+    str(Path.home() / "AppData" / "Local" / "Programs" / "Python" / "Python311" / "python.exe"),
     r"C:\Users\Administrator\AppData\Local\Programs\Python\Python311\python.exe",
     r"C:\Python311\python.exe",
 )

@@ -214,6 +214,28 @@ export interface HealthResponse {
   service: 'karaoke-backend';
 }
 
+export type AlignmentSetupPhase =
+  | 'idle'
+  | 'checking'
+  | 'installing_python'
+  | 'creating_environment'
+  | 'installing_dependencies'
+  | 'downloading_demucs'
+  | 'downloading_whisper'
+  | 'validating'
+  | 'ready'
+  | 'error';
+
+export interface AlignmentSetupState {
+  status: 'idle' | 'running' | 'ready' | 'error';
+  phase: AlignmentSetupPhase;
+  message: string;
+  detail: string | null;
+  percent: number | null;
+  error: string | null;
+  updated_at: ISODateTime | null;
+}
+
 export type DesktopIpcChannel =
   | 'app:get-runtime-info'
   | 'desktop-lyrics:get-snapshot'

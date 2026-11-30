@@ -248,6 +248,33 @@ class AlignmentServiceTests(unittest.TestCase):
         self.assertFalse(list(target.glob("*.tmp")))
         service.close()
 
+    def test_readiness_gate_keeps_song_pending_without_calling_aligner(self):
+        self.create_song()
+        ready = False
+        runner_called = False
+
+        def runner(*_args, **_kwargs):
+            nonlocal runner_called
+            runner_called = True
+            return payload([word(0, 1.0, "line"), word(1, 3.0, "line")])
+
+        service = LyricsAlignmentService(
+            self.data_dir,
+            runner=runner,
+            readiness_gate=lambda: ready,
+        )
+        service.enqueue("song-1")
+        self.assertFalse(service.run_once())
+        self.assertEqual(self.manifest()["lyrics_status"], "pending")
+        self.assertIn("song-1", service._queued)
+        self.assertFalse(runner_called)
+
+        ready = True
+        self.assertTrue(service.run_once())
+        self.assertEqual(self.manifest()["lyrics_status"], "ready")
+        self.assertTrue(runner_called)
+        service.close()
+
     def test_generation_success_queues_after_audio_is_ready_and_api_exposes_state(self):
         fake = FakeClient()
         fake.queries.append({

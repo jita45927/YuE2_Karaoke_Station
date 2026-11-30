@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ChatPanel from './lib/ChatPanel.svelte';
+  import AlignmentSetupStatus from './lib/AlignmentSetupStatus.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LyricsPanel from './lib/LyricsPanel.svelte';
   import PlayerControls from './lib/PlayerControls.svelte';
@@ -121,6 +122,7 @@
       </div>
     </div>
     <div class="topbar-right">
+      <AlignmentSetupStatus />
       <div class="service-status" class:online={serviceState === 'online'}>
         <span class="status-dot"></span>
         {serviceState === 'online' ? '本机服务已连接' : serviceState === 'offline' ? '本机服务未连接' : '正在连接本机服务'}

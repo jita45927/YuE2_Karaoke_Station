@@ -36,11 +36,13 @@ class LyricsAlignmentService:
         *,
         runner: AlignerRunner | None = None,
         minimum_coverage: float = 0.35,
+        readiness_gate: Callable[[], bool] | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.archive = MusicArchive(data_dir / "music")
         self.runner = runner or run_aligner
         self.minimum_coverage = minimum_coverage
+        self.readiness_gate = readiness_gate
         self._queue: deque[str] = deque()
         self._queued: set[str] = set()
         self._condition = threading.Condition(threading.RLock())
@@ -69,6 +71,8 @@ class LyricsAlignmentService:
             self._condition.notify_all()
 
     def run_once(self) -> bool:
+        if self.readiness_gate is not None and not self.readiness_gate():
+            return False
         song_id = self._next()
         if song_id is None:
             return False
@@ -282,6 +286,10 @@ class LyricsAlignmentService:
 
     def _worker(self) -> None:
         while not self._stop.is_set():
+            if self.readiness_gate is not None and not self.readiness_gate():
+                with self._condition:
+                    self._condition.wait(timeout=0.5)
+                continue
             if not self.run_once():
                 with self._condition:
                     if not self._stop.is_set() and not self._queue:
