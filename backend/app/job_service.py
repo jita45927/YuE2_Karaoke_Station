@@ -182,18 +182,48 @@ class GenerationJobService:
             return cancelled
         if job.status != "running" or not job.provider_task_id:
             raise JobConflictError("当前状态无法安全取消")
-        result = self.client.cancel(job.provider_task_id)
+        try:
+            result = self.client.cancel(job.provider_task_id)
+        except RunningHubError as exc:
+            raise JobConflictError(str(exc)) from exc
         if not result.get("ok"):
             raise RunningHubError("云端拒绝取消")
         cancelled = self._set_status(
             job_id,
-            expected="running",
+            expected=None,
             status="cancelled",
-            status_message="云端任务已取消",
+            status_message="云端取消成功",
         )
         if cancelled is None:
             raise JobConflictError("任务状态已变化，请刷新后重试")
         return cancelled
+
+    def delete(self, job_id: str) -> None:
+        """彻底删除一个任务记录（同时清掉 jobs.json 中的条目）。正在运行的任务先 cancel 再删。"""
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise JobNotFoundError(job_id)
+            if job.status == "running" and job.provider_task_id:
+                try:
+                    self.client.cancel(job.provider_task_id)
+                except Exception:
+                    pass
+            del self._jobs[job_id]
+            self._save_locked()
+            self._condition.notify_all()
+
+    def purge_failed(self) -> int:
+        """批量删除所有 status=failed 的任务。返回删除数量。"""
+        with self._condition:
+            failed_ids = [jid for jid, job in self._jobs.items() if job.status == "failed"]
+            if not failed_ids:
+                return 0
+            for jid in failed_ids:
+                del self._jobs[jid]
+            self._save_locked()
+            self._condition.notify_all()
+            return len(failed_ids)
 
     def _next_job(self) -> GenerationJob | None:
         with self._lock:

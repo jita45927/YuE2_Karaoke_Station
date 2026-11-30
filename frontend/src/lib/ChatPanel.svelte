@@ -7,7 +7,6 @@
     streamAssistantChat,
   } from './assistantApi.ts';
   import type {
-    AssistantConversationMessage,
     AssistantEventCallback,
     AssistantSseEvent,
     AssistantToolName,
@@ -26,7 +25,12 @@
     jobId: string | null;
   }
 
-  interface MessageView extends AssistantConversationMessage {
+  interface MessageView {
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    request_id?: string;
+    created_at: string;
     streaming: boolean;
     tools: ToolView[];
   }
@@ -61,6 +65,40 @@
   let messageList: HTMLDivElement;
   let activeController: AbortController | null = null;
   let restoreController: AbortController | null = null;
+  let _jobsRefreshPromise: Promise<void> | null = null;
+  let _jobsRefreshController: AbortController | null = null;
+  let _panelActive = false;
+
+  async function refreshJobsNow(force = false): Promise<void> {
+    if (!_panelActive) return;
+    if (_jobsRefreshController) _jobsRefreshController.abort();
+    const controller = new AbortController();
+    _jobsRefreshController = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 3000);
+    if (_jobsRefreshPromise && !force) {
+      await _jobsRefreshPromise;
+      return;
+    }
+    _jobsRefreshPromise = (async () => {
+      try {
+        const refreshed = await fetchGenerationJobs(backendUrl, controller.signal);
+        if (_panelActive && !controller.signal.aborted) {
+          jobs = refreshed
+            .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+            .slice(0, 10);
+        }
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          console.warn('[ChatPanel] 任务列表刷新失败', err);
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        _jobsRefreshPromise = null;
+        if (_jobsRefreshController === controller) _jobsRefreshController = null;
+      }
+    })();
+    await _jobsRefreshPromise;
+  }
 
   function localMessage(role: 'user' | 'assistant', content: string, id: string): MessageView {
     return {
@@ -87,19 +125,27 @@
   function outputDetail(output: unknown): string {
     if (!output || typeof output !== 'object') return '';
     const body = output as Record<string, unknown>;
-    if (typeof body.note === 'string') return body.note;
-    if (body.job && typeof body.job === 'object') {
-      const job = body.job as Record<string, unknown>;
-      if (typeof job.status_message === 'string') return job.status_message;
+    const singleJob = body.job && typeof body.job === 'object' ? body.job as Record<string, unknown> : null;
+    const multiJobs = Array.isArray(body.jobs) && body.jobs.length > 0 ? body.jobs : null;
+    // 单个 job 优先，其次 jobs[0]（get_status / cancel_generation 多任务返回）
+    const primary = singleJob ?? (multiJobs ? multiJobs[0] as Record<string, unknown> : null);
+    if (primary) {
+      const msg = primary.status_message;
+      if (typeof msg === 'string' && msg) return msg;
     }
+    const note = body.note;
+    if (typeof note === 'string' && note) return note;
     return '';
   }
 
   function outputJobId(output: unknown): string | null {
     if (!output || typeof output !== 'object') return null;
-    const job = (output as Record<string, unknown>).job;
-    if (!job || typeof job !== 'object') return null;
-    const id = (job as Record<string, unknown>).id;
+    const body = output as Record<string, unknown>;
+    const singleJob = body.job && typeof body.job === 'object' ? body.job as Record<string, unknown> : null;
+    const multiJobs = Array.isArray(body.jobs) && body.jobs.length > 0 ? body.jobs : null;
+    const primary = singleJob ?? (multiJobs ? multiJobs[0] as Record<string, unknown> : null);
+    if (!primary) return null;
+    const id = primary.id;
     return typeof id === 'string' ? id : null;
   }
 
@@ -135,6 +181,8 @@
         break;
       case 'message.complete':
         updateAssistant(event.message_id, (message) => ({ ...message, streaming: false }));
+        // 对话流结束后立即拉一次最新任务状态，确保 tool 行最终同步。
+        void refreshJobsNow(true);
         break;
       case 'tool.start':
         ensureAssistant(currentAssistantId || `assistant-${event.tool_call_id}`);
@@ -160,6 +208,8 @@
               : tool,
           ),
         }));
+        // 工具执行完毕后立即拉一次最新状态，后端轮询可能已把状态推进到 failed/succeeded。
+        void refreshJobsNow(true);
         break;
       case 'tool.error':
         updateAssistant(currentAssistantId, (message) => ({
@@ -171,11 +221,14 @@
           ),
         }));
         errorMessage = event.error;
+        void refreshJobsNow(true);
         break;
       case 'generation.updated':
         jobs = [event.job, ...jobs.filter((job) => job.id !== event.job.id)]
           .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
           .slice(0, 10);
+        // SSE 推送的 job 可能是登记时的旧状态（running），立即拉一次后端真实状态覆盖。
+        void refreshJobsNow(true);
         break;
       case 'error':
         errorMessage = event.message;
@@ -198,7 +251,30 @@
       if (summaries.length > 0) {
         const stored = await fetchConversation(summaries[0].id, backendUrl, restoreController.signal);
         conversationId = stored.id;
-        messages = stored.messages.map((message) => ({ ...message, streaming: false, tools: [] }));
+        messages = stored.messages.map((message) => ({
+          ...message,
+          streaming: false,
+          tools: Array.isArray(message.tools)
+            ? message.tools
+                .filter(
+                  (t): t is typeof t & { tool: AssistantToolName; tool_call_id: string; status: 'complete' | 'error'; detail: string; job_id: string | null } =>
+                    typeof t === 'object' &&
+                    t !== null &&
+                    typeof (t as any).tool === 'string' &&
+                    typeof (t as any).tool_call_id === 'string' &&
+                    ['complete', 'error'].includes((t as any).status) &&
+                    typeof (t as any).detail === 'string' &&
+                    ((t as any).job_id === null || typeof (t as any).job_id === 'string'),
+                )
+                .map((t) => ({
+                  id: t.tool_call_id,
+                  tool: t.tool,
+                  status: t.status,
+                  detail: t.detail,
+                  jobId: t.job_id,
+                }))
+            : [],
+        }));
       }
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -267,30 +343,14 @@
   }
 
   onMount(() => {
-    let active = true;
-    let refreshingJobs = false;
-    const refreshJobs = async () => {
-      if (!active || refreshingJobs) return;
-      refreshingJobs = true;
-      try {
-        const refreshed = await fetchGenerationJobs(backendUrl);
-        if (active) {
-          jobs = refreshed
-            .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
-            .slice(0, 10);
-        }
-      } catch {
-        // 保留最后一次真实状态，本机服务恢复后自动继续同步。
-      } finally {
-        refreshingJobs = false;
-      }
-    };
+    _panelActive = true;
     void restoreLatest();
-    void refreshJobs();
-    const interval = window.setInterval(() => void refreshJobs(), 2000);
+    void refreshJobsNow();
+    const interval = window.setInterval(() => void refreshJobsNow(), 2000);
     return () => {
-      active = false;
+      _panelActive = false;
       window.clearInterval(interval);
+      _jobsRefreshController?.abort();
     };
   });
 
@@ -350,19 +410,6 @@
         {/if}
       </article>
     {/each}
-
-    {#if jobs.length > 0}
-      <section class="job-section" aria-label="生成任务状态">
-        <h3>生成任务</h3>
-        {#each jobs as job (job.id)}
-          <div class="job-row" class:job-failed={job.status === 'failed'}>
-            <div><strong>{job.request.title}</strong><span>{jobLabels[job.status]}</span></div>
-            <p>{job.error || job.status_message || jobLabels[job.status]}</p>
-            {#if job.progress !== null}<progress max="100" value={job.progress}>{job.progress}%</progress>{/if}
-          </div>
-        {/each}
-      </section>
-    {/if}
   </div>
 
   {#if errorMessage}
@@ -398,7 +445,7 @@
   .chat-heading { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; }
   .chat-eyebrow { display: block; margin-bottom: 7px; color: #686872; font-size: 9px; font-weight: 600; letter-spacing: 2px; }
   h1 { margin: 0; font-size: 22px; letter-spacing: -0.5px; }
-  h2, h3, p { margin-top: 0; }
+  h2, p { margin-top: 0; }
   .new-chat { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #9a9aa4; font-size: 10px; background: rgba(255,255,255,.018); cursor: pointer; }
   .new-chat:hover:not(:disabled) { color: var(--accent); border-color: rgba(232,255,101,.25); }
   .new-chat:disabled { opacity: .45; cursor: default; }
@@ -425,15 +472,6 @@
   .tool-status { color: #a8b95a; font-size: 9px; }
   .tool-row.tool-error { border-left-color: #a76870; background: rgba(167,104,112,.04); }
   .tool-row.tool-error .tool-status, .tool-row.tool-error p { color: #bc8188; }
-  .job-section { margin: 20px 0 5px; padding-top: 12px; border-top: 1px solid var(--line); }
-  .job-section h3 { margin-bottom: 8px; color: #777781; font-size: 10px; font-weight: 500; }
-  .job-row { margin-bottom: 7px; padding: 9px 10px; border: 1px solid rgba(255,255,255,.055); border-radius: 8px; background: rgba(255,255,255,.018); }
-  .job-row > div { display: flex; justify-content: space-between; gap: 10px; }
-  .job-row strong { min-width: 0; overflow: hidden; color: #b8b8c0; font-size: 11px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-  .job-row span { color: #a8b95a; font-size: 9px; white-space: nowrap; }
-  .job-row p { margin: 5px 0 0; color: #71717b; font-size: 9px; line-height: 1.5; }
-  .job-row.job-failed span, .job-row.job-failed p { color: #bc8188; }
-  .job-row progress { width: 100%; height: 3px; margin-top: 7px; accent-color: var(--accent); }
   .chat-error { flex: 0 0 auto; margin-bottom: 8px; padding: 8px 10px; border: 1px solid rgba(188,129,136,.16); border-radius: 7px; color: #c88d94; font-size: 10px; line-height: 1.5; background: rgba(188,129,136,.05); }
   .chat-composer { flex: 0 0 auto; padding: 12px 13px 10px; border: 1px solid #303038; border-radius: 13px; background: #1b1b21; box-shadow: 0 8px 28px rgba(0,0,0,.14); }
   textarea { width: 100%; resize: none; border: 0; outline: 0; color: #ddd; background: transparent; font-size: 12px; line-height: 1.6; }

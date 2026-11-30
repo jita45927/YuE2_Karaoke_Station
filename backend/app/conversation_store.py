@@ -170,8 +170,15 @@ class ConversationStore:
                 self._update_index_locked(conversation)
             return conversation, not duplicate
 
-    def append_assistant(self, conversation_id: str, content: str, message_id: str) -> dict | None:
-        if not content.strip():
+    def append_assistant(
+        self,
+        conversation_id: str,
+        content: str,
+        message_id: str,
+        *,
+        tools: list[dict] | None = None,
+    ) -> dict | None:
+        if not content.strip() and not tools:
             return self.get(conversation_id)
         with self._lock:
             conversation = self.get(conversation_id)
@@ -183,14 +190,15 @@ class ConversationStore:
             if any(isinstance(item, dict) and item.get("id") == message_id for item in messages):
                 return conversation
             now = utc_now()
-            messages.append(
-                {
-                    "id": message_id,
-                    "role": "assistant",
-                    "content": content[:MAX_CONTENT],
-                    "created_at": now,
-                }
-            )
+            message: dict = {
+                "id": message_id,
+                "role": "assistant",
+                "content": content[:MAX_CONTENT],
+                "created_at": now,
+            }
+            if tools:
+                message["tools"] = tools[:20]
+            messages.append(message)
             conversation["messages"] = messages[-MAX_MESSAGES:]
             conversation["updated_at"] = now
             path = self._path(conversation_id)

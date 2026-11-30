@@ -224,3 +224,85 @@ class MusicArchive:
         if not isinstance(manifest, dict):
             raise ValueError("无效的歌曲清单")
         return manifest
+
+    def remove(self, song_id: str) -> None:
+        """彻底删除一首歌的所有文件。"""
+        try:
+            target = self.song_dir(song_id)
+        except ValueError:
+            return
+        if not target.is_dir():
+            return
+        for child in sorted(target.rglob("*"), reverse=True):
+            if child.is_file() or child.is_symlink():
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+            elif child.is_dir():
+                try:
+                    child.rmdir()
+                except OSError:
+                    pass
+        try:
+            target.rmdir()
+        except OSError:
+            pass
+
+    def import_audio(
+        self,
+        song_id: str,
+        title: str,
+        audio_bytes: bytes,
+        *,
+        lrc_bytes: bytes | None = None,
+    ) -> dict:
+        """从外部 MP3 + 可选 LRC 导入歌曲，写 manifest 返回。"""
+        from datetime import datetime, timezone
+
+        target = self.song_dir(song_id)
+        target.mkdir(parents=True, exist_ok=True)
+        master_name = f"{file_stem(title)}.mp3"
+        audio_path = target / master_name
+        _atomic_write(audio_path, audio_bytes)
+        duration = mp3_duration(audio_path)
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        lrc_name: str | None = None
+        files: list[dict] = [
+            {
+                "role": "master",
+                "rel_path": master_name,
+                "bytes": len(audio_bytes),
+                "mime": "audio/mpeg",
+            }
+        ]
+        lyrics_status = "missing"
+        if lrc_bytes:
+            lrc_name = f"{file_stem(title)}.lrc"
+            lrc_path = target / lrc_name
+            _atomic_write(lrc_path, lrc_bytes)
+            files.append(
+                {
+                    "role": "lrc",
+                    "rel_path": lrc_name,
+                    "bytes": len(lrc_bytes),
+                    "mime": "text/plain; charset=utf-8",
+                }
+            )
+            lyrics_status = "ready"
+        manifest = {
+            "version": 1,
+            "id": song_id,
+            "title": title,
+            "created_at": now,
+            "updated_at": now,
+            "provider": "imported",
+            "status": "ready",
+            "lyrics_status": lyrics_status,
+            "duration_seconds": duration,
+            "audio": master_name,
+            "files": files,
+        }
+        manifest_data = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        _atomic_write(target / "manifest.json", manifest_data)
+        return manifest

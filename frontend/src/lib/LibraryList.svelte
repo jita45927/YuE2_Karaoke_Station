@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isPlayableSong } from './playbackModes.ts';
+  import { deleteSong, exportSongs, importSong, openSongsFolder, purgeFailedJobs } from './playerApi.ts';
   import {
     currentSong,
     libraryError,
@@ -11,6 +12,14 @@
   } from './playerStore.ts';
   import type { Song } from './types.ts';
 
+  let audioInput: HTMLInputElement;
+  let lrcInput: HTMLInputElement;
+  let failedCount = 0;
+  let actionBusy = false;
+  let actionMessage: string | null = null;
+
+  $: failedCount = $songs.filter((s) => s.status === 'failed').length;
+
   function statusLabel(song: Song, current: boolean, playing: boolean): string {
     if (song.status === 'generating') return '生成中';
     if (song.status === 'failed') return '生成失败';
@@ -20,13 +29,128 @@
     if (song.lyrics_status === 'failed') return '歌词不可用';
     return '';
   }
+
+  async function handleDelete(songId: string, title: string): Promise<void> {
+    if (!confirm(`确定删除《${title}》？此操作无法撤销。`)) return;
+    actionBusy = true;
+    try {
+      await deleteSong(songId);
+      await refreshLibrary();
+    } catch (err) {
+      actionMessage = err instanceof Error ? err.message : '删除失败';
+      setTimeout(() => (actionMessage = null), 2500);
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function handlePurgeFailed(): Promise<void> {
+    if (failedCount === 0) return;
+    if (!confirm(`清理 ${failedCount} 首生成失败的歌曲？此操作无法撤销。`)) return;
+    actionBusy = true;
+    try {
+      const result = await purgeFailedJobs();
+      await refreshLibrary();
+      actionMessage = `已清理 ${result.removed_jobs} 条失败记录`;
+      setTimeout(() => (actionMessage = null), 2500);
+    } catch (err) {
+      actionMessage = err instanceof Error ? err.message : '清理失败';
+      setTimeout(() => (actionMessage = null), 2500);
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function handleImport(): Promise<void> {
+    const audioFile = audioInput?.files?.[0];
+    if (!audioFile) return;
+    const lrcFile = lrcInput?.files?.[0] ?? null;
+    actionBusy = true;
+    actionMessage = `导入中：${audioFile.name}`;
+    try {
+      await importSong(audioFile.name.replace(/\.[^.]+$/, ''), audioFile, lrcFile);
+      audioInput.value = '';
+      if (lrcInput) lrcInput.value = '';
+      await refreshLibrary();
+      actionMessage = `导入成功：${audioFile.name}`;
+    } catch (err) {
+      actionMessage = err instanceof Error ? err.message : '导入失败';
+    } finally {
+      actionBusy = false;
+      setTimeout(() => (actionMessage = null), 2500);
+    }
+  }
 </script>
 
 <section class="library" aria-label="歌曲列表">
   <div class="section-label">
     <span>歌曲</span>
     <span class="status-heading">
-      状态
+      <button
+        type="button"
+        class="export-btn"
+        disabled={actionBusy}
+        title="导出所有歌曲（弹出文件夹选择对话框）"
+        on:click={async () => {
+          actionBusy = true;
+          actionMessage = '请在弹出的对话框中选择目标文件夹...';
+          try {
+            const result = await exportSongs();
+            if (result.cancelled) {
+              actionMessage = '已取消导出';
+              setTimeout(() => (actionMessage = null), 2500);
+              return;
+            }
+            const mb = (result.total_bytes / 1048576).toFixed(1);
+            actionMessage = result.errors.length
+              ? `✅ 导出 ${result.exported} 首 (${mb}MB)，${result.errors.length} 首失败`
+              : `✅ 已导出 ${result.exported} 首歌曲（${mb}MB）`;
+            setTimeout(() => (actionMessage = null), 4000);
+          } catch (err) {
+            actionMessage = err instanceof Error ? err.message : '导出失败';
+            setTimeout(() => (actionMessage = null), 3000);
+          } finally {
+            actionBusy = false;
+          }
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14" /></svg>
+        <span>导出</span>
+      </button>
+      <button
+        type="button"
+        class="folder-btn"
+        disabled={actionBusy}
+        title="打开音乐文件夹"
+        on:click={async () => {
+          try { await openSongsFolder(); } catch (err) {
+            actionMessage = err instanceof Error ? err.message : '无法打开文件夹';
+            setTimeout(() => (actionMessage = null), 2500);
+          }
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></svg>
+        <span>打开文件夹</span>
+      </button>
+      <button
+        type="button"
+        class="import-btn"
+        disabled={actionBusy}
+        title="导入 MP3 歌曲（可选 LRC 歌词）"
+        on:click={() => audioInput?.click()}
+      >
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        <span>导入</span>
+      </button>
+      {#if failedCount > 0}
+        <button
+          type="button"
+          class="purge-btn"
+          disabled={actionBusy}
+          title="清理所有生成失败的歌曲"
+          on:click={handlePurgeFailed}
+        >清理失败({failedCount})</button>
+      {/if}
       <button
         type="button"
         class:refreshing={$libraryLoading}
@@ -42,6 +166,10 @@
     </span>
   </div>
 
+  {#if actionMessage}
+    <div class="library-notice" role="status">{actionMessage}</div>
+  {/if}
+
   {#if $libraryError && $songs.length > 0}
     <div class="library-warning" role="status">
       <span>{$libraryError}</span>
@@ -53,22 +181,34 @@
     <div class="song-list" aria-busy={$libraryLoading}>
       {#each $songs as song (song.id)}
         {@const current = $currentSong?.id === song.id}
-        <button
-          type="button"
-          class="song-row"
-          class:current
-          disabled={!isPlayableSong(song)}
-          aria-current={current ? 'true' : undefined}
-          title={song.error || song.title}
-          on:click={() => void playSongById(song.id)}
-        >
-          <span class="song-title">{song.title}</span>
-          <span
-            class="song-status"
-            class:failed={song.status === 'failed'}
-            class:active={current && $playback.playing}
-          >{statusLabel(song, current, $playback.playing)}</span>
-        </button>
+        <div class="song-row" class:current role="row">
+          <button
+            type="button"
+            class="song-main"
+            disabled={!isPlayableSong(song)}
+            aria-current={current ? 'true' : undefined}
+            title={song.error || song.title}
+            on:click={() => void playSongById(song.id)}
+          >
+            <span class="song-title">{song.title}</span>
+            <span
+              class="song-status"
+              class:failed={song.status === 'failed'}
+              class:active={current && $playback.playing}
+            >{statusLabel(song, current, $playback.playing)}</span>
+          </button>
+          <button
+            type="button"
+            class="song-delete"
+            aria-label={`删除《${song.title}》`}
+            title="删除"
+            on:click={(e) => { e.stopPropagation(); void handleDelete(song.id, song.title); }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14M10 11v6M14 11v6" />
+            </svg>
+          </button>
+        </div>
       {/each}
     </div>
   {:else if $libraryLoading}
@@ -89,8 +229,23 @@
       <div class="vinyl" aria-hidden="true"><div></div></div>
       <h3>你的第一首歌，值得期待</h3>
       <p>完成创作后，歌曲会自动收藏到这里</p>
+      <button type="button" class="import-hint" on:click={() => audioInput?.click()}>导入外部歌曲</button>
     </div>
   {/if}
+
+  <input
+    bind:this={audioInput}
+    type="file"
+    accept="audio/mpeg,audio/mp3,.mp3"
+    hidden
+    on:change={handleImport}
+  />
+  <input
+    bind:this={lrcInput}
+    type="file"
+    accept=".lrc,text/plain"
+    hidden
+  />
 </section>
 
 <style>
@@ -101,35 +256,141 @@
   .status-heading {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
   }
 
   .status-heading button {
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
-    margin: -5px -4px -5px 0;
     padding: 0;
     border: 0;
     border-radius: 5px;
     color: #686872;
     background: transparent;
     cursor: pointer;
+    transition: color 150ms ease, background 150ms ease;
   }
 
-  .status-heading button:hover {
+  .status-heading button:hover:not(:disabled) {
     color: var(--accent);
-    background: rgba(255, 255, 255, 0.04);
+    background: rgba(255, 255, 255, 0.05);
   }
 
-  .status-heading svg {
+  .status-heading button:disabled {
+    opacity: 0.5;
+    cursor: wait;
+  }
+
+  .export-btn {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    padding: 0 7px !important;
+    border: 1px solid #3a3a42 !important;
+    border-radius: 6px;
+    color: #a0a0a9 !important;
+    font-size: 10px;
+    letter-spacing: 0;
+    background: #1e1e24 !important;
+  }
+
+  .export-btn svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .export-btn:hover:not(:disabled) {
+    color: #9ac8ff !important;
+    border-color: #4a7aaa !important;
+    background: rgba(100, 150, 220, 0.08) !important;
+  }
+
+  .folder-btn {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    padding: 0 7px !important;
+    border: 1px solid #3a3a42 !important;
+    border-radius: 6px;
+    color: #a0a0a9 !important;
+    font-size: 10px;
+    letter-spacing: 0;
+    background: #1e1e24 !important;
+  }
+
+  .folder-btn svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .folder-btn:hover:not(:disabled) {
+    color: var(--accent) !important;
+    border-color: var(--accent) !important;
+    background: rgba(232, 255, 101, 0.06) !important;
+  }
+
+  .import-btn {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    padding: 0 7px !important;
+    border: 1px solid #3a3a42 !important;
+    border-radius: 6px;
+    color: #a0a0a9 !important;
+    font-size: 10px;
+    letter-spacing: 0;
+    background: #1e1e24 !important;
+  }
+
+  .import-btn svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .purge-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    padding: 0 8px !important;
+    border: 1px solid #5a3a3a !important;
+    border-radius: 6px;
+    color: #c48a8f !important;
+    font-size: 10px;
+    letter-spacing: 0;
+    background: rgba(180, 90, 90, 0.12) !important;
+  }
+
+  .purge-btn:hover:not(:disabled) {
+    color: #e89a9f !important;
+    background: rgba(200, 100, 100, 0.18) !important;
+  }
+
+  .status-heading > button:last-child {
+    width: 20px;
+    height: 20px;
+    margin: -5px -4px -5px 0;
+  }
+
+  .status-heading > button:last-child svg {
     width: 13px;
     height: 13px;
   }
 
   .refreshing svg {
     animation: spin 0.9s linear infinite;
+  }
+
+  .library-notice {
+    margin: 7px 2px 0;
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: #a0b070;
+    font-size: 10px;
+    background: rgba(160, 176, 112, 0.1);
   }
 
   .song-list {
@@ -144,20 +405,11 @@
 
   .song-row {
     position: relative;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 10px;
+    display: flex;
+    align-items: stretch;
     width: 100%;
-    min-height: 42px;
-    padding: 10px 10px 10px 12px;
-    border: 0;
     border-radius: 8px;
-    color: #aaaab3;
-    text-align: left;
-    background: transparent;
-    cursor: pointer;
-    transition: color 150ms ease, background 150ms ease;
+    transition: background 150ms ease;
   }
 
   .song-row::before {
@@ -171,13 +423,11 @@
     background: transparent;
   }
 
-  .song-row:hover:not(:disabled) {
-    color: #ececf1;
+  .song-row:hover {
     background: rgba(255, 255, 255, 0.035);
   }
 
   .song-row.current {
-    color: var(--accent);
     background: rgba(232, 255, 101, 0.065);
   }
 
@@ -185,7 +435,59 @@
     background: var(--accent);
   }
 
-  .song-row:disabled {
+  .song-main {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-height: 42px;
+    padding: 10px 10px 10px 12px;
+    border: 0;
+    color: #aaaab3;
+    text-align: left;
+    background: transparent;
+    cursor: pointer;
+    transition: color 150ms ease;
+  }
+
+  .song-row:hover .song-delete {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .song-row:hover .song-delete:focus-visible {
+    opacity: 1;
+  }
+
+  .song-delete {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    margin: auto 4px auto 0;
+    border: 0;
+    border-radius: 6px;
+    color: #5e5e68;
+    background: transparent;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease, color 150ms ease, background 150ms ease;
+  }
+
+  .song-delete svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .song-delete:hover {
+    color: #e08085;
+    background: rgba(200, 80, 80, 0.12);
+  }
+
+  .song-main:disabled {
     color: #5e5e68;
     cursor: default;
   }
@@ -227,13 +529,19 @@
   }
 
   .library-warning button,
-  .retry-button {
+  .retry-button,
+  .import-hint {
     padding: 5px 9px;
     border: 1px solid #414149;
     border-radius: 6px;
     color: #b7b7bf;
     background: #222228;
     cursor: pointer;
+  }
+
+  .import-hint {
+    margin-top: 10px;
+    font-size: 11px;
   }
 
   .empty-library .empty-icon,

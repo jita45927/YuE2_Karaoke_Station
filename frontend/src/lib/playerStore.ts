@@ -101,6 +101,7 @@ let lyricsRequest = 0;
 let lyricsAbortController: AbortController | null = null;
 let lyricsAttemptedUrl: string | null = null;
 let refreshPromise: Promise<Song[]> | null = null;
+let refreshController: AbortController | null = null;
 
 function persistPreferences(): void {
   const state = get(playbackStore);
@@ -169,20 +170,37 @@ export function load(library: Song[]): void {
 }
 
 export async function refreshLibrary(): Promise<Song[]> {
-  if (refreshPromise) return refreshPromise;
+  // abort 上一次还在跑的请求，避免并发 hang 住导致防抖锁死
+  if (refreshController) refreshController.abort();
+  const controller = new AbortController();
+  refreshController = controller;
+  const timeoutId = window.setTimeout(() => controller.abort(), 3000);
+
+  // 已有请求在跑时复用它（但每次新 refresh 都会 abort 旧请求，强制发新的）
+  if (refreshPromise) {
+    const result = await refreshPromise;
+    window.clearTimeout(timeoutId);
+    return result;
+  }
+
   libraryLoading.set(true);
   refreshPromise = (async () => {
     try {
-      const library = await fetchSongs();
+      const library = await fetchSongs(controller.signal);
       load(library);
-      libraryError.set(null);
+      if (!controller.signal.aborted) libraryError.set(null);
       return get(songStore);
     } catch (error) {
-      libraryError.set(error instanceof Error ? error.message : '曲库读取失败');
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        libraryError.set(error instanceof Error ? error.message : '曲库读取失败');
+        console.warn('[playerStore] 曲库刷新失败', error);
+      }
       return get(songStore);
     } finally {
+      window.clearTimeout(timeoutId);
       libraryLoading.set(false);
       refreshPromise = null;
+      if (refreshController === controller) refreshController = null;
     }
   })();
   return refreshPromise;

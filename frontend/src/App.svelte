@@ -149,7 +149,10 @@
       </div>
 
       <div class="music-content">
-        <LibraryList />
+        <div class="music-left">
+          <PlayerControls />
+          <LibraryList />
+        </div>
 
         <div class="lyrics" data-lyrics-panel>
           <LyricsPanel
@@ -162,8 +165,6 @@
           />
         </div>
       </div>
-
-      <PlayerControls />
     </section>
   </main>
 </div>

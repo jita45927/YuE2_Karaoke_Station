@@ -1,13 +1,25 @@
 import json
 import os
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+
+
+class ImportSongPayload(BaseModel):
+    title: str
+    audio_path: str
+    lrc_path: str | None = None
+
+
+class ExportPayload(BaseModel):
+    target_path: str
 
 from app.alignment_service import LyricsAlignmentService
 from app.alignment_setup import AlignmentSetupService
@@ -95,7 +107,7 @@ def create_app(
             "null",
         ],
         allow_credentials=False,
-        allow_methods=["GET", "PUT", "POST", "OPTIONS"],
+        allow_methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Range"],
         expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "X-Conversation-Id"],
     )
@@ -145,6 +157,157 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except RunningHubError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @application.post("/api/generation/jobs/purge-failed")
+    def purge_failed_jobs() -> dict:
+        """批量删除所有 failed 任务。同时清掉关联的音频文件。"""
+        song_ids = {job.song_id for job in jobs.list() if job.status == "failed"}
+        removed_count = jobs.purge_failed()
+        for song_id in song_ids:
+            try:
+                library.delete(song_id)
+            except Exception:
+                pass
+        return {"ok": True, "removed_jobs": removed_count}
+
+    @application.delete("/api/songs/{song_id}")
+    def delete_song(song_id: str) -> dict:
+        try:
+            library.delete(song_id)
+        except HTTPException:
+            raise
+        return {"ok": True, "song_id": song_id}
+
+    @application.post("/api/songs/import", response_model=Song)
+    async def import_song(
+        title: str = "",
+        audio: UploadFile = File(...),
+        lrc: UploadFile | None = None,
+    ) -> Song:
+        """从外部 MP3 文件导入歌曲，可选 LRC 歌词。multipart/form-data。"""
+        content_type = (audio.content_type or "").lower()
+        if content_type and "mpeg" not in content_type and "mp3" not in content_type and "audio" not in content_type:
+            raise HTTPException(status_code=400, detail="只支持 MP3 音频文件")
+        audio_bytes = await audio.read()
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="音频文件为空")
+        lrc_bytes = None
+        if lrc is not None:
+            lrc_bytes = await lrc.read() or None
+        return library.import_song(
+            title=title or audio.filename or "未命名",
+            audio_bytes=audio_bytes,
+            lrc_bytes=lrc_bytes,
+        )
+
+    @application.get("/api/songs/folder")
+    def get_songs_folder() -> dict:
+        path = str(library.archive.music_dir.resolve())
+        return {"ok": True, "path": path}
+
+    @application.post("/api/songs/folder/open")
+    def open_songs_folder() -> dict:
+        import subprocess
+        import sys
+
+        folder = library.archive.music_dir.resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(folder))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(folder)])
+            else:
+                subprocess.Popen(["xdg-open", str(folder)])
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"无法打开文件夹: {exc}") from exc
+        return {"ok": True, "path": str(folder)}
+
+    @application.post("/api/songs/export")
+    def export_songs() -> dict:
+        """弹出 Windows 原生文件夹选择对话框，用户点选后平铺导出所有 ready 歌曲的 mp3 + lrc。
+        不建子文件夹，不拷 manifest.json，重名自动加 (1)(2)。
+        """
+        import re
+        import shutil
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        target_str = filedialog.askdirectory(
+            title="选择导出目标文件夹",
+            mustexist=False,
+        )
+        root.destroy()
+
+        if not target_str:
+            return {"ok": False, "cancelled": True, "exported": 0, "target": ""}
+
+        target = Path(target_str).resolve()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"无法创建目标目录: {exc}") from exc
+
+        songs_list = library.list()
+        exported = 0
+        skipped = 0
+        total_bytes = 0
+        errors: list[str] = []
+
+        name_counter: dict[str, int] = {}  # stem -> next (N) to append
+
+        def _unique_dst(dst_dir: Path, filename: str) -> Path:
+            """在 dst_dir 中为 filename 找到一个不冲突的名字。
+
+            例：title.mp3 已存在 → title (1).mp3；又冲突 → title (2).mp3
+            同名但大小相同的已被识别为同一文件，跳过（由调用方处理）。
+            """
+            candidate = dst_dir / filename
+            if not candidate.exists():
+                return candidate
+            stem = candidate.stem
+            suffix = candidate.suffix
+            count = name_counter.get(stem, 0) + 1
+            # 避免叠加：title (1) (2).mp3 —— 如果 stem 已带 (N)，从原 stem 开始
+            stem_base = re.sub(r"\s*\(\d+\)$", "", stem)
+            count = max(count, 1)
+            while True:
+                candidate = dst_dir / f"{stem_base} ({count}){suffix}"
+                if not candidate.exists():
+                    name_counter[stem_base] = count + 1
+                    return candidate
+                count += 1
+
+        for song in songs_list:
+            if song.status != "ready":
+                skipped += 1
+                continue
+            src_dir = library.archive.song_dir(song.id)
+            if not src_dir.is_dir():
+                skipped += 1
+                continue
+            for pattern in ("*.mp3", "*.lrc"):
+                for src_file in src_dir.glob(pattern):
+                    dst_file = target / src_file.name
+                    if dst_file.exists() and dst_file.stat().st_size == src_file.stat().st_size:
+                        continue  # 已存在且相同，跳过
+                    if dst_file.exists():
+                        dst_file = _unique_dst(target, src_file.name)
+                    shutil.copy2(src_file, dst_file)
+                    total_bytes += src_file.stat().st_size
+            exported += 1
+
+        return {
+            "ok": True,
+            "exported": exported,
+            "skipped": skipped,
+            "total_bytes": total_bytes,
+            "target": str(target),
+            "errors": errors,
+        }
 
     @application.get("/api/songs", response_model=list[Song])
     def list_songs() -> list[Song]:

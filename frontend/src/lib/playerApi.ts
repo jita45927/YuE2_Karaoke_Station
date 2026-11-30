@@ -52,4 +52,74 @@ export async function retrySongLyrics(songId: string): Promise<void> {
   if (!response.ok) throw await responseError(response, '歌词重试失败，请稍后再试');
 }
 
+export async function deleteSong(songId: string): Promise<void> {
+  const response = await fetch(`${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) throw await responseError(response, '歌曲删除失败');
+}
+
+export async function importSong(
+  title: string,
+  audio: File,
+  lrc: File | null = null,
+): Promise<Song> {
+  const form = new FormData();
+  form.append('title', title || audio.name);
+  form.append('audio', audio);
+  if (lrc) form.append('lrc', lrc);
+  const response = await fetch(`${await getBackendUrl()}/api/songs/import`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!response.ok) throw await responseError(response, '歌曲导入失败');
+  return (await response.json()) as Song;
+}
+
+export async function purgeFailedJobs(): Promise<{ ok: boolean; removed_jobs: number }> {
+  const response = await fetch(`${await getBackendUrl()}/api/generation/jobs/purge-failed`, {
+    method: 'POST',
+  });
+  if (!response.ok) throw await responseError(response, '清理失败任务失败');
+  return (await response.json()) as { ok: boolean; removed_jobs: number };
+}
+
+export async function openSongsFolder(): Promise<{ ok: boolean; path: string }> {
+  const response = await fetch(`${await getBackendUrl()}/api/songs/folder/open`, {
+    method: 'POST',
+  });
+  if (!response.ok) throw await responseError(response, '无法打开音乐文件夹');
+  return (await response.json()) as { ok: boolean; path: string };
+}
+
+export async function getSongsFolder(): Promise<{ ok: boolean; path: string }> {
+  const response = await fetch(`${await getBackendUrl()}/api/songs/folder`);
+  if (!response.ok) throw await responseError(response, '无法获取文件夹路径');
+  return (await response.json()) as { ok: boolean; path: string };
+}
+
+export async function exportSongs(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  exported: number;
+  skipped: number;
+  total_bytes: number;
+  target: string;
+  errors: string[];
+}> {
+  const response = await fetch(`${await getBackendUrl()}/api/songs/export`, {
+    method: 'POST',
+  });
+  if (!response.ok) throw await responseError(response, '导出失败');
+  return (await response.json()) as {
+    ok: boolean;
+    cancelled?: boolean;
+    exported: number;
+    skipped: number;
+    total_bytes: number;
+    target: string;
+    errors: string[];
+  };
+}
+
 export { responseError };

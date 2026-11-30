@@ -178,6 +178,114 @@ def _validation_message(exc: ValidationError) -> str:
     return "生成参数无效：" + "；".join(details)
 
 
+def _guess_bpm_from_style(style: str) -> float | None:
+    if not style:
+        return None
+    match = re.search(r"(\d{2,3})\s*BPM", style, re.IGNORECASE)
+    if match:
+        try:
+            value = float(match.group(1))
+            if 40 <= value <= 200:
+                return value
+        except ValueError:
+            pass
+    return None
+
+
+def _estimate_safe_duration(lyrics: str, style: str, bpm_hint: float | None = None) -> tuple[float, dict]:
+    """按歌词内容和风格硬算最低安全 duration_seconds。
+
+    section 预算按曲风取值（不同歌曲类型差异很大，不准一刀切）：
+    - 常规 pop/ballad（有歌词）：Intro 10s + Outro 10s + Pre 每段 8s + Bridge 8s + Chorus 每段 +3s
+    - 纯器乐 / 氛围 / 配乐：Intro 18s + Build 15s + Climax 18s + Outro 15s ≈ 66s
+    - EDM / Dance / House：Intro 12s + Build 10s + Drop 14s + Breakdown 8s + Drop 2 12s + Outro 10s ≈ 66s
+    - 爵士 / Bossa Nova：Intro 8s + Solo×2 各 12s + Head 8s + Outro 6s ≈ 46s
+
+    返回 (safe_seconds, breakdown)，breakdown 用于日志/调试。
+    """
+    clean = (lyrics or "").strip()
+    style_lower = (style or "").lower()
+
+    # 风格关键词判断
+    is_edm = any(kw in style_lower for kw in ("edm", "dance", "house", "techno", "trance", "dubstep"))
+    is_jazz = any(kw in style_lower for kw in ("jazz", "bossa", "swing", "latin"))
+    is_instrumental = (
+        any(kw in style_lower for kw in ("instrumental", "纯器乐", "纯音乐", "ambient", "score", "配乐", "cinematic"))
+        or (not clean)
+    )
+
+    # BPM
+    bpm = bpm_hint or _guess_bpm_from_style(style) or 80.0
+
+    # 识别段落标记
+    sections: dict[str, int] = {}
+    for line in clean.splitlines():
+        m = re.match(r"^\[(Intro|Verse|Pre-Chorus|Chorus|Bridge|Outro|Build|Drop|Breakdown|Climax|Solo|Head)\]", line.strip(), re.IGNORECASE)
+        if m:
+            key = m.group(1).capitalize()
+            sections[key] = sections.get(key, 0) + 1
+
+    # 正文行数（只算唱词，不算段落标记和空行）
+    body_lines = sum(
+        1 for l in clean.splitlines()
+        if l.strip() and not re.match(r"^\[[A-Za-z-]+\]", l.strip())
+    )
+
+    # 唱歌秒数
+    sing_seconds = body_lines * 480.0 / bpm
+
+    # section 预算：按曲风取精确值
+    if is_edm:
+        section_budget = 66.0  # Intro 12 + Build 10 + Drop 14 + Breakdown 8 + Drop2 12 + Outro 10
+        # 如果识别到具体段落标记，补额外量
+        if sections.get("Drop", 0) >= 2:
+            section_budget += 4.0
+    elif is_jazz:
+        section_budget = 46.0  # Intro 8 + Solo×2 24 + Head 8 + Outro 6
+        # 多段 Solo 加量
+        if sections.get("Solo", 0) > 2:
+            section_budget += (sections["Solo"] - 2) * 12.0
+    elif is_instrumental:
+        section_budget = 66.0  # Intro 18 + Build 15 + Climax 18 + Outro 15
+        if sections.get("Build", 0) >= 2:
+            section_budget += 15.0
+    else:
+        # 常规 pop/ballad：根据识别到的段落标记精确算
+        section_budget = (
+            sections.get("Intro", 0) * 10.0
+            + sections.get("Outro", 0) * 10.0
+            + sections.get("Pre-chorus", 0) * 8.0
+            + sections.get("Bridge", 0) * 8.0
+            + sections.get("Chorus", 0) * 3.0
+        )
+        # 如果段落标记缺失（LLM 没写），给合理默认值确保不会太短
+        if section_budget == 0:
+            section_budget = 32.0  # 默认 Intro+Outro+1×Bridge+2×Chorus 的最小预算
+
+    # 纯器乐唱歌秒数取 0（预算由 section 覆盖）
+    if is_instrumental:
+        sing_seconds = 0.0
+
+    safety = 12.0  # 安全余量
+    safe = sing_seconds + section_budget + safety
+    safe = max(60.0, min(300.0, safe))
+
+    breakdown = {
+        "style": style,
+        "is_edm": is_edm,
+        "is_jazz": is_jazz,
+        "is_instrumental": is_instrumental,
+        "lyrics_body_lines": body_lines,
+        "bpm": round(bpm, 1),
+        "sections_found": sections,
+        "sing_seconds": round(sing_seconds, 1),
+        "section_budget": round(section_budget, 1),
+        "safety": safety,
+        "safe_seconds": round(safe, 1),
+    }
+    return safe, breakdown
+
+
 def _generate(args: dict, ctx: ToolContext) -> dict:
     if not ctx.explicit_generation:
         raise ToolError("本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务")
@@ -200,6 +308,47 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
     payload.setdefault("seed", seed)
     payload.setdefault("lm_seed", seed)
     payload.setdefault("abc", "")
+
+    # 后端硬算兜底：根据歌词内容和风格硬算安全时长
+    # LLM 给的 duration_seconds 如果不够，自动往上补到安全值；超上限 clamp 到 300
+    style_val = str(payload.get("style") or "")
+    lyrics_val = str(payload.get("lyrics") or "")
+    safe_seconds, breakdown = _estimate_safe_duration(lyrics_val, style_val)
+    requested = float(payload["duration_seconds"])
+    if requested < safe_seconds - 1:
+        # LLM 给的时长不够 → 补到安全值（向上取整，clamp 到上限）
+        payload["duration_seconds"] = min(round(safe_seconds, 1), 300.0)
+    else:
+        payload["duration_seconds"] = round(min(requested, 300.0), 1)
+
+    # 参数完整性校验（不是硬算，是守门）：
+    # 只对"明确声明纯器乐/ instrumental"的场景强制要求 lyrics 段落标记模板 + cot=full
+    # 不再把 EDM/dance/house 等同纯器乐——这些曲风可以有 vocal 歌词，让 LLM 自己决定
+    style_lower = str(payload.get("style") or "").lower()
+    lyrics_str = str(payload.get("lyrics") or "")
+    body_lines = sum(1 for l in lyrics_str.splitlines() if l.strip() and not l.strip().startswith("["))
+    # 明确声明纯器乐的关键词（这些才是真·纯器乐）
+    explicit_instrumental = (
+        "instrumental" in style_lower
+        or "纯器乐" in style_lower
+        or "纯音乐" in style_lower
+        or (not lyrics_str.strip())  # LLM 自己不写歌词 → 视为纯器乐意图
+    )
+
+    if explicit_instrumental and not lyrics_str.strip():
+        raise ToolError(
+            "你生成的是纯器乐歌曲（lyrics 为空），请在 lyrics 字段填写段落标记模板——"
+            "空 lyrics 会让 RunningHub 无法判断 section 边界，大概率在 Outro/Drop 处硬切。"
+            "模板示例：\n[Intro]\n[Build-up]\n[Drop]\n[Breakdown]\n[Drop 2]\n[Outro]"
+        )
+    # 有正文歌词的歌曲（包括 EDM 带 vocal 的情况）不强制 cot=full，让 LLM 选
+    if explicit_instrumental and body_lines == 0 and payload.get("cot", "") != "full":
+        raise ToolError(
+            "纯器乐歌曲 cot 必须设为 full（当前值: cot={payload.get('cot')}）。"
+            "cot=off 会让 RunningHub 忽略段落标记，直接按 duration_seconds 硬切。"
+            "请改为 cot=full 后重试。"
+        )
+
     payload["request_id"] = ctx.generation_request_id
     try:
         body = CreateGenerationJobRequest.model_validate(payload)

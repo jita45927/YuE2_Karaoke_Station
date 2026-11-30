@@ -67,20 +67,23 @@
 
 <audio bind:this={audioElement} preload="metadata" crossorigin="anonymous" aria-hidden="true"></audio>
 
-<footer class="player" aria-label="播放器">
-  <div class="now-playing">
-    <div class="album-placeholder spectrum-placeholder" class:playing={$playback.playing}>
-      <Spectrum playing={$playback.playing} />
-    </div>
-    <div>
-      <strong>{$currentSong?.title || '尚未选择歌曲'}</strong>
-      <span class:playback-error={$playerError}>
-        {$playerError || ($currentSong ? ($playback.playing ? '正在播放' : '已暂停') : '享受你的音乐时刻')}
-      </span>
-    </div>
+<section class="player-block" aria-label="播放器">
+  <div class="player-spectrum-wrap" class:playing={$playback.playing && !!$currentSong}>
+    <Spectrum playing={$playback.playing} />
   </div>
 
-  <div class="player-center">
+  <div class="player-info">
+    <div class="info-main">
+      <strong>{$currentSong?.title || '尚未选择歌曲'}</strong>
+      <span class="info-sub" class:playback-error={$playerError}>
+        {$playerError
+          ? $playerError
+          : $currentSong
+            ? ($playback.playing ? '正在播放' : '已暂停')
+            : '享受你的音乐时刻'}
+      </span>
+    </div>
+
     <div class="player-buttons">
       <button
         type="button"
@@ -116,8 +119,10 @@
       <button type="button" disabled={!$hasPlayableSongs} aria-label="下一首" on:click={() => void next()}>
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18 5v14M5 6l9 6-9 6V6Z" /></svg>
       </button>
-      <span class="mode-spacer" aria-hidden="true"></span>
     </div>
+  </div>
+
+  <div class="player-footer">
     <div class="timeline">
       <span>{formatPlaybackTime($playback.position_seconds)}</span>
       <input
@@ -132,81 +137,162 @@
       />
       <span>{formatPlaybackTime($playback.duration_seconds)}</span>
     </div>
-  </div>
 
-  <div class="output-controls">
-    <label class="eq-control">
-      <span>EQ</span>
-      <select aria-label="均衡器预设" value={$equalizerPreset} on:change={handleEqChange}>
-        {#each EQ_PRESETS as preset}
-          <option value={preset.id}>{preset.label}</option>
-        {/each}
-      </select>
-    </label>
-    <div class="volume">
-      <button type="button" aria-label={$playback.muted ? '取消静音' : '静音'} on:click={toggleMute}>
-        {#if $playback.muted || $playback.volume === 0}
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5ZM16 9l5 6M21 9l-5 6" /></svg>
-        {:else}
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5ZM15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12" /></svg>
-        {/if}
-      </button>
-      <input
-        aria-label="音量大小"
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
-        value={$playback.volume}
-        on:input={(event) => setVolume(Number(event.currentTarget.value))}
-      />
+    <div class="output-controls">
+      <label class="eq-control">
+        <span>EQ</span>
+        <select aria-label="均衡器预设" value={$equalizerPreset} on:change={handleEqChange}>
+          {#each EQ_PRESETS as preset}
+            <option value={preset.id}>{preset.label}</option>
+          {/each}
+        </select>
+      </label>
+      <div class="volume">
+        <button type="button" aria-label={$playback.muted ? '取消静音' : '静音'} on:click={toggleMute}>
+          {#if $playback.muted || $playback.volume === 0}
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5ZM16 9l5 6M21 9l-5 6" /></svg>
+          {:else}
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5ZM15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12" /></svg>
+          {/if}
+        </button>
+        <input
+          aria-label="音量大小"
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value={$playback.volume}
+          on:input={(event) => setVolume(Number(event.currentTarget.value))}
+        />
+      </div>
     </div>
   </div>
-</footer>
+</section>
 
 <style>
-  audio {
-    display: none;
+  audio { display: none; }
+
+  .player-block {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 16px;
+    background: linear-gradient(155deg, rgba(30, 30, 38, 0.92), rgba(20, 20, 26, 0.88));
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.03);
   }
 
-  .player {
+  .player-spectrum-wrap {
     position: relative;
+    height: 110px;
+    overflow: hidden;
+    border-radius: 10px;
+    background: rgba(10, 10, 14, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.04);
   }
 
-  .player button,
+  .player-spectrum-wrap.playing {
+    background: rgba(16, 20, 12, 0.55);
+    border-color: rgba(232, 255, 101, 0.12);
+  }
+
+  .player-info {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .info-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .info-main strong {
+    max-width: 280px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #ececf1;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.2px;
+  }
+
+  .info-sub {
+    color: #686872;
+    font-size: 10px;
+  }
+
+  .info-sub.playback-error {
+    color: #d28a8f;
+  }
+
+  .player-buttons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .player-buttons button,
   .volume button {
-    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    color: #7a7a84;
+    background: transparent;
     cursor: pointer;
-    transition: color 140ms ease, background 140ms ease, opacity 140ms ease;
+    transition: color 140ms ease, background 140ms ease, transform 140ms ease;
   }
 
-  .player button:hover:not(:disabled),
+  .player-buttons button:hover:not(:disabled),
   .volume button:hover:not(:disabled) {
     color: #e6e6eb;
+    background: rgba(255, 255, 255, 0.05);
   }
 
-  .player button:disabled {
-    opacity: 0.28;
+  .player-buttons button:disabled {
+    opacity: 0.32;
     cursor: default;
   }
 
+  .player-buttons button:not(.play-button) {
+    width: 30px;
+    height: 30px;
+  }
+
   .player-buttons .play-button {
-    transition: transform 140ms ease, background 140ms ease;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: #17171b;
+    background: var(--accent);
+    box-shadow: 0 2px 12px rgba(232, 255, 101, 0.28);
   }
 
   .player-buttons .play-button:hover:not(:disabled) {
-    color: #19191c;
-    background: var(--accent);
-    transform: scale(1.05);
+    background: #f0ff90;
+    transform: scale(1.04);
   }
 
-  .mode-button {
-    position: relative;
+  .player-buttons svg {
+    width: 16px;
+    height: 16px;
   }
 
-  .mode-button.active {
-    color: var(--accent);
+  .player-buttons .play-button svg {
+    width: 18px;
+    height: 18px;
+    stroke: none;
   }
+
+  .mode-button { position: relative; }
+  .mode-button.active { color: var(--accent); }
 
   .repeat-one-label {
     position: absolute;
@@ -216,33 +302,35 @@
     font-weight: 700;
   }
 
-  .mode-spacer {
-    width: 15px;
+  .player-footer {
+    display: flex;
+    align-items: center;
+    gap: 16px;
   }
 
-  .now-playing > div:last-child {
-    min-width: 0;
+  .timeline {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 34px 1fr 34px;
+    align-items: center;
+    gap: 10px;
+    color: #55555e;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
   }
 
-  .now-playing .playback-error {
-    color: #d28a8f;
-  }
-
-  .album-placeholder.playing {
-    color: var(--accent);
-    border-color: rgba(232, 255, 101, 0.2);
-  }
-
-  .spectrum-placeholder {
-    width: 54px;
-    padding: 5px;
-    overflow: hidden;
+  .timeline input[type='range'] {
+    width: 100%;
+    height: 3px;
+    accent-color: var(--accent);
+    cursor: pointer;
   }
 
   .output-controls {
-    display: grid;
-    gap: 8px;
-    justify-items: end;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-shrink: 0;
   }
 
   .eq-control {
@@ -250,20 +338,20 @@
     align-items: center;
     gap: 6px;
     color: #62626c;
-    font-size: 8px;
+    font-size: 9px;
     letter-spacing: 1px;
   }
 
   .eq-control select {
-    width: 92px;
-    height: 23px;
-    padding: 0 5px;
+    width: 90px;
+    height: 24px;
+    padding: 0 6px;
     border: 1px solid #2d2d34;
-    border-radius: 5px;
+    border-radius: 6px;
     color: #aaaab3;
     background: #1b1b21;
     font: inherit;
-    font-size: 9px;
+    font-size: 10px;
     letter-spacing: 0;
     cursor: pointer;
   }
@@ -278,26 +366,28 @@
     background: #1b1b21;
   }
 
-  input[type='range']:not(:disabled) {
-    cursor: pointer;
+  .volume {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
 
-  input[type='range']:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 5px;
+  .volume button {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
   }
 
-  .timeline span {
-    text-align: center;
+  .volume button:disabled { opacity: 0.72; }
+
+  .volume svg { width: 16px; height: 16px; }
+
+  .volume input {
+    width: 60px;
+    height: 3px;
+    accent-color: var(--accent);
   }
 
-  @media (max-width: 1180px) {
-    .player {
-      gap: 12px;
-    }
-
-    .player-buttons {
-      gap: 11px;
-    }
-  }
+  input[type='range']:not(:disabled) { cursor: pointer; }
+  input[type='range']:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
 </style>

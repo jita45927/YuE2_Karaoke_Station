@@ -25,6 +25,27 @@ KNOWLEDGE = (
         ),
     },
     {
+        "title": "完整优先 · 时长预算与 section 余量",
+        "keywords": ("完整", "前奏", "间奏", "尾奏", "section", "截断", "不够", "max_duration", "预算", "富余", "余量", "纯器乐", "EDM", "dance", "instrumental"),
+        "text": (
+            "完整是第一优先级。宁可成品短 10%，也要保证所有 section 有头有尾，不准任何段落中途被截断。"
+            "RunningHub 遇到 max_duration 不够会硬切，遇到歌词唱完还有富余会自然拖长尾奏——前者必须绝对避免。\n"
+            "时长 = 唱歌秒数（0 或正数） + section 预算（按曲风直接取值） + 10–15 秒安全余量，clamp 到 [60, 300]。\n"
+            "唱歌秒数 = (正文唱词行数 × 480) ÷ BPM。只算段落标记之间的唱词行，不计 [xxx] 标记和空行。\n"
+            "section 预算（按曲风取精确值，不要自己估）：\n"
+            "  · 常规 pop/ballad：Intro 10s + Outro 10s + Pre 每段 8s + Bridge 8s + 每个 Chorus 额外 +3s\n"
+            "  · 纯器乐/氛围/配乐：Intro 18s + Build 15s + Climax 18s + Outro 15s ≈ 66s\n"
+            "  · EDM/Dance/House：Intro 12s + Build 10s + Drop 14s + Breakdown 8s + Drop 2 12s + Outro 10s ≈ 66s\n"
+            "  · 爵士/Bossa Nova：Intro 8s + Solo×2 各 12s + Head 8s + Outro 6s ≈ 46s\n"
+            "纯器乐 / EDM / 舞曲 的区分：EDM、dance、house、electronic 这些是曲风，不等于纯器乐！"
+            "用户没明确说「纯器乐」「instrumental」「纯音乐」，就默认需要写 vocal 歌词（中文或英文均可）。"
+            "只有用户明确要求无人声时，lyrics 才只写段落标记模板：\n"
+            "  [Intro]\n  [Build-up]\n  [Drop]\n  [Breakdown]\n  [Drop 2]\n  [Outro]\n"
+            "带 vocal 的 EDM 也要在 lyrics 里写英文歌词正文，段落标记之间放唱词行。"
+            "如果算出来超 300 上限，宁可减正文行数或调快 BPM，不准只砍 Outro 来凑。"
+        ),
+    },
+    {
         "title": "RunningHub 参数边界",
         "keywords": ("参数", "steps", "cfg", "seed", "cot", "abc", "采样", "生成"),
         "text": (

@@ -167,12 +167,21 @@ export interface AssistantChatRequest {
   request_id?: string | null;
 }
 
+export interface AssistantToolRecord {
+  tool_call_id: string;
+  tool: AssistantToolName;
+  status: 'complete' | 'error';
+  detail: string;
+  job_id: string | null;
+}
+
 export interface AssistantConversationMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   request_id?: string;
   created_at: ISODateTime;
+  tools?: AssistantToolRecord[];
 }
 
 export interface AssistantConversationSummary {

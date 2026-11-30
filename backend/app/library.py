@@ -244,3 +244,35 @@ class SongLibrary:
                 },
             )
         return FileResponse(lrc_path, media_type="text/plain; charset=utf-8")
+
+    def delete(self, song_id: str) -> None:
+        """删除一首歌：删本地音频目录 + 删关联的 job 记录。"""
+        validate_song_id(song_id)
+        self.archive.remove(song_id)
+        # 清关联的 jobs
+        for job in self.jobs.list():
+            if job.song_id == song_id:
+                try:
+                    self.jobs.delete(job.id)
+                except Exception:
+                    pass
+
+    def import_song(
+        self,
+        *,
+        title: str,
+        audio_bytes: bytes,
+        lrc_bytes: bytes | None = None,
+    ) -> Song:
+        """导入外部 MP3，可选 LRC 歌词。返回 Song 对象。"""
+        import uuid
+        from datetime import datetime, timezone
+
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="音频文件为空")
+        if len(audio_bytes) < 64:
+            raise HTTPException(status_code=400, detail="音频文件过小")
+        song_id = uuid.uuid4().hex
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        manifest = self.archive.import_audio(song_id, title or "未命名", audio_bytes, lrc_bytes=lrc_bytes)
+        return self._song_from_manifest(song_id, manifest)
