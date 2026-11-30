@@ -18,6 +18,7 @@
   export let backendUrl = '';
   export let onAssistantEvent: AssistantEventCallback = () => {};
   export let syncConversationId: string | null = null;
+  export let serviceOnline = false;
   export let onConversationChanged: (id: string | null) => void = () => {};
 
   interface ToolView {
@@ -310,6 +311,18 @@
     } finally {
       loading = false;
     }
+  }
+
+  // 启动早期后端未就绪会导致会话读取失败；服务转为在线后自动重试一次
+  let _serviceWasOnline = false;
+  $: if (serviceOnline && !_serviceWasOnline) {
+    _serviceWasOnline = true;
+    if (!busy && !conversationId && messages.length === 0) {
+      errorMessage = '';
+      void restoreLatest();
+    }
+  } else if (!serviceOnline && _serviceWasOnline) {
+    _serviceWasOnline = false;
   }
 
   // 监听外部 syncConversationId 变化 → 切换到对应会话

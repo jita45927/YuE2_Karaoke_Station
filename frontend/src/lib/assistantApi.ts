@@ -12,11 +12,21 @@ async function baseUrl(override?: string): Promise<string> {
   return selected.replace(/\/$/, '');
 }
 
+async function backendFetch(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    // 启动早期后端 sidecar 尚未就绪时，fetch 只会抛 Failed to fetch
+    throw new Error('无法连接本机服务，请确认服务已启动后重试');
+  }
+}
+
 export async function fetchGenerationJobs(
   override?: string,
   signal?: AbortSignal,
 ): Promise<GenerationJob[]> {
-  const response = await fetch(`${await baseUrl(override)}/api/generation/jobs`, { signal });
+  const response = await backendFetch(`${await baseUrl(override)}/api/generation/jobs`, { signal });
   if (!response.ok) throw await responseError(response, '任务状态读取失败');
   return (await response.json()) as GenerationJob[];
 }
@@ -25,7 +35,7 @@ export async function fetchConversationSummaries(
   override?: string,
   signal?: AbortSignal,
 ): Promise<AssistantConversationSummary[]> {
-  const response = await fetch(`${await baseUrl(override)}/api/assistant/conversations`, { signal });
+  const response = await backendFetch(`${await baseUrl(override)}/api/assistant/conversations`, { signal });
   if (!response.ok) throw await responseError(response, '会话读取失败，请确认本机服务已启动');
   const body = (await response.json()) as { conversations?: AssistantConversationSummary[] };
   return Array.isArray(body.conversations) ? body.conversations : [];
@@ -36,7 +46,7 @@ export async function fetchConversation(
   override?: string,
   signal?: AbortSignal,
 ): Promise<AssistantConversation> {
-  const response = await fetch(
+  const response = await backendFetch(
     `${await baseUrl(override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
     { signal },
   );
@@ -48,7 +58,7 @@ export async function createConversation(
   title = '',
   override?: string,
 ): Promise<AssistantConversation> {
-  const response = await fetch(`${await baseUrl(override)}/api/assistant/conversations`, {
+  const response = await backendFetch(`${await baseUrl(override)}/api/assistant/conversations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title }),
@@ -61,7 +71,7 @@ export async function deleteConversation(
   conversationId: string,
   override?: string,
 ): Promise<{ ok: boolean; id: string }> {
-  const response = await fetch(
+  const response = await backendFetch(
     `${await baseUrl(override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
     { method: 'DELETE' },
   );
@@ -72,7 +82,7 @@ export async function deleteConversation(
 export async function deleteAllConversations(
   override?: string,
 ): Promise<{ ok: boolean; deleted: number }> {
-  const response = await fetch(`${await baseUrl(override)}/api/assistant/conversations`, {
+  const response = await backendFetch(`${await baseUrl(override)}/api/assistant/conversations`, {
     method: 'DELETE',
   });
   if (!response.ok) throw await responseError(response, '清空会话失败');
@@ -105,7 +115,7 @@ export async function streamAssistantChat(
   override?: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const response = await fetch(`${await baseUrl(override)}/api/assistant/chat`, {
+  const response = await backendFetch(`${await baseUrl(override)}/api/assistant/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify(request),

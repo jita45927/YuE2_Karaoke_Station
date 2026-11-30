@@ -177,6 +177,7 @@
       />
       <ChatPanel
         syncConversationId={currentConversationId}
+        serviceOnline={serviceState === 'online'}
         onConversationChanged={(id) => { currentConversationId = id; historyRevision += 1; }}
         onAssistantEvent={(event) => {
           handleAssistantEvent(event);
