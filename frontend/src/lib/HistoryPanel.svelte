@@ -8,6 +8,7 @@
   import type { AssistantConversationSummary } from './types.ts';
 
   export let currentId: string | null = null;
+  export let revision = 0;
   export let onSelect: (id: string | null) => void = () => {};
   export let onCreate: (id: string) => void = () => {};
   export let onChange: () => void = () => {};
@@ -92,7 +93,11 @@
     }
   }
 
-  refresh();
+  let _lastRevision = -1;
+  $: if (revision !== _lastRevision) {
+    _lastRevision = revision;
+    void refresh();
+  }
 </script>
 
 <div class="history-panel">

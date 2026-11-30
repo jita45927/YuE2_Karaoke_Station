@@ -123,21 +123,6 @@
   </div>
 
   <div class="player-footer">
-    <div class="timeline">
-      <span>{formatPlaybackTime($playback.position_seconds)}</span>
-      <input
-        aria-label="播放进度"
-        type="range"
-        min="0"
-        max={$playback.duration_seconds || 0}
-        step="0.01"
-        value={$playback.position_seconds}
-        disabled={!$currentSong || !$playback.duration_seconds}
-        on:input={(event) => seek(Number(event.currentTarget.value))}
-      />
-      <span>{formatPlaybackTime($playback.duration_seconds)}</span>
-    </div>
-
     <div class="output-controls">
       <label class="eq-control">
         <span>EQ</span>
@@ -165,6 +150,21 @@
           on:input={(event) => setVolume(Number(event.currentTarget.value))}
         />
       </div>
+    </div>
+
+    <div class="timeline">
+      <span>{formatPlaybackTime($playback.position_seconds)}</span>
+      <input
+        aria-label="播放进度"
+        type="range"
+        min="0"
+        max={$playback.duration_seconds || 0}
+        step="0.01"
+        value={$playback.position_seconds}
+        disabled={!$currentSong || !$playback.duration_seconds}
+        on:input={(event) => seek(Number(event.currentTarget.value))}
+      />
+      <span>{formatPlaybackTime($playback.duration_seconds)}</span>
     </div>
   </div>
 </section>
@@ -304,12 +304,12 @@
 
   .player-footer {
     display: flex;
-    align-items: center;
-    gap: 16px;
+    flex-direction: column;
+    gap: 10px;
   }
 
   .timeline {
-    flex: 1;
+    width: 100%;
     display: grid;
     grid-template-columns: 34px 1fr 34px;
     align-items: center;
@@ -321,7 +321,8 @@
 
   .timeline input[type='range'] {
     width: 100%;
-    height: 3px;
+    height: 6px;
+    padding: 4px 0;
     accent-color: var(--accent);
     cursor: pointer;
   }
@@ -329,6 +330,7 @@
   .output-controls {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 14px;
     flex-shrink: 0;
   }

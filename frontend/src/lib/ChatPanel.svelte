@@ -387,6 +387,8 @@
     jobs = [];
     errorMessage = '';
     draft = '';
+    // 通知父级清空当前会话，并触发历史列表刷新，让上一轮对话立即可见
+    onConversationChanged(null);
   }
 
   function handleKeydown(event: KeyboardEvent): void {

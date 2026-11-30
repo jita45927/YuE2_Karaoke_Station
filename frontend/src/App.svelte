@@ -30,6 +30,8 @@
   let desktopSyncRevision = 0;
   let desktopSyncQueue: Promise<void> = Promise.resolve();
   let currentConversationId: string | null = null;
+  // 递增后通知历史列表重新拉取，保证新会话与消息条数及时出现
+  let historyRevision = 0;
 
   const emptyPlayback: PlaybackState = {
     song_id: null,
@@ -95,7 +97,12 @@
         });
         if (!response.ok) throw new Error('Backend unavailable');
         const health = (await response.json()) as HealthResponse;
-        if (active) serviceState = health.status === 'ok' ? 'online' : 'offline';
+        if (active) {
+          const nextState = health.status === 'ok' ? 'online' : 'offline';
+          // 服务从离线恢复时重试历史列表，避免启动早期的 Failed to fetch 一直停留
+          if (nextState === 'online' && serviceState !== 'online') historyRevision += 1;
+          serviceState = nextState;
+        }
       } catch {
         if (active) serviceState = 'offline';
       } finally {
@@ -163,14 +170,19 @@
     <aside class="assistant-panel">
       <HistoryPanel
         currentId={currentConversationId}
+        revision={historyRevision}
         onSelect={(id) => { currentConversationId = id; }}
-        onCreate={(id) => { currentConversationId = id; }}
-        onChange={() => { /* 预留刷新 */ }}
+        onCreate={(id) => { currentConversationId = id; historyRevision += 1; }}
+        onChange={() => { /* 列表自身已同步 */ }}
       />
       <ChatPanel
         syncConversationId={currentConversationId}
-        onConversationChanged={(id) => { currentConversationId = id; }}
-        onAssistantEvent={handleAssistantEvent}
+        onConversationChanged={(id) => { currentConversationId = id; historyRevision += 1; }}
+        onAssistantEvent={(event) => {
+          handleAssistantEvent(event);
+          // 一轮回答落盘后刷新历史，更新标题与消息条数
+          if (event.type === 'message.complete') historyRevision += 1;
+        }}
       />
     </aside>
 
