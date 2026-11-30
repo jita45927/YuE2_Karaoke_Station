@@ -8,10 +8,11 @@ const projectRoot = path.resolve(__dirname, '..', '..');
 const executable = process.argv[2] || path.join(
   projectRoot,
   'release',
-  'YuE2-Karaoke-Station-0.1.0-portable.exe',
+  'win-unpacked',
+  'YuE2 Karaoke Station.exe',
 );
 const port = 9337;
-const backendPort = 8765;
+const backendPort = Number(process.env.KARAOKE_SMOKE_BACKEND_PORT) || 8765;
 const backendUrl = `http://127.0.0.1:${backendPort}`;
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yue2-packaged-smoke-'));
 const userDataPath = path.join(temporaryRoot, 'user-data');
