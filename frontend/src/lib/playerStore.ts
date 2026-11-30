@@ -1,0 +1,631 @@
+import { derived, get, readonly, writable } from 'svelte/store';
+import { bindAudioGraph, releaseAudioGraph, unlockAudioGraph } from './audioGraph.ts';
+import { fetchSongs, fetchSongLyrics, resolvePlayerResourceUrl, responseError } from './playerApi.ts';
+import {
+  clampVolume,
+  getPlayableSongs,
+  getSongForStep,
+  getSongOnEnded,
+  isPlayableSong,
+  readPlayerPreferences,
+  writePlayerPreferences,
+} from './playbackModes.ts';
+import type {
+  AssistantSseEvent,
+  LyricsLine,
+  LyricsState,
+  LyricsStatus,
+  PlaybackEvent,
+  PlaybackMode,
+  PlaybackState,
+  Song,
+} from './types.ts';
+
+export const PLAYER_PREFERENCES_STORAGE_KEY = 'yue2.player.preferences.v1';
+
+function preferenceStorage(): Storage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const storage = preferenceStorage();
+let initialPreferences = readPlayerPreferences(null);
+try {
+  initialPreferences = readPlayerPreferences(storage?.getItem(PLAYER_PREFERENCES_STORAGE_KEY) ?? null);
+} catch {
+  // Defaults keep playback usable when browser storage is unavailable.
+}
+
+const songStore = writable<Song[]>([]);
+const playbackStore = writable<PlaybackState>({
+  song_id: null,
+  playing: false,
+  position_seconds: 0,
+  duration_seconds: 0,
+  volume: initialPreferences.volume,
+  muted: false,
+  mode: initialPreferences.mode,
+});
+
+function emptyLyrics(songId = '', status: LyricsStatus = 'missing'): LyricsState {
+  return {
+    song_id: songId,
+    status,
+    lines: [],
+    low_confidence_line_indexes: [],
+    error: null,
+    updated_at: null,
+  };
+}
+
+const lyricsStore = writable<LyricsState>(emptyLyrics());
+
+export const songs = readonly(songStore);
+export const playback = readonly(playbackStore);
+export const libraryLoading = writable(false);
+export const libraryError = writable<string | null>(null);
+export const playerError = writable<string | null>(null);
+export const lyricsState = readonly(lyricsStore);
+export const lyricsLines = derived(lyricsStore, ($lyrics) => $lyrics.lines);
+export const positionSeconds = derived(playbackStore, ($playback) => $playback.position_seconds);
+export const currentSong = derived([songStore, playbackStore], ([$songs, $playback]) =>
+  $songs.find((song) => song.id === $playback.song_id) ?? null,
+);
+export const hasPlayableSongs = derived(songStore, ($songs) => getPlayableSongs($songs).length > 0);
+export const currentLyricIndex = derived(
+  [lyricsStore, playbackStore],
+  ([$lyrics, $playback]) => {
+    if (!$playback.song_id || $lyrics.song_id !== $playback.song_id) return -1;
+    let index = -1;
+    for (let candidate = 0; candidate < $lyrics.lines.length; candidate += 1) {
+      if ($lyrics.lines[candidate].start_seconds > $playback.position_seconds) break;
+      index = candidate;
+    }
+    return index;
+  },
+);
+export const currentLyricLine = derived(
+  [lyricsStore, currentLyricIndex],
+  ([$lyrics, $index]) => ($index >= 0 ? $lyrics.lines[$index] : null),
+);
+
+let audioElement: HTMLAudioElement | null = null;
+let removeAudioListeners: (() => void) | null = null;
+let playRequest = 0;
+let desiredPlaying = false;
+let lyricsRequest = 0;
+let lyricsAbortController: AbortController | null = null;
+let lyricsAttemptedUrl: string | null = null;
+let refreshPromise: Promise<Song[]> | null = null;
+
+function persistPreferences(): void {
+  const state = get(playbackStore);
+  try {
+    storage?.setItem(
+      PLAYER_PREFERENCES_STORAGE_KEY,
+      writePlayerPreferences({ volume: state.volume, mode: state.mode }),
+    );
+  } catch {
+    // Playback controls still work when persistence is blocked.
+  }
+}
+
+function sortLibrary(library: Song[]): Song[] {
+  return [...library].sort((left, right) => {
+    const leftTime = Date.parse(left.created_at) || 0;
+    const rightTime = Date.parse(right.created_at) || 0;
+    return rightTime - leftTime;
+  });
+}
+
+function clearSelection(): void {
+  playRequest += 1;
+  desiredPlaying = false;
+  lyricsRequest += 1;
+  lyricsAbortController?.abort();
+  lyricsAttemptedUrl = null;
+  if (audioElement) {
+    audioElement.pause();
+    audioElement.removeAttribute('src');
+    audioElement.load();
+  }
+  playbackStore.update((state) => ({
+    ...state,
+    song_id: null,
+    playing: false,
+    position_seconds: 0,
+    duration_seconds: 0,
+  }));
+  lyricsStore.set(emptyLyrics());
+}
+
+export function load(library: Song[]): void {
+  const sorted = sortLibrary(library);
+  songStore.set(sorted);
+  const currentId = get(playbackStore).song_id;
+  if (!currentId) return;
+
+  const current = sorted.find((song) => song.id === currentId);
+  if (!current || !isPlayableSong(current)) {
+    clearSelection();
+    return;
+  }
+  if (current.lyrics_url) {
+    if (current.lyrics_url !== lyricsAttemptedUrl) void loadLyricsForSong(current);
+  } else {
+    const currentLyrics = get(lyricsStore);
+    if (
+      currentLyrics.song_id !== current.id ||
+      currentLyrics.status !== current.lyrics_status ||
+      currentLyrics.lines.length > 0
+    ) {
+      lyricsStore.set(emptyLyrics(current.id, current.lyrics_status));
+    }
+  }
+}
+
+export async function refreshLibrary(): Promise<Song[]> {
+  if (refreshPromise) return refreshPromise;
+  libraryLoading.set(true);
+  refreshPromise = (async () => {
+    try {
+      const library = await fetchSongs();
+      load(library);
+      libraryError.set(null);
+      return get(songStore);
+    } catch (error) {
+      libraryError.set(error instanceof Error ? error.message : '曲库读取失败');
+      return get(songStore);
+    } finally {
+      libraryLoading.set(false);
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+export function applySongUpdate(song: Song): void {
+  const library = get(songStore).filter((candidate) => candidate.id !== song.id);
+  load([...library, song]);
+}
+
+export function startLibrarySync(intervalMs = 3000): () => void {
+  void refreshLibrary();
+  const interval = setInterval(() => void refreshLibrary(), intervalMs);
+  return () => clearInterval(interval);
+}
+
+function parseLrc(text: string, song: Song): LyricsLine[] {
+  const timestampPattern = /\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]/g;
+  const lines: LyricsLine[] = [];
+  for (const sourceLine of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const matches = [...sourceLine.matchAll(timestampPattern)];
+    if (matches.length === 0) continue;
+    const lineText = sourceLine.replace(timestampPattern, '').trim();
+    if (!lineText) continue;
+    for (const match of matches) {
+      lines.push({
+        start_seconds: Number(match[1]) * 60 + Number(match[2]),
+        text: lineText,
+        estimated: song.lyrics_status === 'estimated',
+        confidence: null,
+      });
+    }
+  }
+  return lines.sort((left, right) => left.start_seconds - right.start_seconds);
+}
+
+function lyricsStatusFromResponse(value: unknown, fallback: LyricsStatus): LyricsStatus {
+  const statuses: LyricsStatus[] = [
+    'missing',
+    'pending',
+    'processing',
+    'ready',
+    'estimated',
+    'instrumental',
+    'failed',
+  ];
+  return statuses.includes(value as LyricsStatus) ? (value as LyricsStatus) : fallback;
+}
+
+async function loadLyricsForSong(song: Song, force = false): Promise<void> {
+  if (!force && song.lyrics_url === lyricsAttemptedUrl) return;
+
+  const request = ++lyricsRequest;
+  lyricsAbortController?.abort();
+  lyricsAbortController = null;
+  lyricsAttemptedUrl = song.lyrics_url;
+
+  if (!song.lyrics_url) {
+    lyricsStore.set(emptyLyrics(song.id, song.lyrics_status));
+    return;
+  }
+
+  const controller = new AbortController();
+  lyricsAbortController = controller;
+  const waitingStatus: LyricsStatus = ['ready', 'estimated', 'instrumental'].includes(
+    song.lyrics_status,
+  )
+    ? 'processing'
+    : song.lyrics_status;
+  lyricsStore.set(emptyLyrics(song.id, waitingStatus));
+
+  try {
+    const response = await fetchSongLyrics(song, controller.signal);
+    if (request !== lyricsRequest) return;
+    if (response.status === 404) {
+      let status = song.lyrics_status;
+      let message = '同名 LRC 尚未生成';
+      try {
+        const body = (await response.json()) as { lyrics_status?: unknown; detail?: unknown };
+        status = lyricsStatusFromResponse(body.lyrics_status, status);
+        if (typeof body.detail === 'string') message = body.detail;
+      } catch {
+        // Keep the song's existing lyrics status.
+      }
+      lyricsStore.set({ ...emptyLyrics(song.id, status), error: message });
+      return;
+    }
+    if (!response.ok) throw await responseError(response, '歌词读取失败');
+    const lines = parseLrc(await response.text(), song);
+    if (request !== lyricsRequest) return;
+    lyricsStore.set({
+      ...emptyLyrics(song.id, song.lyrics_status),
+      lines,
+      updated_at: song.updated_at,
+    });
+  } catch (error) {
+    if (request !== lyricsRequest || (error instanceof DOMException && error.name === 'AbortError')) {
+      return;
+    }
+    lyricsStore.set({
+      ...emptyLyrics(song.id, 'failed'),
+      error: error instanceof Error ? error.message : '歌词读取失败',
+    });
+  } finally {
+    if (request === lyricsRequest) lyricsAbortController = null;
+  }
+}
+
+function syncAudioTime(): void {
+  if (!audioElement) return;
+  const duration = Number.isFinite(audioElement.duration) ? audioElement.duration : 0;
+  playbackStore.update((state) => ({
+    ...state,
+    position_seconds: audioElement?.currentTime ?? 0,
+    duration_seconds: duration || state.duration_seconds,
+  }));
+}
+
+async function selectSongById(songId: string, shouldPlay: boolean): Promise<boolean> {
+  void unlockAudioGraph();
+  let song = get(songStore).find((candidate) => candidate.id === songId);
+  if (!song) {
+    await refreshLibrary();
+    song = get(songStore).find((candidate) => candidate.id === songId);
+  }
+  if (!song) {
+    playerError.set('未找到要播放的歌曲');
+    return false;
+  }
+  if (!isPlayableSong(song)) {
+    playerError.set(song.status === 'generating' ? '歌曲仍在生成中，完成后即可播放' : '歌曲生成失败，无法播放');
+    return false;
+  }
+
+  const request = ++playRequest;
+  desiredPlaying = shouldPlay;
+  playerError.set(null);
+  audioElement?.pause();
+  playbackStore.update((state) => ({
+    ...state,
+    song_id: song.id,
+    playing: false,
+    position_seconds: 0,
+    duration_seconds: song.duration_seconds ?? 0,
+  }));
+  void loadLyricsForSong(song, true);
+
+  if (!audioElement) {
+    desiredPlaying = false;
+    if (shouldPlay) playerError.set('播放器尚未就绪，请重试');
+    return false;
+  }
+
+  try {
+    audioElement.src = await resolvePlayerResourceUrl(song.audio_url!);
+    if (request !== playRequest) return false;
+    audioElement.currentTime = 0;
+    audioElement.volume = get(playbackStore).volume;
+    audioElement.muted = get(playbackStore).muted;
+    audioElement.load();
+    if (!shouldPlay) return true;
+    await audioElement.play();
+    if (request !== playRequest) return false;
+    playbackStore.update((state) => ({ ...state, playing: true }));
+    return true;
+  } catch (error) {
+    if (request !== playRequest) return false;
+    desiredPlaying = false;
+    playbackStore.update((state) => ({ ...state, playing: false }));
+    playerError.set(error instanceof Error && error.name !== 'AbortError' ? error.message : '音频播放失败，请重试');
+    return false;
+  }
+}
+
+export function playSongById(songId: string): Promise<boolean> {
+  return selectSongById(songId, true);
+}
+
+export async function playLatest(): Promise<boolean> {
+  if (get(songStore).length === 0) await refreshLibrary();
+  const latest = getPlayableSongs(get(songStore))[0];
+  if (!latest) {
+    playerError.set('暂无可播放歌曲');
+    return false;
+  }
+  return playSongById(latest.id);
+}
+
+async function resume(): Promise<boolean> {
+  const current = get(currentSong);
+  if (!current) return playLatest();
+  if (!audioElement?.src) return playSongById(current.id);
+
+  const request = ++playRequest;
+  desiredPlaying = true;
+  playerError.set(null);
+  void unlockAudioGraph();
+  try {
+    if (audioElement.ended || audioElement.currentTime >= audioElement.duration) {
+      audioElement.currentTime = 0;
+    }
+    await audioElement.play();
+    if (request !== playRequest) return false;
+    playbackStore.update((state) => ({ ...state, playing: true }));
+    return true;
+  } catch (error) {
+    if (request !== playRequest) return false;
+    desiredPlaying = false;
+    playbackStore.update((state) => ({ ...state, playing: false }));
+    playerError.set(error instanceof Error ? error.message : '音频播放失败，请重试');
+    return false;
+  }
+}
+
+export function pause(): void {
+  playRequest += 1;
+  desiredPlaying = false;
+  audioElement?.pause();
+  playbackStore.update((state) => ({ ...state, playing: false }));
+}
+
+export function stop(): void {
+  pause();
+  if (audioElement) audioElement.currentTime = 0;
+  playbackStore.update((state) => ({ ...state, position_seconds: 0 }));
+}
+
+export function togglePlayback(): Promise<boolean> {
+  if (get(playbackStore).playing || desiredPlaying) {
+    pause();
+    return Promise.resolve(false);
+  }
+  return resume();
+}
+
+export function previous(): Promise<boolean> {
+  const songId = getSongForStep(
+    get(songStore),
+    get(playbackStore).song_id,
+    -1,
+    get(playbackStore).mode,
+  );
+  return songId ? playSongById(songId) : Promise.resolve(false);
+}
+
+export function next(): Promise<boolean> {
+  const songId = getSongForStep(
+    get(songStore),
+    get(playbackStore).song_id,
+    1,
+    get(playbackStore).mode,
+  );
+  return songId ? playSongById(songId) : Promise.resolve(false);
+}
+
+export function seek(positionSeconds: number): void {
+  if (!audioElement || !get(playbackStore).song_id || !Number.isFinite(positionSeconds)) return;
+  const duration = Number.isFinite(audioElement.duration)
+    ? audioElement.duration
+    : get(playbackStore).duration_seconds;
+  const position = Math.min(Math.max(positionSeconds, 0), Math.max(duration, 0));
+  audioElement.currentTime = position;
+  playbackStore.update((state) => ({ ...state, position_seconds: position }));
+}
+
+export function setVolume(volume: number): void {
+  const normalized = clampVolume(volume, get(playbackStore).volume);
+  if (audioElement) audioElement.volume = normalized;
+  playbackStore.update((state) => ({ ...state, volume: normalized }));
+  persistPreferences();
+}
+
+export function setMuted(muted: boolean): void {
+  if (audioElement) audioElement.muted = muted;
+  playbackStore.update((state) => ({ ...state, muted }));
+}
+
+export function toggleMute(): void {
+  setMuted(!get(playbackStore).muted);
+}
+
+export function setMode(mode: PlaybackMode): void {
+  playbackStore.update((state) => ({ ...state, mode }));
+  persistPreferences();
+}
+
+export function cycleMode(): void {
+  const modes: PlaybackMode[] = ['sequential', 'repeat-one', 'shuffle'];
+  const current = get(playbackStore).mode;
+  setMode(modes[(modes.indexOf(current) + 1) % modes.length]);
+}
+
+export function getActualPlaybackState(): PlaybackState {
+  return { ...get(playbackStore) };
+}
+
+export async function handlePlaybackEvent(event: PlaybackEvent): Promise<void> {
+  switch (event.type) {
+    case 'play':
+      if (event.song_id) await playSongById(event.song_id);
+      else await resume();
+      break;
+    case 'pause':
+      pause();
+      break;
+    case 'stop':
+      stop();
+      break;
+    case 'previous':
+      await previous();
+      break;
+    case 'next':
+      await next();
+      break;
+    case 'seek':
+      seek(event.position_seconds);
+      break;
+    case 'volume':
+      setVolume(event.volume);
+      break;
+    case 'mute':
+      setMuted(event.muted);
+      break;
+    case 'mode':
+      setMode(event.mode);
+      break;
+    case 'state':
+      setVolume(event.state.volume);
+      setMuted(event.state.muted);
+      setMode(event.state.mode);
+      if (!event.state.song_id) {
+        clearSelection();
+      } else {
+        if (event.state.song_id !== get(playbackStore).song_id) {
+          await selectSongById(event.state.song_id, event.state.playing);
+        } else if (event.state.playing) {
+          await resume();
+        } else {
+          pause();
+        }
+        seek(event.state.position_seconds);
+      }
+      break;
+  }
+}
+
+export async function handleAssistantEvent(event: AssistantSseEvent | PlaybackEvent): Promise<void> {
+  if (event.type === 'song.updated') {
+    applySongUpdate(event.song);
+    return;
+  }
+  if (event.type === 'generation.updated') {
+    await refreshLibrary();
+    return;
+  }
+  if (event.type === 'playback') {
+    await handlePlaybackEvent(event.event);
+    return;
+  }
+  if (
+    event.type === 'play' ||
+    event.type === 'pause' ||
+    event.type === 'stop' ||
+    event.type === 'previous' ||
+    event.type === 'next' ||
+    event.type === 'seek' ||
+    event.type === 'volume' ||
+    event.type === 'mute' ||
+    event.type === 'mode' ||
+    event.type === 'state'
+  ) {
+    await handlePlaybackEvent(event);
+  }
+}
+
+function handleEnded(): void {
+  if (!audioElement) return;
+  playRequest += 1;
+  desiredPlaying = false;
+  playbackStore.update((state) => ({
+    ...state,
+    playing: false,
+    position_seconds: Number.isFinite(audioElement?.duration)
+      ? (audioElement?.duration ?? state.position_seconds)
+      : state.position_seconds,
+  }));
+  const nextSongId = getSongOnEnded(
+    get(songStore),
+    get(playbackStore).song_id,
+    get(playbackStore).mode,
+  );
+  if (nextSongId) void playSongById(nextSongId);
+}
+
+export function bindAudio(element: HTMLAudioElement): () => void {
+  removeAudioListeners?.();
+  audioElement = element;
+  element.volume = get(playbackStore).volume;
+  element.muted = get(playbackStore).muted;
+  bindAudioGraph(element);
+
+  const onPlay = () => {
+    playerError.set(null);
+    playbackStore.update((state) => ({ ...state, playing: true }));
+  };
+  const onPause = () => playbackStore.update((state) => ({ ...state, playing: false }));
+  const onMetadata = () => {
+    element.volume = get(playbackStore).volume;
+    element.muted = get(playbackStore).muted;
+    syncAudioTime();
+  };
+  const onError = () => {
+    if (!get(playbackStore).song_id) return;
+    desiredPlaying = false;
+    playbackStore.update((state) => ({ ...state, playing: false }));
+    playerError.set('音频加载失败，请稍后重试');
+  };
+
+  element.addEventListener('play', onPlay);
+  element.addEventListener('pause', onPause);
+  element.addEventListener('timeupdate', syncAudioTime);
+  element.addEventListener('loadedmetadata', onMetadata);
+  element.addEventListener('durationchange', onMetadata);
+  element.addEventListener('ended', handleEnded);
+  element.addEventListener('error', onError);
+
+  const unbind = () => {
+    element.removeEventListener('play', onPlay);
+    element.removeEventListener('pause', onPause);
+    element.removeEventListener('timeupdate', syncAudioTime);
+    element.removeEventListener('loadedmetadata', onMetadata);
+    element.removeEventListener('durationchange', onMetadata);
+    element.removeEventListener('ended', handleEnded);
+    element.removeEventListener('error', onError);
+    if (audioElement === element) {
+      element.pause();
+      audioElement = null;
+      releaseAudioGraph();
+    }
+  };
+  removeAudioListeners = unbind;
+  return () => {
+    unbind();
+    if (removeAudioListeners === unbind) removeAudioListeners = null;
+  };
+}

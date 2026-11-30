@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import http.client
+import json
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from typing import Any
+
+from app.settings_store import LlmSettings
+
+READ_TIMEOUT = 120
+MAX_STREAM_SECONDS = 180
+MAX_ATTEMPTS = 3
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+class LlmError(RuntimeError):
+    pass
+
+
+def chat_url(base_url: str) -> str:
+    base = base_url.strip().rstrip("/")
+    if not base:
+        raise LlmError("未配置大模型接口地址，请先完成服务设置")
+    if base.endswith("/chat/completions"):
+        return base
+    return f"{base}/chat/completions"
+
+
+def _error_message(status: int, detail: str) -> str:
+    message = ""
+    code = ""
+    try:
+        payload = json.loads(detail)
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict):
+            message = str(error.get("message") or "")
+            code = str(error.get("code") or "")
+        elif isinstance(error, str):
+            message = error
+    except ValueError:
+        pass
+    if status in {401, 403}:
+        return "大模型 API Key 无效或无权访问当前模型，请检查服务设置"
+    if status == 429:
+        return f"大模型请求被限流：{message or '请稍后重试'}"
+    return f"大模型接口返回 HTTP {status}：{message or detail[:200] or code}"
+
+
+def _whole_message(body: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise LlmError("大模型返回了无法解析的内容") from exc
+    if isinstance(payload, dict) and payload.get("error"):
+        error = payload["error"]
+        message = error.get("message") if isinstance(error, dict) else error
+        raise LlmError(f"大模型接口报错：{message}")
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise LlmError("大模型返回格式异常")
+    message = choices[0].get("message") or {}
+    calls = []
+    for call in message.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") or {}
+        calls.append(
+            {
+                "id": str(call.get("id") or f"call_{len(calls)}"),
+                "name": str(function.get("name") or ""),
+                "arguments": str(function.get("arguments") or "{}"),
+            }
+        )
+    return {
+        "content": str(message.get("content") or ""),
+        "tool_calls": [call for call in calls if call["name"]],
+    }
+
+
+def _collect_calls(slots: dict[int, dict[str, str]]) -> list[dict[str, str]]:
+    calls = []
+    for index in sorted(slots):
+        slot = slots[index]
+        if slot["name"]:
+            calls.append(
+                {
+                    "id": slot["id"] or f"call_{index}",
+                    "name": slot["name"],
+                    "arguments": slot["arguments"] or "{}",
+                }
+            )
+    return calls
+
+
+class OpenAICompatibleClient:
+    def __init__(self, opener: Any = None, sleep=time.sleep) -> None:
+        self._opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._sleep = sleep
+
+    def stream(
+        self,
+        settings: LlmSettings,
+        messages: list[dict],
+        tools: list[dict],
+    ) -> Iterator[dict[str, Any]]:
+        payload: dict[str, Any] = {
+            "model": settings.model,
+            "messages": messages,
+            "stream": True,
+            "temperature": 0.7,
+            "tools": tools,
+            "tool_choice": "auto",
+        }
+        if "deepseek" in settings.base_url.lower():
+            payload["thinking"] = {"type": "disabled"}
+        request = urllib.request.Request(
+            chat_url(settings.base_url),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "Authorization": f"Bearer {settings.api_key}",
+            },
+        )
+
+        response = None
+        last_error = "大模型接口请求失败"
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                response = self._opener.open(request, timeout=READ_TIMEOUT)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:500]
+                last_error = _error_message(exc.code, detail)
+                if exc.code not in RETRY_STATUS or attempt + 1 >= MAX_ATTEMPTS:
+                    raise LlmError(last_error) from exc
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+                last_error = f"大模型接口无法连接：{getattr(exc, 'reason', exc)}"
+                if attempt + 1 >= MAX_ATTEMPTS:
+                    raise LlmError(last_error) from exc
+            self._sleep(0.5 * (attempt + 1))
+        if response is None:
+            raise LlmError(last_error)
+
+        with response:
+            content_type = (response.headers.get_content_type() or "").lower()
+            if content_type and "event-stream" not in content_type:
+                body = response.read().decode("utf-8", errors="replace")
+                result = _whole_message(body)
+                if result["content"]:
+                    yield {"type": "text", "text": result["content"]}
+                yield {"type": "done", **result}
+                return
+
+            content: list[str] = []
+            slots: dict[int, dict[str, str]] = {}
+            started = time.monotonic()
+            for raw in response:
+                if time.monotonic() - started > MAX_STREAM_SECONDS:
+                    raise LlmError("大模型响应超时，请稍后重试")
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":") or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                if chunk.get("error") and not chunk.get("choices"):
+                    error = chunk["error"]
+                    message = error.get("message") if isinstance(error, dict) else error
+                    raise LlmError(f"大模型接口报错：{message}")
+                choices = chunk.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                choice = choices[0] if isinstance(choices[0], dict) else {}
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    content.append(text)
+                    yield {"type": "text", "text": text}
+                tool_calls = delta.get("tool_calls")
+                if isinstance(tool_calls, list):
+                    for call in tool_calls:
+                        if not isinstance(call, dict):
+                            continue
+                        try:
+                            index = int(call.get("index") or 0)
+                        except (TypeError, ValueError):
+                            index = 0
+                        slot = slots.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                        if call.get("id"):
+                            slot["id"] = str(call["id"])
+                        function = call.get("function") or {}
+                        if not isinstance(function, dict):
+                            continue
+                        if function.get("name"):
+                            slot["name"] += str(function["name"])
+                        if function.get("arguments"):
+                            slot["arguments"] += str(function["arguments"])
+            yield {
+                "type": "done",
+                "content": "".join(content),
+                "tool_calls": _collect_calls(slots),
+            }

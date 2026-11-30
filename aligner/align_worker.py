@@ -1,0 +1,466 @@
+"""Python 3.11 歌词对齐 worker：demucs + faster-whisper + 字符级 DP。
+
+仅处理已经生成的本地音频，不包含任何音乐生成逻辑。后端通过子进程调用本文件，
+避免后端解释器与 torch 系依赖相互影响。默认使用 CPU/int8。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+_HAN_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF))
+
+
+def log(message: str) -> None:
+    print(f"[aligner] {message}", flush=True)
+
+
+def _is_han(char: str) -> bool:
+    code = ord(char)
+    return any(low <= code <= high for low, high in _HAN_RANGES)
+
+
+def units(text: str) -> list[str]:
+    """中文按字、英文数字按词切分，标点和空白不参与对齐。"""
+    result: list[str] = []
+    buffer: list[str] = []
+    for char in text or "":
+        if _is_han(char):
+            if buffer:
+                result.append("".join(buffer))
+                buffer = []
+            result.append(char)
+        elif char.isalnum() or char in "'’":
+            buffer.append(char)
+        else:
+            if buffer:
+                result.append("".join(buffer))
+                buffer = []
+    if buffer:
+        result.append("".join(buffer))
+    return result
+
+
+def parse_lyrics(lyrics_text: str) -> list[tuple[int, str, str]]:
+    """返回 (逻辑行号, 对齐单元, 原文)，跳过 [Verse] 等段落标签。"""
+    flat: list[tuple[int, str, str]] = []
+    line_index = 0
+    for raw in (lyrics_text or "").splitlines():
+        text = raw.strip()
+        if not text:
+            continue
+        if text.startswith("[") and text.endswith("]"):
+            continue
+        for unit in units(text):
+            flat.append((line_index, unit, text))
+        line_index += 1
+    return flat
+
+
+def _prompt_from_lyrics(lyrics_text: str) -> str:
+    parts: list[str] = []
+    total = 0
+    for raw in (lyrics_text or "").splitlines():
+        text = raw.strip()
+        if not text or (text.startswith("[") and text.endswith("]")):
+            continue
+        parts.append(text)
+        total += len(text)
+        if total >= 200:
+            break
+    return "，".join(parts)[:220]
+
+
+def _marker_path(vocals_out: Path) -> Path:
+    return Path(str(vocals_out) + ".demucs.json")
+
+
+def _can_reuse(vocals_out: Path, audio: Path, model_name: str) -> bool:
+    marker = _marker_path(vocals_out)
+    if not vocals_out.is_file() or not marker.is_file():
+        return False
+    try:
+        info = json.loads(marker.read_text(encoding="utf-8"))
+        stat = audio.stat()
+        return (
+            info.get("source") == str(audio)
+            and info.get("model") == model_name
+            and int(info.get("source_size", -1)) == stat.st_size
+            and abs(float(info.get("source_mtime", 0.0)) - stat.st_mtime) < 1.0
+        )
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def separate_vocals(audio: Path, vocals_out: Path, model_name: str, device: str = "cpu") -> None:
+    started = time.time()
+    workdir = Path(tempfile.mkdtemp(prefix="karaoke_demucs_"))
+    temporary_vocals: Path | None = None
+    try:
+        command = [
+            sys.executable,
+            "-m",
+            "demucs",
+            "--two-stems=vocals",
+            "-n",
+            model_name,
+            "-d",
+            device,
+            "-o",
+            str(workdir),
+            str(audio),
+        ]
+        log(f"demucs 开始：{audio.name}（{device}，模型 {model_name}）")
+        process = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        if process.returncode != 0:
+            raise RuntimeError(f"demucs 失败: {(process.stderr or process.stdout or '')[-1200:]}")
+        produced = workdir / model_name / audio.stem / "vocals.wav"
+        if not produced.is_file():
+            raise RuntimeError(f"demucs 未产出 vocals.wav: {produced}")
+        vocals_out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            dir=vocals_out.parent, prefix=vocals_out.name + ".", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_vocals = Path(temporary.name)
+        shutil.copyfile(produced, temporary_vocals)
+        os.replace(temporary_vocals, vocals_out)
+        temporary_vocals = None
+        stat = audio.stat()
+        _marker_path(vocals_out).write_text(
+            json.dumps(
+                {
+                    "source": str(audio),
+                    "source_size": stat.st_size,
+                    "source_mtime": stat.st_mtime,
+                    "model": model_name,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        log(f"demucs 完成，用时 {time.time() - started:.1f}s -> {vocals_out}")
+    finally:
+        if temporary_vocals is not None:
+            temporary_vocals.unlink(missing_ok=True)
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def transcribe(
+    vocals: Path,
+    model_size: str,
+    device: str,
+    compute_type: str,
+    language: Optional[str],
+    initial_prompt: Optional[str] = None,
+) -> tuple[list[tuple[str, float, float]], dict[str, Any]]:
+    """faster-whisper 词级识别；一个词含多个中文单元时均分该词时间。"""
+    from faster_whisper import WhisperModel
+
+    log(f"加载 faster-whisper 模型 {model_size}（{device}/{compute_type}）")
+    model = WhisperModel(model_size, device=device, compute_type=compute_type)
+    segments, info = model.transcribe(
+        str(vocals),
+        language=language,
+        word_timestamps=True,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 100},
+        condition_on_previous_text=False,
+        initial_prompt=initial_prompt or None,
+        beam_size=5,
+    )
+    recognized: list[tuple[str, float, float]] = []
+    texts: list[str] = []
+    for segment in segments:
+        texts.append(segment.text.strip())
+        for word in segment.words or []:
+            word_units = units(word.word)
+            if not word_units:
+                continue
+            start = max(0.0, float(word.start))
+            end = max(start, float(word.end))
+            step = (end - start) / len(word_units)
+            for index, unit in enumerate(word_units):
+                unit_start = start + index * step
+                recognized.append((unit, unit_start, unit_start + step))
+    meta = {
+        "language": getattr(info, "language", language),
+        "language_probability": round(float(getattr(info, "language_probability", 0.0)), 4),
+        "asr_text": "".join(texts)[:600],
+        "compute_type": compute_type,
+    }
+    log(f"识别完成：{len(recognized)} 个对齐单元，语言 {meta['language']}")
+    return recognized, meta
+
+
+def vocal_activity_bounds(vocals: Path) -> tuple[float, float]:
+    """以 20ms RMS 估计人声活动首尾，用于未命中歌词的保守插值。"""
+    import wave
+
+    samplerate = 0
+    total = 0
+    try:
+        with wave.open(str(vocals)) as handle:
+            samplerate = handle.getframerate()
+            total = handle.getnframes()
+            channels = handle.getnchannels()
+            raw = handle.readframes(total)
+    except (OSError, wave.Error) as exc:
+        log(f"读取人声失败，跳过活动区间估计: {exc}")
+        return 0.0, 0.0
+    if not samplerate or not total:
+        return 0.0, 0.0
+
+    import numpy as np
+
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    hop = max(1, int(samplerate * 0.02))
+    frames = len(samples) // hop
+    if frames == 0:
+        return 0.0, 0.0
+    blocks = samples[: frames * hop].reshape(frames, hop)
+    energy = np.sqrt((blocks**2).mean(axis=1))
+    threshold = max(0.008, float(np.percentile(energy, 95)) * 0.15)
+    active = energy > threshold
+
+    def first_run(sequence: Any, run: int = 5) -> int:
+        for index in range(max(0, len(sequence) - run + 1)):
+            if all(sequence[index : index + run]):
+                return index
+        return -1
+
+    start_frame = first_run(active)
+    end_frame = first_run(active[::-1])
+    if start_frame < 0 or end_frame < 0:
+        return 0.0, 0.0
+    return start_frame * 0.02, (frames - end_frame) * 0.02
+
+
+def _lcs_char_matches(left: str, right: str) -> list[tuple[int, int]]:
+    """字符级 LCS 动态规划，返回歌词字符与识别字符的匹配下标。"""
+    rows = [[0] * (len(right) + 1)]
+    for left_char in left:
+        previous = rows[-1]
+        current = [0]
+        for column, right_char in enumerate(right, start=1):
+            if left_char == right_char:
+                current.append(previous[column - 1] + 1)
+            else:
+                current.append(max(previous[column], current[-1]))
+        rows.append(current)
+    matches: list[tuple[int, int]] = []
+    left_index, right_index = len(left), len(right)
+    while left_index and right_index:
+        if (
+            left[left_index - 1] == right[right_index - 1]
+            and rows[left_index][right_index] == rows[left_index - 1][right_index - 1] + 1
+        ):
+            matches.append((left_index - 1, right_index - 1))
+            left_index -= 1
+            right_index -= 1
+        elif rows[left_index - 1][right_index] >= rows[left_index][right_index - 1]:
+            left_index -= 1
+        else:
+            right_index -= 1
+    matches.reverse()
+    return matches
+
+
+def align_to_lyrics(
+    lyric_units: Sequence[tuple[int, str, str]],
+    asr_chars: Sequence[tuple[str, float, float]],
+    activity_start: Optional[float] = None,
+    activity_end: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    """把识别结果 DP 对齐到歌词；未命中单元只在相邻真实时间间插值。"""
+    if not lyric_units:
+        return []
+    lyric_text = "".join(unit for _, unit, _ in lyric_units)
+    asr_text = "".join(char for char, _, _ in asr_chars)
+    lyric_owners = [
+        unit_index
+        for unit_index, (_, unit, _) in enumerate(lyric_units)
+        for _ in unit
+    ]
+    asr_owners = [
+        asr_index for asr_index, (unit, _, _) in enumerate(asr_chars) for _ in unit
+    ]
+    spans: list[tuple[float, float, float] | None] = [None] * len(lyric_units)
+    for lyric_char_index, asr_char_index in _lcs_char_matches(lyric_text, asr_text):
+        unit_index = lyric_owners[lyric_char_index]
+        _, start, end = asr_chars[asr_owners[asr_char_index]]
+        previous = spans[unit_index]
+        if previous is None:
+            spans[unit_index] = (start, end, 0.9)
+        else:
+            spans[unit_index] = (min(previous[0], start), max(previous[1], end), 0.9)
+
+    index = 0
+    while index < len(spans):
+        if spans[index] is not None:
+            index += 1
+            continue
+        end_index = index
+        while end_index < len(spans) and spans[end_index] is None:
+            end_index += 1
+        if index > 0:
+            left = spans[index - 1][1]  # type: ignore[index]
+        elif asr_chars:
+            first_asr = asr_chars[0][1]
+            if activity_start is not None and 0.0 <= first_asr - activity_start <= 6.0:
+                left = max(0.0, activity_start)
+            else:
+                left = first_asr
+        else:
+            left = 0.0
+        if end_index < len(spans):
+            right = spans[end_index][0]  # type: ignore[index]
+        elif asr_chars:
+            last_asr = asr_chars[-1][2]
+            if activity_end is not None and 0.0 <= activity_end - last_asr <= 40.0:
+                right = max(activity_end, left)
+            else:
+                right = last_asr
+        else:
+            right = left
+        count = end_index - index
+        if right > left and right - left >= 0.05 * count:
+            step = (right - left) / count
+            for offset in range(count):
+                spans[index + offset] = (
+                    left + offset * step,
+                    left + (offset + 1) * step,
+                    0.45,
+                )
+        else:
+            for offset in range(count):
+                spans[index + offset] = (
+                    left + offset * 0.15,
+                    left + (offset + 1) * 0.15,
+                    0.3,
+                )
+        index = end_index
+
+    words: list[dict[str, Any]] = []
+    previous_end = 0.0
+    for position, (line_index, unit, line_text) in enumerate(lyric_units):
+        span = spans[position] or (previous_end, previous_end + 0.15, 0.3)
+        start = max(float(span[0]), previous_end)
+        end = max(float(span[1]), start + 0.02)
+        words.append(
+            {
+                "word": unit,
+                "start": round(start, 3),
+                "end": round(end, 3),
+                "confidence": span[2],
+                "line": line_index,
+                "line_text": line_text,
+                "index": position,
+            }
+        )
+        previous_end = end
+    return words
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="本地 CPU 歌词对齐 worker")
+    parser.add_argument("--audio", required=True)
+    parser.add_argument("--lyrics", required=True)
+    parser.add_argument("--vocals-out")
+    parser.add_argument("--words-out", required=True)
+    parser.add_argument("--model", default="small")
+    parser.add_argument("--demucs-model", default="htdemucs")
+    parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
+    parser.add_argument("--compute-type", default="int8")
+    parser.add_argument("--language", default="zh")
+    parser.add_argument("--reuse-vocals", action="store_true")
+    parser.add_argument("--no-separate", action="store_true")
+    args = parser.parse_args()
+
+    audio = Path(args.audio).expanduser().resolve()
+    lyrics_file = Path(args.lyrics).expanduser().resolve()
+    if not audio.is_file():
+        raise SystemExit(f"音频不存在: {audio}")
+    lyrics_text = lyrics_file.read_text(encoding="utf-8")
+    log(f"计算设备：{args.device}（compute_type={args.compute_type}）")
+    started = time.time()
+    separation = "none"
+    vocals_path = audio
+    if not args.no_separate:
+        if not args.vocals_out:
+            raise SystemExit("未指定 --vocals-out，无法保存分离结果")
+        target = Path(args.vocals_out).expanduser().resolve()
+        if args.reuse_vocals and _can_reuse(target, audio, args.demucs_model):
+            log(f"复用人声缓存 {target}")
+        else:
+            separate_vocals(audio, target, args.demucs_model, args.device)
+        vocals_path = target
+        separation = "demucs"
+
+    asr_chars, meta = transcribe(
+        vocals_path,
+        args.model,
+        args.device,
+        args.compute_type,
+        args.language,
+        initial_prompt=_prompt_from_lyrics(lyrics_text),
+    )
+    activity_start, activity_end = vocal_activity_bounds(vocals_path)
+    log(f"人声活动区间：{activity_start:.2f}-{activity_end:.2f}s")
+    lyric_units = parse_lyrics(lyrics_text)
+    words = align_to_lyrics(lyric_units, asr_chars, activity_start, activity_end)
+    matched = sum(1 for word in words if float(word["confidence"]) >= 0.9)
+    per_line: dict[int, list[int]] = {}
+    for word in words:
+        bucket = per_line.setdefault(int(word["line"]), [0, 0])
+        bucket[1] += 1
+        if float(word["confidence"]) >= 0.9:
+            bucket[0] += 1
+    low_confidence = sorted(
+        line for line, (hit, total) in per_line.items() if total and hit / total < 0.35
+    )
+    if low_confidence:
+        log(f"低置信行（命中<35%）：{low_confidence}")
+    payload = {
+        "backend": {
+            "separation": separation,
+            "alignment": "faster_whisper_dp",
+            "model": args.model,
+            "device": args.device,
+            "compute_type": meta.get("compute_type", args.compute_type),
+            "degraded": False,
+            "language": meta.get("language"),
+            "language_probability": meta.get("language_probability"),
+        },
+        "stats": {
+            "lyric_chars": len(lyric_units),
+            "asr_chars": len(asr_chars),
+            "matched": matched,
+            "coverage": round(matched / len(lyric_units), 4) if lyric_units else 0.0,
+            "elapsed_seconds": round(time.time() - started, 1),
+            "asr_text": meta.get("asr_text", ""),
+            "vocal_activity": [round(activity_start, 2), round(activity_end, 2)],
+            "low_confidence_lines": low_confidence,
+        },
+        "words": words,
+    }
+    target = Path(args.words_out).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"对齐写入 {target}：{len(words)} 个单元，命中 {matched}，用时 {time.time() - started:.1f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

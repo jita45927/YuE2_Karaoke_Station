@@ -1,0 +1,71 @@
+{
+  "name": "yue2-karaoke-station",
+  "version": "0.1.0",
+  "private": true,
+  "description": "YuE2 API music karaoke desktop station",
+  "main": "electron/main.cjs",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently --kill-others --names backend,renderer,desktop \"npm:dev:backend\" \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev:renderer": "npm run dev --workspace frontend -- --host 127.0.0.1",
+    "dev:electron": "wait-on tcp:127.0.0.1:5173 http-get://127.0.0.1:8765/api/health && cross-env KARAOKE_BACKEND_EXTERNAL=1 ELECTRON_RENDERER_URL=http://127.0.0.1:5173 electron .",
+    "dev:backend": "python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8765",
+    "start": "electron .",
+    "check": "npm run check --workspace frontend",
+    "build": "npm run build --workspace frontend",
+    "test:backend": "python -m unittest discover -s backend/tests -v",
+    "test:electron": "node --test electron/tests/desktopLyricsSettings.test.cjs electron/tests/desktopLyrics.test.cjs",
+    "smoke:electron": "electron electron/tests/desktopLyrics.smoke.cjs",
+    "build:backend": ".venv\\Scripts\\python.exe -m PyInstaller --noconfirm --clean --onedir --name karaoke-backend --distpath backend-dist --workpath build/pyinstaller --specpath build/pyinstaller --paths backend backend/app/main.py",
+    "dist:win": "npm run build && npm run build:backend && electron-builder --win portable --x64",
+    "smoke:packaged": "node electron/tests/packaged.smoke.cjs"
+  },
+  "build": {
+    "appId": "cn.yue2.karaoke.station",
+    "productName": "YuE2 Karaoke Station",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "!electron/tests/**/*",
+      "frontend/dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend-dist/karaoke-backend",
+        "to": "backend"
+      },
+      {
+        "from": "aligner/align_worker.py",
+        "to": "aligner/align_worker.py"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "YuE2-Karaoke-Station-${version}-portable.${ext}"
+    },
+    "portable": {
+      "artifactName": "YuE2-Karaoke-Station-${version}-portable.${ext}"
+    }
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "cross-env": "^10.1.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "wait-on": "^9.0.3"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

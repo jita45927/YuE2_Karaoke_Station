@@ -1,0 +1,136 @@
+import json
+import os
+import tempfile
+import threading
+from pathlib import Path
+
+from pydantic import BaseModel, Field, SecretStr, field_validator
+
+DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2125927455889383426"
+
+
+class RunningHubSettings(BaseModel):
+    api_key: str = ""
+    workflow_id: str = Field(
+        default=DEFAULT_RUNNINGHUB_WORKFLOW_ID,
+        min_length=1,
+        max_length=128,
+    )
+
+
+class LlmSettings(BaseModel):
+    base_url: str = ""
+    model: str = ""
+    api_key: str = ""
+
+
+class StoredSettings(BaseModel):
+    runninghub: RunningHubSettings = Field(default_factory=RunningHubSettings)
+    llm: LlmSettings = Field(default_factory=LlmSettings)
+
+
+class ServiceSettings(BaseModel):
+    runninghub_workflow_id: str = DEFAULT_RUNNINGHUB_WORKFLOW_ID
+    has_runninghub_key: bool = False
+    llm_base_url: str = ""
+    llm_model: str = ""
+    has_llm_key: bool = False
+
+
+class SettingsUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    runninghub_workflow_id: str | None = Field(default=None, max_length=128)
+    runninghub_api_key: SecretStr | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: SecretStr | None = None
+
+    @field_validator("runninghub_workflow_id")
+    @classmethod
+    def validate_workflow_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("workflow_id must not be empty")
+        return value
+
+
+class SettingsStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.RLock()
+
+    def _read(self) -> StoredSettings:
+        if not self.path.exists():
+            return StoredSettings()
+        return StoredSettings.model_validate_json(self.path.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _public(settings: StoredSettings) -> ServiceSettings:
+        return ServiceSettings(
+            runninghub_workflow_id=settings.runninghub.workflow_id,
+            has_runninghub_key=bool(settings.runninghub.api_key),
+            llm_base_url=settings.llm.base_url,
+            llm_model=settings.llm.model,
+            has_llm_key=bool(settings.llm.api_key),
+        )
+
+    def get_public(self) -> ServiceSettings:
+        with self._lock:
+            return self._public(self._read())
+
+    def secrets(self) -> StoredSettings:
+        with self._lock:
+            return self._read()
+
+    def update(self, patch: SettingsUpdate) -> ServiceSettings:
+        with self._lock:
+            settings = self._read()
+            if patch.runninghub_workflow_id is not None:
+                settings.runninghub.workflow_id = patch.runninghub_workflow_id
+            if patch.runninghub_api_key is not None:
+                api_key = patch.runninghub_api_key.get_secret_value().strip()
+                if api_key:
+                    settings.runninghub.api_key = api_key
+            if patch.llm_base_url is not None:
+                settings.llm.base_url = patch.llm_base_url.strip()
+            if patch.llm_model is not None:
+                settings.llm.model = patch.llm_model.strip()
+            if patch.llm_api_key is not None:
+                api_key = patch.llm_api_key.get_secret_value().strip()
+                if api_key:
+                    settings.llm.api_key = api_key
+
+            self._write_atomic(settings)
+            return self._public(settings)
+
+    def _write_atomic(self, settings: StoredSettings) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.path.parent,
+                prefix=f"{self.path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                json.dump(
+                    settings.model_dump(),
+                    temporary,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                temporary.write("\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.chmod(temporary_path, 0o600)
+            os.replace(temporary_path, self.path)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)

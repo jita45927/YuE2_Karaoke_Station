@@ -1,0 +1,320 @@
+import json
+import sys
+import tempfile
+import unittest
+from email.message import Message
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fastapi.testclient import TestClient
+
+from app.assistant_llm import OpenAICompatibleClient
+from app.assistant_service import AssistantService
+from app.assistant_tools import TOOL_NAMES, has_explicit_generation_intent
+from app.job_service import GenerationJobService
+from app.library import SongLibrary
+from app.main import create_app
+from app.models import CreateGenerationJobRequest
+from app.runninghub_client import RunningHubError
+from app.settings_store import LlmSettings, SettingsStore, SettingsUpdate
+from test_jobs import FakeClient, job_body
+
+
+def generation_call(call_id="call-generate", **changes):
+    arguments = {
+        "title": "夜路",
+        "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 84 bpm",
+        "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+        "duration_seconds": 180,
+        "cot": "full",
+        "steps": 32,
+        "cfg": 1.0,
+        "seed": 42,
+        "abc": "",
+        "lm_seed": 42,
+    }
+    arguments.update(changes)
+    return {
+        "id": call_id,
+        "name": "generate_music",
+        "arguments": json.dumps(arguments, ensure_ascii=False),
+    }
+
+
+def tool_call(name, arguments=None, call_id="call-tool"):
+    return {
+        "id": call_id,
+        "name": name,
+        "arguments": json.dumps(arguments or {}, ensure_ascii=False),
+    }
+
+
+class FakeLlm:
+    def __init__(self, rounds):
+        self.rounds = list(rounds)
+        self.requests = []
+
+    def stream(self, settings, messages, tools):
+        self.requests.append({"settings": settings, "messages": messages, "tools": tools})
+        current = self.rounds.pop(0) if self.rounds else {"text": "", "calls": []}
+        text = current.get("text") or ""
+        pieces = text if isinstance(text, list) else ([text] if text else [])
+        for piece in pieces:
+            yield {"type": "text", "text": piece}
+        yield {
+            "type": "done",
+            "content": "".join(pieces),
+            "tool_calls": current.get("calls") or [],
+        }
+
+
+def sse_events(response):
+    return [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+
+
+class AssistantApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temporary_directory.name) / "data"
+        self.settings = SettingsStore(self.data_dir / "settings.json")
+        self.settings.update(
+            SettingsUpdate(
+                llm_base_url="https://llm.invalid/v1",
+                llm_model="mock-music-model",
+                llm_api_key="mock-key",
+            )
+        )
+        self.runninghub = FakeClient()
+        self.jobs = GenerationJobService(
+            self.data_dir,
+            self.settings,
+            self.runninghub,
+            poll_interval=0,
+        )
+        self.library = SongLibrary(self.data_dir, self.jobs)
+        self.llm = FakeLlm([])
+        self.assistant = AssistantService(
+            self.data_dir,
+            self.settings,
+            self.jobs,
+            self.library,
+            self.llm,
+        )
+        self.client = TestClient(
+            create_app(
+                self.settings,
+                data_dir=self.data_dir,
+                job_service=self.jobs,
+                assistant_service=self.assistant,
+            )
+        )
+
+    def tearDown(self):
+        self.client.close()
+        self.jobs.close()
+        self.temporary_directory.cleanup()
+
+    def chat(self, message, request_id="turn-1", conversation_id=None):
+        response = self.client.post(
+            "/api/assistant/chat",
+            json={
+                "message": message,
+                "request_id": request_id,
+                "conversation_id": conversation_id,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response, sse_events(response)
+
+    def test_discussion_cannot_generate_and_conversation_is_persistent(self):
+        self.llm.rounds = [
+            {"text": "可以先把副歌写得更克制。", "calls": [generation_call()]},
+            {"text": "这轮只讨论，没有提交。", "calls": []},
+        ]
+        response, events = self.chat("讨论一下如何生成民谣，先不要开始")
+        self.assertEqual(self.jobs.list(), [])
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        errors = [event for event in events if event["type"] == "tool.error"]
+        self.assertIn("没有明确生成指令", errors[0]["error"])
+        self.assertEqual(events[-1]["type"], "message.complete")
+
+        conversation_id = response.headers["x-conversation-id"]
+        stored = self.client.get(f"/api/assistant/conversations/{conversation_id}").json()
+        self.assertEqual([message["role"] for message in stored["messages"]], ["user", "assistant"])
+        self.assertIn("没有提交", stored["messages"][-1]["content"])
+        self.assertEqual(self.client.get("/api/assistant/conversations").json()["conversations"][0]["id"], conversation_id)
+        self.assertTrue(any(message.get("role") == "tool" for message in self.llm.requests[-1]["messages"]))
+
+    def test_explicit_generation_duplicate_tool_calls_submit_only_once(self):
+        self.llm.rounds = [
+            {
+                "text": "按这个方向来。",
+                "calls": [
+                    generation_call("call-a"),
+                    generation_call("call-b", title="不应重复"),
+                ],
+            },
+            {"text": "任务已登记，等待云端处理。", "calls": []},
+        ]
+        _, events = self.chat("开始生成一首《夜路》", request_id="explicit-once")
+        jobs = self.jobs.list()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].request.title, "夜路")
+        self.assertTrue(jobs[0].request_id.startswith("chat-"))
+        completed_tools = [event for event in events if event["type"] == "tool.complete"]
+        self.assertEqual(len(completed_tools), 2)
+        self.assertTrue(completed_tools[1]["output"]["deduplicated"])
+        self.assertEqual(len([event for event in events if event["type"] == "generation.updated"]), 1)
+
+        self.jobs.run_once()
+        self.assertEqual(self.runninghub.submit_calls, 1)
+        self.jobs.run_once()
+        self.assertEqual(self.runninghub.submit_calls, 1)
+
+    def test_invalid_model_parameters_return_real_error_without_job(self):
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call(steps=999)]},
+            {"text": "steps 超出范围，未提交任务。", "calls": []},
+        ]
+        _, events = self.chat("来一版", request_id="invalid-params")
+        self.assertEqual(self.jobs.list(), [])
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        error = next(event for event in events if event["type"] == "tool.error")
+        self.assertIn("生成参数无效", error["error"])
+        self.assertIn("steps", error["error"])
+        self.assertIn("未提交", "".join(event.get("delta", "") for event in events))
+
+    def test_runninghub_failure_is_returned_by_status_tool(self):
+        self.runninghub.submit_error = RunningHubError("模拟额度不足")
+        job = self.jobs.create(job_body(request_id="failed-submit"))
+        self.jobs.run_once()
+        self.assertEqual(self.jobs.get(job.id).status, "failed")
+        self.llm.rounds = [
+            {"text": "", "calls": [tool_call("get_status")]},
+            {"text": "提交失败：模拟额度不足，请检查账户。", "calls": []},
+        ]
+        _, events = self.chat("任务怎么样了", request_id="status-after-failure")
+        updates = [event for event in events if event["type"] == "generation.updated"]
+        self.assertEqual(updates[-1]["job"]["status"], "failed")
+        self.assertEqual(updates[-1]["job"]["error"], "模拟额度不足")
+        self.assertIn("模拟额度不足", "".join(event.get("delta", "") for event in events))
+        self.assertEqual(self.runninghub.submit_calls, 1)
+
+    def create_ready_song(self):
+        self.runninghub.queries.append(
+            {
+                "status": "SUCCESS",
+                "results": [{"nodeId": "41", "url": "https://cdn.myqcloud.com/a.mp3"}],
+            }
+        )
+        job = self.jobs.create(job_body(title="归途", request_id="ready-song"))
+        self.jobs.run_once()
+        self.jobs.run_once()
+        return job
+
+    def test_natural_language_play_and_stop_emit_existing_contract(self):
+        job = self.create_ready_song()
+        self.llm.rounds = [
+            {"text": "", "calls": [tool_call("play_song", {"song": "最新一首"}, "play-1")]},
+            {"text": "已发送《归途》播放事件。", "calls": []},
+        ]
+        _, events = self.chat("播放最新一首", request_id="play-latest")
+        playback = next(event for event in events if event["type"] == "playback")
+        self.assertEqual(playback["event"], {"type": "play", "song_id": job.song_id})
+
+        self.llm.rounds = [
+            {"text": "", "calls": [tool_call("stop_playback", call_id="stop-1")]},
+            {"text": "已发送停止事件。", "calls": []},
+        ]
+        _, events = self.chat("别放了", request_id="stop-current")
+        playback = next(event for event in events if event["type"] == "playback")
+        self.assertEqual(playback["event"], {"type": "stop"})
+
+    def test_generation_intent_requires_current_explicit_command(self):
+        for text in ("讨论如何生成一首歌", "先不要生成", "可以生成吗", "我们聊聊开始创作的方法"):
+            with self.subTest(text=text):
+                self.assertFalse(has_explicit_generation_intent(text))
+        for text in ("开始", "生成", "开始生成这首", "来一版", "那就跑一版"):
+            with self.subTest(text=text):
+                self.assertTrue(has_explicit_generation_intent(text))
+        self.assertEqual(
+            TOOL_NAMES,
+            {"generate_music", "get_status", "cancel_generation", "play_song", "stop_playback", "get_song_info"},
+        )
+
+
+class FakeResponse:
+    def __init__(self, lines, content_type="text/event-stream"):
+        self.lines = lines
+        self.headers = Message()
+        self.headers["Content-Type"] = content_type
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def __iter__(self):
+        return iter(self.lines)
+
+
+class FakeOpener:
+    def __init__(self, response):
+        self.response = response
+        self.requests = []
+
+    def open(self, request, timeout):
+        self.requests.append((request, timeout))
+        return self.response
+
+
+class OpenAIStreamingTests(unittest.TestCase):
+    def test_text_and_fragmented_tool_call_are_reassembled_without_network(self):
+        chunks = [
+            {"choices": [{"delta": {"content": "好的"}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call-1",
+                                    "function": {"name": "generate_music", "arguments": '{"title":"夜'},
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {"index": 0, "function": {"arguments": '路","style":"dream pop"}'}}
+                            ]
+                        }
+                    }
+                ]
+            },
+        ]
+        lines = [f"data: {json.dumps(chunk, ensure_ascii=False)}\n".encode() for chunk in chunks]
+        lines.append(b"data: [DONE]\n\n")
+        opener = FakeOpener(FakeResponse(lines))
+        client = OpenAICompatibleClient(opener=opener, sleep=lambda _: None)
+        settings = LlmSettings(base_url="https://llm.invalid/v1", model="mock", api_key="mock")
+        result = list(client.stream(settings, [], []))
+        self.assertEqual(result[0], {"type": "text", "text": "好的"})
+        done = result[-1]
+        self.assertEqual(done["content"], "好的")
+        self.assertEqual(done["tool_calls"][0]["id"], "call-1")
+        self.assertEqual(done["tool_calls"][0]["name"], "generate_music")
+        self.assertEqual(json.loads(done["tool_calls"][0]["arguments"]), {"title": "夜路", "style": "dream pop"})
+        self.assertEqual(len(opener.requests), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

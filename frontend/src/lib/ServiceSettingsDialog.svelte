@@ -1,0 +1,202 @@
+<script lang="ts">
+  import { createEventDispatcher, onDestroy, onMount } from 'svelte';
+  import DesktopLyricsControls from './DesktopLyricsControls.svelte';
+  import { getBackendUrl, responseError } from './playerApi.ts';
+  import type { ServiceSettings, UpdateSettingsRequest } from './types.ts';
+
+  const dispatch = createEventDispatcher<{ close: void }>();
+  const emptySettings: ServiceSettings = {
+    runninghub_workflow_id: '',
+    has_runninghub_key: false,
+    llm_base_url: '',
+    llm_model: '',
+    has_llm_key: false,
+  };
+
+  let settings = emptySettings;
+  let runninghubApiKey = '';
+  let llmApiKey = '';
+  let loading = true;
+  let saving = false;
+  let errorMessage = '';
+  let successMessage = '';
+  let controller: AbortController | null = null;
+
+  async function load(): Promise<void> {
+    controller?.abort();
+    controller = new AbortController();
+    loading = true;
+    errorMessage = '';
+    try {
+      const response = await fetch(`${await getBackendUrl()}/api/settings`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) throw await responseError(response, '服务设置读取失败，请确认本机服务已启动');
+      settings = (await response.json()) as ServiceSettings;
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        errorMessage = error instanceof Error ? error.message : '服务设置读取失败';
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function save(): Promise<void> {
+    if (saving || loading) return;
+    errorMessage = '';
+    successMessage = '';
+    if (!settings.runninghub_workflow_id.trim()) {
+      errorMessage = '请填写 RunningHub Workflow ID';
+      return;
+    }
+    if (!settings.llm_base_url.trim() || !settings.llm_model.trim()) {
+      errorMessage = '请填写 OpenAI 兼容接口地址和模型名称';
+      return;
+    }
+
+    const payload: UpdateSettingsRequest = {
+      runninghub_workflow_id: settings.runninghub_workflow_id.trim(),
+      llm_base_url: settings.llm_base_url.trim(),
+      llm_model: settings.llm_model.trim(),
+    };
+    if (runninghubApiKey.trim()) payload.runninghub_api_key = runninghubApiKey.trim();
+    if (llmApiKey.trim()) payload.llm_api_key = llmApiKey.trim();
+
+    saving = true;
+    controller?.abort();
+    controller = new AbortController();
+    try {
+      const response = await fetch(`${await getBackendUrl()}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw await responseError(response, '服务设置保存失败，请检查填写内容');
+      settings = (await response.json()) as ServiceSettings;
+      runninghubApiKey = '';
+      llmApiKey = '';
+      successMessage = '服务设置已安全保存；留空的密钥保持原值。';
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        errorMessage = error instanceof Error ? error.message : '服务设置保存失败';
+      }
+    } finally {
+      saving = false;
+    }
+  }
+
+  function handleKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && !saving) dispatch('close');
+  }
+
+  onMount(() => void load());
+  onDestroy(() => controller?.abort());
+</script>
+
+<svelte:window on:keydown={handleKeydown} />
+
+<div class="settings-backdrop">
+  <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <header class="dialog-heading">
+      <div>
+        <span class="eyebrow">LOCAL PREFERENCES</span>
+        <h2 id="settings-title">应用设置</h2>
+        <p>仅配置服务连接与桌面歌词，不提供手动音乐生成参数。</p>
+      </div>
+      <button type="button" class="close-button" aria-label="关闭设置" disabled={saving} on:click={() => dispatch('close')}>×</button>
+    </header>
+
+    <div class="settings-scroll">
+      <form class="service-settings" on:submit|preventDefault={() => void save()}>
+        <div class="section-heading">
+          <div><h3>服务连接</h3><p>密钥只发送至本机后端，读取时仅返回是否已配置。</p></div>
+          <button type="button" class="reload-button" disabled={loading || saving} on:click={() => void load()}>重新读取</button>
+        </div>
+
+        <fieldset disabled={loading || saving}>
+          <legend>RunningHub</legend>
+          <label>
+            <span>Workflow ID</span>
+            <input aria-label="RunningHub Workflow ID" bind:value={settings.runninghub_workflow_id} maxlength="128" required />
+          </label>
+          <label>
+            <span>API Key <small class:configured={settings.has_runninghub_key}>{settings.has_runninghub_key ? '已配置' : '未配置'}</small></span>
+            <input
+              aria-label="RunningHub API Key"
+              type="password"
+              bind:value={runninghubApiKey}
+              autocomplete="new-password"
+              placeholder={settings.has_runninghub_key ? '留空保留已保存密钥；输入新值则替换' : '输入 RunningHub API Key'}
+            />
+          </label>
+        </fieldset>
+
+        <fieldset disabled={loading || saving}>
+          <legend>OpenAI 兼容大模型</legend>
+          <label>
+            <span>Base URL</span>
+            <input aria-label="OpenAI Base URL" type="url" bind:value={settings.llm_base_url} placeholder="https://example.com/v1" required />
+          </label>
+          <label>
+            <span>模型</span>
+            <input aria-label="OpenAI 模型" bind:value={settings.llm_model} placeholder="模型名称" required />
+          </label>
+          <label>
+            <span>API Key <small class:configured={settings.has_llm_key}>{settings.has_llm_key ? '已配置' : '未配置'}</small></span>
+            <input
+              aria-label="OpenAI API Key"
+              type="password"
+              bind:value={llmApiKey}
+              autocomplete="new-password"
+              placeholder={settings.has_llm_key ? '留空保留已保存密钥；输入新值则替换' : '输入大模型 API Key'}
+            />
+          </label>
+        </fieldset>
+
+        {#if errorMessage}<p class="settings-message error" role="alert">{errorMessage}</p>{/if}
+        {#if successMessage}<p class="settings-message success" role="status">{successMessage}</p>{/if}
+        <div class="save-row">
+          <span>未配置服务时，已有本地歌曲仍可正常播放。</span>
+          <button type="submit" class="save-button" disabled={loading || saving}>{saving ? '正在保存…' : '保存服务设置'}</button>
+        </div>
+      </form>
+
+      <DesktopLyricsControls />
+    </div>
+  </div>
+</div>
+
+<style>
+  .settings-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 28px; background: rgba(5,5,8,.76); backdrop-filter: blur(8px); }
+  .settings-dialog { width: min(760px, 100%); max-height: calc(100vh - 56px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #32323b; border-radius: 16px; background: #15151b; box-shadow: 0 28px 90px rgba(0,0,0,.5); }
+  .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 24px 26px 19px; border-bottom: 1px solid var(--line); }
+  .dialog-heading h2 { margin: 0; font-size: 22px; }
+  .dialog-heading p, .section-heading p { margin: 8px 0 0; color: #777781; font-size: 10px; line-height: 1.6; }
+  .close-button { width: 30px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 7px; color: #9999a3; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; }
+  .settings-scroll { min-height: 0; display: grid; gap: 22px; overflow-y: auto; padding: 22px 26px 26px; scrollbar-width: thin; scrollbar-color: #383842 transparent; }
+  .service-settings { display: grid; gap: 16px; }
+  .section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  h3 { margin: 0; color: #dedde4; font-size: 14px; }
+  fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 16px; margin: 0; padding: 15px; border: 1px solid rgba(255,255,255,.075); border-radius: 10px; }
+  fieldset:first-of-type label:first-of-type { grid-column: 1 / -1; }
+  legend { padding: 0 7px; color: #b9c881; font-size: 11px; }
+  label { min-width: 0; display: grid; gap: 7px; color: #9999a3; font-size: 10px; }
+  label > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  small { padding: 2px 6px; border-radius: 4px; color: #8b7277; background: rgba(180,100,110,.07); font-size: 8px; }
+  small.configured { color: #b8cf65; background: rgba(184,207,101,.07); }
+  input:not([type='range']):not([type='color']):not([type='checkbox']) { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
+  input:focus { border-color: rgba(232,255,101,.42); }
+  input:disabled { opacity: .55; }
+  .reload-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; color: #8e8e98; background: transparent; font-size: 9px; cursor: pointer; }
+  .settings-message { margin: 0; padding: 9px 11px; border-radius: 7px; font-size: 10px; line-height: 1.6; }
+  .settings-message.error { color: #d99595; background: rgba(200,90,90,.08); }
+  .settings-message.success { color: #b8cf65; background: rgba(184,207,101,.07); }
+  .save-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .save-row > span { color: #666670; font-size: 9px; line-height: 1.6; }
+  .save-button { flex: 0 0 auto; padding: 9px 15px; border: 0; border-radius: 7px; color: #25261e; background: var(--accent); font-size: 10px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 620px) { fieldset { grid-template-columns: 1fr; } fieldset:first-of-type label:first-of-type { grid-column: auto; } }
+</style>

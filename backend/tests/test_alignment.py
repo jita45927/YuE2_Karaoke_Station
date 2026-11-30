@@ -1,0 +1,284 @@
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fastapi.testclient import TestClient
+
+from app.aligner_bridge import run_aligner
+from app.alignment_service import LyricsAlignmentService
+from app.archive import MusicArchive
+from app.job_service import GenerationJobService
+from app.lrc import aggregate_words, estimated_lines, instrumental_lines, serialize_lrc
+from app.main import create_app
+from app.models import GenerationJob, GenerationRequest
+from app.settings_store import SettingsStore
+from test_jobs import MP3_FRAME, FakeClient, job_body
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+WORKER_PATH = PROJECT_ROOT / "aligner" / "align_worker.py"
+SPEC = importlib.util.spec_from_file_location("karaoke_align_worker", WORKER_PATH)
+assert SPEC and SPEC.loader
+align_worker = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(align_worker)
+
+
+def word(line, start, text="字", confidence=0.9):
+    return {
+        "line": line,
+        "start": start,
+        "end": start + 0.4,
+        "word": text,
+        "confidence": confidence,
+    }
+
+
+def payload(words, coverage=1.0, *, asr_chars=8, activity=None, low=None):
+    return {
+        "backend": {
+            "separation": "demucs",
+            "alignment": "faster_whisper_dp",
+            "device": "cpu",
+            "compute_type": "int8",
+            "degraded": False,
+        },
+        "stats": {
+            "lyric_chars": len(words),
+            "asr_chars": asr_chars,
+            "matched": round(len(words) * coverage),
+            "coverage": coverage,
+            "vocal_activity": activity if activity is not None else [0.5, 5.0],
+            "low_confidence_lines": low or [],
+        },
+        "words": words,
+    }
+
+
+class LrcTextTests(unittest.TestCase):
+    def test_first_valid_word_aggregates_real_lines_and_skips_sections(self):
+        lyrics = "[Verse]\n第一行\n\nsecond line\n[Chorus]\n第三行"
+        lines = aggregate_words(
+            lyrics,
+            [word(0, 1.5, "一"), word(0, 1.234, "第"), word(1, 4.0, "second"), word(2, 8.0, "第")],
+        )
+        self.assertEqual(
+            serialize_lrc(lines),
+            "[00:01.23]第一行\n[00:04.00]second line\n[00:08.00]第三行\n",
+        )
+        self.assertTrue(all(not line["estimated"] for line in lines))
+        self.assertNotIn("Verse", serialize_lrc(lines))
+
+    def test_missing_real_word_does_not_invent_a_line_time(self):
+        self.assertEqual(serialize_lrc(aggregate_words("有词\n无时间", [word(0, 2.0)])), "[00:02.00]有词\n")
+
+    def test_estimated_and_instrumental_are_explicit(self):
+        estimated = estimated_lines("甲\n乙", 10)
+        self.assertEqual(serialize_lrc(estimated), "[00:00.00]【估算】甲\n[00:05.00]【估算】乙\n")
+        self.assertTrue(all(line["estimated"] and line["confidence"] == 0 for line in estimated))
+        self.assertEqual(serialize_lrc(instrumental_lines()), "[00:00.00]纯音乐，请欣赏\n")
+
+    def test_missing_python_environment_fails_without_downloading(self):
+        with patch("app.aligner_bridge.find_aligner_python", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Python 3.11"):
+                run_aligner("missing.mp3", "词", "vocals.wav", cache_dir="cache", log_path="align.log")
+
+    def test_worker_character_dp_handles_chinese_and_english_words(self):
+        lyrics = "[Verse]\n夜空亮\nline one"
+        parsed = align_worker.parse_lyrics(lyrics)
+        recognized = [
+            ("夜", 1.0, 1.2),
+            ("空", 1.2, 1.4),
+            ("亮", 1.4, 1.6),
+            ("line", 2.0, 2.4),
+            ("one", 2.4, 2.8),
+        ]
+        aligned = align_worker.align_to_lyrics(parsed, recognized)
+        self.assertEqual(len(aligned), 5)
+        self.assertTrue(all(item["confidence"] == 0.9 for item in aligned))
+        self.assertEqual(aligned[0]["start"], 1.0)
+        self.assertEqual(aligned[3]["start"], 2.0)
+        self.assertEqual(aligned[-1]["line_text"], "line one")
+
+
+class AlignmentServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temporary_directory.name) / "data"
+        self.archive = MusicArchive(self.data_dir / "music")
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def create_song(self, lyrics="line one\nline two", title="my: song?"):
+        now = "2026-01-01T00:00:00Z"
+        request = GenerationRequest(
+            title=title,
+            lyrics=lyrics,
+            duration_seconds=30,
+            steps=30,
+            cfg=4.5,
+            seed=1,
+        )
+        job = GenerationJob(
+            id="job-1",
+            song_id="song-1",
+            status="succeeded",
+            request=request,
+            created_at=now,
+            updated_at=now,
+        )
+        self.archive.store(job, MP3_FRAME)
+        return job
+
+    def service(self, runner):
+        return LyricsAlignmentService(self.data_dir, runner=runner)
+
+    def manifest(self):
+        return self.archive.read_manifest(self.data_dir / "music" / "song-1")
+
+    def test_real_words_save_same_stem_lrc_and_manifest(self):
+        self.create_song()
+        calls = []
+
+        def runner(*args, **kwargs):
+            calls.append((args, kwargs))
+            return payload([word(0, 1.0, "line"), word(1, 3.0, "line")])
+
+        service = self.service(runner)
+        service.enqueue("song-1")
+        self.assertTrue(service.run_once())
+        target = self.data_dir / "music" / "song-1"
+        self.assertEqual(
+            (target / "my song.lrc").read_text(encoding="utf-8"),
+            "[00:01.00]line one\n[00:03.00]line two\n",
+        )
+        manifest = self.manifest()
+        self.assertEqual(manifest["lyrics_status"], "ready")
+        self.assertEqual(manifest["lyrics"]["stats"]["coverage"], 1.0)
+        self.assertEqual(manifest["lyrics"]["backend"]["compute_type"], "int8")
+        self.assertIn("lrc", {item["role"] for item in manifest["files"]})
+        self.assertTrue((target / "alignment.json").is_file())
+        self.assertEqual(calls[0][1]["cache_dir"], self.data_dir / "cache")
+        self.assertFalse(list(target.glob("*.tmp")))
+        service.close()
+
+    def test_low_coverage_is_marked_estimated_with_low_confidence_lines(self):
+        self.create_song()
+        service = self.service(lambda *args, **kwargs: payload(
+            [word(0, 1.0, confidence=0.3)], coverage=0.2, low=[0]
+        ))
+        service.enqueue("song-1")
+        service.run_once()
+        manifest = self.manifest()
+        self.assertEqual(manifest["lyrics_status"], "estimated")
+        self.assertEqual(manifest["lyrics"]["low_confidence_line_indexes"], [0])
+        self.assertIn("覆盖率仅 20.0%", manifest["lyrics"]["error"])
+        lrc = (self.data_dir / "music" / "song-1" / "my song.lrc").read_text(encoding="utf-8")
+        self.assertIn("【估算】line one", lrc)
+        service.close()
+
+    def test_dependency_failure_is_real_and_does_not_create_lrc(self):
+        self.create_song()
+
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("faster-whisper model missing")
+
+        service = self.service(unavailable)
+        service.enqueue("song-1")
+        service.run_once()
+        manifest = self.manifest()
+        self.assertEqual(manifest["lyrics_status"], "failed")
+        self.assertIn("model missing", manifest["lyrics"]["error"])
+        self.assertFalse((self.data_dir / "music" / "song-1" / "my song.lrc").exists())
+        service.close()
+
+    def test_no_singable_text_skips_worker_and_saves_instrumental(self):
+        self.create_song("[Instrumental]\n---")
+        called = False
+
+        def runner(*args, **kwargs):
+            nonlocal called
+            called = True
+            return payload([])
+
+        service = self.service(runner)
+        service.enqueue("song-1")
+        service.run_once()
+        self.assertFalse(called)
+        self.assertEqual(self.manifest()["lyrics_status"], "instrumental")
+        self.assertIn(
+            "纯音乐",
+            (self.data_dir / "music" / "song-1" / "my song.lrc").read_text(encoding="utf-8"),
+        )
+        service.close()
+
+    def test_no_asr_or_vocal_activity_is_instrumental(self):
+        self.create_song()
+        service = self.service(lambda *args, **kwargs: payload(
+            [], coverage=0, asr_chars=0, activity=[0.0, 0.0]
+        ))
+        service.enqueue("song-1")
+        service.run_once()
+        self.assertEqual(self.manifest()["lyrics_status"], "instrumental")
+        service.close()
+
+    def test_atomic_lrc_failure_preserves_previous_file(self):
+        self.create_song()
+        target = self.data_dir / "music" / "song-1"
+        lrc = target / "my song.lrc"
+        lrc.write_text("previous\n", encoding="utf-8")
+        service = self.service(lambda *args, **kwargs: payload([word(0, 1.0), word(1, 2.0)]))
+        service.enqueue("song-1")
+        real_replace = __import__("os").replace
+
+        def fail_lrc(source, destination):
+            if Path(destination).suffix == ".lrc":
+                raise OSError("simulated")
+            return real_replace(source, destination)
+
+        with patch("app.archive.os.replace", side_effect=fail_lrc):
+            service.run_once()
+        self.assertEqual(lrc.read_text(encoding="utf-8"), "previous\n")
+        self.assertEqual(self.manifest()["lyrics_status"], "failed")
+        self.assertFalse(list(target.glob("*.tmp")))
+        service.close()
+
+    def test_generation_success_queues_after_audio_is_ready_and_api_exposes_state(self):
+        fake = FakeClient()
+        fake.queries.append({
+            "status": "SUCCESS",
+            "results": [{"nodeId": "41", "url": "https://cdn.myqcloud.com/a.mp3"}],
+        })
+        jobs = GenerationJobService(self.data_dir, SettingsStore(self.data_dir / "settings.json"), fake, poll_interval=0)
+        alignment = self.service(lambda *args, **kwargs: payload([word(0, 1.0), word(1, 2.0)]))
+        app = create_app(
+            SettingsStore(self.data_dir / "settings.json"),
+            data_dir=self.data_dir,
+            job_service=jobs,
+            alignment_service=alignment,
+        )
+        client = TestClient(app)
+        job = jobs.create(job_body())
+        jobs.run_once()
+        jobs.run_once()
+        self.assertEqual(jobs.get(job.id).status, "succeeded")
+        self.assertIn(job.song_id, alignment._queued)
+        alignment.run_once()
+        state = client.get(f"/api/songs/{job.song_id}/lyrics/state")
+        self.assertEqual(state.status_code, 200)
+        self.assertEqual(state.json()["status"], "ready")
+        self.assertEqual(state.json()["stats"]["coverage"], 1.0)
+        self.assertEqual(len(state.json()["lines"]), 2)
+        self.assertEqual(client.get(f"/api/songs/{job.song_id}/lyrics").status_code, 200)
+        client.close()
+        jobs.close()
+        alignment.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

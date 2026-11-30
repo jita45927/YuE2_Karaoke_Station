@@ -1,0 +1,171 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import ChatPanel from './lib/ChatPanel.svelte';
+  import LibraryList from './lib/LibraryList.svelte';
+  import LyricsPanel from './lib/LyricsPanel.svelte';
+  import PlayerControls from './lib/PlayerControls.svelte';
+  import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
+  import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
+  import {
+    currentSong,
+    handleAssistantEvent,
+    lyricsState,
+    playback,
+    positionSeconds,
+    seek,
+    songs,
+    startLibrarySync,
+  } from './lib/playerStore.ts';
+  import type { HealthResponse, LyricsState, PlaybackState } from './lib/types';
+
+  let serviceState: 'connecting' | 'online' | 'offline' = 'connecting';
+  let settingsOpen = false;
+  let desktopSyncActive = false;
+  let desktopSyncRevision = 0;
+  let desktopSyncQueue: Promise<void> = Promise.resolve();
+
+  const emptyPlayback: PlaybackState = {
+    song_id: null,
+    playing: false,
+    position_seconds: 0,
+    duration_seconds: 0,
+    volume: 1,
+    muted: false,
+    mode: 'sequential',
+  };
+  const emptyLyrics: LyricsState = {
+    song_id: '',
+    status: 'missing',
+    lines: [],
+    low_confidence_line_indexes: [],
+    error: null,
+    updated_at: null,
+  };
+
+  function queueDesktopSync(playbackState: PlaybackState, currentLyrics: LyricsState): void {
+    const revision = ++desktopSyncRevision;
+    desktopSyncQueue = desktopSyncQueue.then(async () => {
+      if (!desktopSyncActive || revision !== desktopSyncRevision) return;
+      try {
+        await syncDesktopLyrics(playbackState, currentLyrics);
+      } catch {
+        // 桌面歌词 IPC 失败不能影响主窗口音频播放。
+      }
+    });
+  }
+
+  $: if (desktopSyncActive) queueDesktopSync($playback, $lyricsState);
+
+  onMount(() => {
+    let active = true;
+    let checking = false;
+    desktopSyncActive = true;
+    const stopLibrarySync = startLibrarySync();
+
+    async function checkHealth() {
+      if (checking) return;
+      checking = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 2500);
+      try {
+        const fallbackUrl = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:8765';
+        const backendUrl = window.karaoke
+          ? (await window.karaoke.getRuntimeInfo()).backend_url
+          : fallbackUrl;
+        const response = await fetch(`${backendUrl}/api/health`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Backend unavailable');
+        const health = (await response.json()) as HealthResponse;
+        if (active) serviceState = health.status === 'ok' ? 'online' : 'offline';
+      } catch {
+        if (active) serviceState = 'offline';
+      } finally {
+        clearTimeout(timeout);
+        checking = false;
+      }
+    }
+
+    void checkHealth();
+    const interval = setInterval(() => void checkHealth(), 4000);
+    return () => {
+      active = false;
+      desktopSyncActive = false;
+      desktopSyncRevision += 1;
+      clearInterval(interval);
+      stopLibrarySync();
+      desktopSyncQueue = desktopSyncQueue.then(async () => {
+        try {
+          await syncDesktopLyrics(emptyPlayback, emptyLyrics);
+        } catch {
+          // 卸载清理失败无需阻断应用退出。
+        }
+      });
+    };
+  });
+</script>
+
+<svelte:head>
+  <title>YuE2 · 音乐点歌台</title>
+</svelte:head>
+
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <div>
+        <div class="brand-name">YuE2 <span>STATION</span></div>
+        <p>让灵感，成为下一首歌</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="service-status" class:online={serviceState === 'online'}>
+        <span class="status-dot"></span>
+        {serviceState === 'online' ? '本机服务已连接' : serviceState === 'offline' ? '本机服务未连接' : '正在连接本机服务'}
+      </div>
+      <button type="button" class="settings-button" aria-label="应用设置" title="应用设置" on:click={() => { settingsOpen = true; }}>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.96 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3v-4h.08A1.7 1.7 0 0 0 4.6 8.96a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3h4v.08A1.7 1.7 0 0 0 15.04 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.25.6.84.98 1.48 1H21v4h-.08c-.64.02-1.23.4-1.52 1Z" /></svg>
+      </button>
+      <div class="avatar" aria-label="本地工作区">Y</div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="assistant-panel">
+      <ChatPanel onAssistantEvent={handleAssistantEvent} />
+    </aside>
+
+    <section class="music-panel">
+      <div class="music-heading">
+        <div>
+          <span class="eyebrow">YOUR MUSIC</span>
+          <h2>我的音乐 <span>{$songs.length}</span></h2>
+        </div>
+        <span class="library-label">本地曲库</span>
+      </div>
+
+      <div class="music-content">
+        <LibraryList />
+
+        <div class="lyrics" data-lyrics-panel>
+          <LyricsPanel
+            songId={$currentSong?.id ?? null}
+            currentTime={$positionSeconds}
+            state={$lyricsState}
+            status={$lyricsState.status}
+            refreshToken={$lyricsState.updated_at ?? $currentSong?.lyrics_url ?? 0}
+            onSeek={seek}
+          />
+        </div>
+      </div>
+
+      <PlayerControls />
+    </section>
+  </main>
+</div>
+
+{#if settingsOpen}
+  <ServiceSettingsDialog on:close={() => { settingsOpen = false; }} />
+{/if}

@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+frontend/dist/
+release/
+backend-dist/
+build/
+
+# Local credentials and generated library data
+data/
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Logs, test artifacts and OS files
+*.log
+npm-debug.log*
+.screenshots/
+.DS_Store
+Thumbs.db

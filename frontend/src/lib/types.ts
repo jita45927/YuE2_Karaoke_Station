@@ -1,0 +1,287 @@
+export type ISODateTime = string;
+
+export type SongStatus = 'generating' | 'ready' | 'failed';
+export type LyricsStatus =
+  | 'missing'
+  | 'pending'
+  | 'processing'
+  | 'ready'
+  | 'estimated'
+  | 'instrumental'
+  | 'failed';
+
+export interface Song {
+  id: string;
+  title: string;
+  status: SongStatus;
+  lyrics_status: LyricsStatus;
+  duration_seconds: number | null;
+  audio_url: string | null;
+  lyrics_url: string | null;
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+  error: string | null;
+}
+
+export type GenerationJobStatus =
+  | 'queued'
+  | 'submitting'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'unknown';
+
+export type ChainOfThoughtMode = 'full' | 'melody' | 'off';
+
+export interface GenerationRequest {
+  title: string;
+  style: string;
+  lyrics: string;
+  duration_seconds: number;
+  cot: ChainOfThoughtMode;
+  steps: number;
+  cfg: number;
+  seed: number;
+  abc: string;
+  lm_seed: number | null;
+}
+
+export interface CreateGenerationJobRequest extends GenerationRequest {
+  request_id?: string | null;
+}
+
+export interface GenerationJob {
+  id: string;
+  song_id: string;
+  provider: 'runninghub';
+  provider_task_id: string | null;
+  status: GenerationJobStatus;
+  request_id: string | null;
+  request: GenerationRequest;
+  progress: number | null;
+  status_message: string | null;
+  error: string | null;
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+}
+
+export interface LyricsLine {
+  start_seconds: number;
+  text: string;
+  estimated: boolean;
+  confidence: number | null;
+}
+
+export interface LyricsAlignmentStats {
+  lyric_chars?: number;
+  asr_chars?: number;
+  matched?: number;
+  coverage: number;
+  elapsed_seconds?: number;
+  low_confidence_lines?: number[];
+}
+
+export interface LyricsBackendInfo {
+  separation?: string;
+  alignment?: string;
+  model?: string;
+  device?: string;
+  compute_type?: string;
+  degraded?: boolean;
+}
+
+export interface LyricsState {
+  song_id: string;
+  status: LyricsStatus;
+  lines: LyricsLine[];
+  low_confidence_line_indexes: number[];
+  stats?: LyricsAlignmentStats | null;
+  backend?: LyricsBackendInfo | null;
+  error: string | null;
+  updated_at: ISODateTime | null;
+}
+
+export type AssistantToolName =
+  | 'generate_music'
+  | 'get_status'
+  | 'cancel_generation'
+  | 'play_song'
+  | 'stop_playback'
+  | 'get_song_info';
+
+export type AssistantSseEvent =
+  | { type: 'message.start'; message_id: string }
+  | { type: 'message.delta'; message_id: string; delta: string }
+  | { type: 'message.complete'; message_id: string }
+  | {
+      type: 'tool.start';
+      tool_call_id: string;
+      tool: AssistantToolName;
+      input: unknown;
+    }
+  | {
+      type: 'tool.complete';
+      tool_call_id: string;
+      tool: AssistantToolName;
+      output: unknown;
+    }
+  | {
+      type: 'tool.error';
+      tool_call_id: string;
+      tool: AssistantToolName;
+      error: string;
+    }
+  | { type: 'generation.updated'; job: GenerationJob }
+  | { type: 'song.updated'; song: Song }
+  | { type: 'playback'; event: PlaybackEvent }
+  | { type: 'error'; message: string };
+
+export type PlaybackMode = 'repeat-one' | 'sequential' | 'shuffle';
+
+export interface PlaybackState {
+  song_id: string | null;
+  playing: boolean;
+  position_seconds: number;
+  duration_seconds: number;
+  volume: number;
+  muted: boolean;
+  mode: PlaybackMode;
+}
+
+export type PlaybackEvent =
+  | { type: 'play'; song_id?: string }
+  | { type: 'pause' }
+  | { type: 'stop' }
+  | { type: 'previous' }
+  | { type: 'next' }
+  | { type: 'seek'; position_seconds: number }
+  | { type: 'volume'; volume: number }
+  | { type: 'mute'; muted: boolean }
+  | { type: 'mode'; mode: PlaybackMode }
+  | { type: 'state'; state: PlaybackState };
+
+export interface AssistantChatRequest {
+  message: string;
+  conversation_id?: string | null;
+  request_id?: string | null;
+}
+
+export interface AssistantConversationMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  request_id?: string;
+  created_at: ISODateTime;
+}
+
+export interface AssistantConversationSummary {
+  id: string;
+  title: string;
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+  count: number;
+}
+
+export interface AssistantConversation {
+  id: string;
+  title: string;
+  created_at: ISODateTime;
+  updated_at: ISODateTime;
+  messages: AssistantConversationMessage[];
+}
+
+export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promise<void>;
+
+export interface ServiceSettings {
+  runninghub_workflow_id: string;
+  has_runninghub_key: boolean;
+  llm_base_url: string;
+  llm_model: string;
+  has_llm_key: boolean;
+}
+
+export interface UpdateSettingsRequest {
+  runninghub_workflow_id?: string;
+  runninghub_api_key?: string;
+  llm_base_url?: string;
+  llm_model?: string;
+  llm_api_key?: string;
+}
+
+export interface HealthResponse {
+  status: 'ok';
+  service: 'karaoke-backend';
+}
+
+export type DesktopIpcChannel =
+  | 'app:get-runtime-info'
+  | 'desktop-lyrics:get-snapshot'
+  | 'desktop-lyrics:show'
+  | 'desktop-lyrics:hide'
+  | 'desktop-lyrics:set-locked'
+  | 'desktop-lyrics:update-appearance'
+  | 'desktop-lyrics:sync-state'
+  | 'desktop-lyrics:get-renderer-snapshot'
+  | 'desktop-lyrics:settings-changed'
+  | 'desktop-lyrics:renderer-update';
+
+export interface DesktopLyricsLine {
+  text: string;
+  start_seconds: number;
+}
+
+export interface DesktopLyricsPlaybackState {
+  song_id: string | null;
+  status: LyricsStatus;
+  playing: boolean;
+  position_seconds: number;
+  current_line: DesktopLyricsLine | null;
+  next_line: DesktopLyricsLine | null;
+}
+
+export interface DesktopLyricsAppearance {
+  fontSize: number;
+  color: string;
+  opacity: number;
+  strokeWidth: number;
+  strokeColor: string;
+  shadow: boolean;
+  shadowBlur: number;
+}
+
+export type DesktopLyricsAppearancePatch = Partial<DesktopLyricsAppearance>;
+
+export interface DesktopLyricsSnapshot {
+  visible: boolean;
+  locked: boolean;
+  position: { x: number | null; y: number | null };
+  appearance: DesktopLyricsAppearance;
+  state: DesktopLyricsPlaybackState;
+}
+
+export interface DesktopLyricsBridge {
+  getSnapshot(): Promise<DesktopLyricsSnapshot>;
+  show(): Promise<DesktopLyricsSnapshot>;
+  hide(): Promise<DesktopLyricsSnapshot>;
+  setLocked(locked: boolean): Promise<DesktopLyricsSnapshot>;
+  updateAppearance(patch: DesktopLyricsAppearancePatch): Promise<DesktopLyricsSnapshot>;
+  syncState(state: DesktopLyricsPlaybackState): Promise<DesktopLyricsSnapshot>;
+  onSettingsChanged(callback: (snapshot: DesktopLyricsSnapshot) => void): () => void;
+}
+
+export interface DesktopLyricsRendererBridge {
+  getSnapshot(): Promise<DesktopLyricsSnapshot>;
+  onUpdate(callback: (snapshot: DesktopLyricsSnapshot) => void): () => void;
+}
+
+export interface DesktopRuntimeInfo {
+  platform: 'win32' | 'darwin' | 'linux';
+  backend_url: string;
+  electron_version: string;
+}
+
+export interface DesktopBridge {
+  getRuntimeInfo(): Promise<DesktopRuntimeInfo>;
+  desktopLyrics: DesktopLyricsBridge;
+}

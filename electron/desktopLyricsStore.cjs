@@ -1,0 +1,59 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  normalizeSettings,
+  validateAppearancePatch,
+} = require('./desktopLyricsSettings.cjs');
+
+class DesktopLyricsStore {
+  constructor(filePath) {
+    this.filePath = filePath;
+    this.settings = this.load();
+  }
+
+  load() {
+    try {
+      return normalizeSettings(JSON.parse(fs.readFileSync(this.filePath, 'utf8')));
+    } catch {
+      return normalizeSettings(null);
+    }
+  }
+
+  snapshot() {
+    return JSON.parse(JSON.stringify(this.settings));
+  }
+
+  save() {
+    const directory = path.dirname(this.filePath);
+    fs.mkdirSync(directory, { recursive: true });
+    const temporaryPath = `${this.filePath}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temporaryPath, `${JSON.stringify(this.settings, null, 2)}\n`, 'utf8');
+      fs.renameSync(temporaryPath, this.filePath);
+    } finally {
+      if (fs.existsSync(temporaryPath)) fs.rmSync(temporaryPath, { force: true });
+    }
+  }
+
+  updateAppearance(patch) {
+    const validated = validateAppearancePatch(patch);
+    this.settings.appearance = { ...this.settings.appearance, ...validated };
+    this.save();
+    return { ...this.settings.appearance };
+  }
+
+  setLocked(locked) {
+    if (typeof locked !== 'boolean') throw new TypeError('locked 必须是布尔值');
+    this.settings.locked = locked;
+    this.save();
+    return locked;
+  }
+
+  setPosition(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new TypeError('窗口坐标必须是有限数字');
+    this.settings.position = { x: Math.round(x), y: Math.round(y) };
+    this.save();
+  }
+}
+
+module.exports = { DesktopLyricsStore };

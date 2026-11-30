@@ -1,0 +1,21 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const desktopLyrics = Object.freeze({
+  getSnapshot: () => ipcRenderer.invoke('desktop-lyrics:get-snapshot'),
+  show: () => ipcRenderer.invoke('desktop-lyrics:show'),
+  hide: () => ipcRenderer.invoke('desktop-lyrics:hide'),
+  setLocked: (locked) => ipcRenderer.invoke('desktop-lyrics:set-locked', locked),
+  updateAppearance: (patch) => ipcRenderer.invoke('desktop-lyrics:update-appearance', patch),
+  syncState: (state) => ipcRenderer.invoke('desktop-lyrics:sync-state', state),
+  onSettingsChanged: (callback) => {
+    if (typeof callback !== 'function') throw new TypeError('callback 必须是函数');
+    const listener = (_event, snapshot) => callback(snapshot);
+    ipcRenderer.on('desktop-lyrics:settings-changed', listener);
+    return () => ipcRenderer.removeListener('desktop-lyrics:settings-changed', listener);
+  },
+});
+
+contextBridge.exposeInMainWorld('karaoke', Object.freeze({
+  getRuntimeInfo: () => ipcRenderer.invoke('app:get-runtime-info'),
+  desktopLyrics,
+}));

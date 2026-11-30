@@ -1,0 +1,95 @@
+import { getBackendUrl, responseError } from './playerApi.ts';
+import type {
+  AssistantChatRequest,
+  AssistantConversation,
+  AssistantConversationSummary,
+  AssistantSseEvent,
+} from './types.ts';
+
+async function baseUrl(override?: string): Promise<string> {
+  const selected = override?.trim() || (await getBackendUrl());
+  return selected.replace(/\/$/, '');
+}
+
+export async function fetchConversationSummaries(
+  override?: string,
+  signal?: AbortSignal,
+): Promise<AssistantConversationSummary[]> {
+  const response = await fetch(`${await baseUrl(override)}/api/assistant/conversations`, { signal });
+  if (!response.ok) throw await responseError(response, '会话读取失败，请确认本机服务已启动');
+  const body = (await response.json()) as { conversations?: AssistantConversationSummary[] };
+  return Array.isArray(body.conversations) ? body.conversations : [];
+}
+
+export async function fetchConversation(
+  conversationId: string,
+  override?: string,
+  signal?: AbortSignal,
+): Promise<AssistantConversation> {
+  const response = await fetch(
+    `${await baseUrl(override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
+    { signal },
+  );
+  if (!response.ok) throw await responseError(response, '会话读取失败');
+  return (await response.json()) as AssistantConversation;
+}
+
+function decodeEventBlock(block: string): AssistantSseEvent | null {
+  let eventName = '';
+  const data: string[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim();
+    if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+  }
+  if (data.length === 0) return null;
+  const text = data.join('\n');
+  if (text === '[DONE]') return null;
+  try {
+    const payload = JSON.parse(text) as Record<string, unknown>;
+    if (typeof payload.type === 'string') return payload as unknown as AssistantSseEvent;
+    if (eventName) return { type: eventName, ...payload } as AssistantSseEvent;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function streamAssistantChat(
+  request: AssistantChatRequest,
+  onEvent: (event: AssistantSseEvent) => void | Promise<void>,
+  override?: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const response = await fetch(`${await baseUrl(override)}/api/assistant/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(request),
+    signal,
+  });
+  if (!response.ok) throw await responseError(response, '助手请求失败，请稍后重试');
+  if (!response.body) throw new Error('当前环境不支持流式对话');
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const flushBlock = async (block: string) => {
+    const event = decodeEventBlock(block);
+    if (event) await onEvent(event);
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    buffer = buffer.replace(/\r\n/g, '\n');
+    let boundary = buffer.indexOf('\n\n');
+    while (boundary >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      await flushBlock(block);
+      boundary = buffer.indexOf('\n\n');
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) await flushBlock(buffer);
+  return response.headers.get('x-conversation-id') || request.conversation_id || '';
+}

@@ -1,0 +1,268 @@
+const path = require('node:path');
+const {
+  EMPTY_PLAYBACK,
+  WINDOW_HEIGHT,
+  WINDOW_WIDTH,
+  restoreWindowBounds,
+  validatePlaybackState,
+} = require('./desktopLyricsSettings.cjs');
+const { DesktopLyricsStore } = require('./desktopLyricsStore.cjs');
+
+const CHANNELS = Object.freeze({
+  getSnapshot: 'desktop-lyrics:get-snapshot',
+  show: 'desktop-lyrics:show',
+  hide: 'desktop-lyrics:hide',
+  setLocked: 'desktop-lyrics:set-locked',
+  updateAppearance: 'desktop-lyrics:update-appearance',
+  syncState: 'desktop-lyrics:sync-state',
+  getRendererSnapshot: 'desktop-lyrics:get-renderer-snapshot',
+  settingsChanged: 'desktop-lyrics:settings-changed',
+  rendererUpdate: 'desktop-lyrics:renderer-update',
+});
+
+function copyPlayback(state) {
+  return {
+    ...state,
+    current_line: state.current_line ? { ...state.current_line } : null,
+    next_line: state.next_line ? { ...state.next_line } : null,
+  };
+}
+
+class DesktopLyricsController {
+  constructor({ BrowserWindow, ipcMain, screen, projectRoot, rendererUrl, userDataPath }) {
+    this.BrowserWindow = BrowserWindow;
+    this.ipcMain = ipcMain;
+    this.screen = screen;
+    this.projectRoot = projectRoot;
+    this.rendererUrl = rendererUrl;
+    this.store = new DesktopLyricsStore(path.join(userDataPath, 'desktop-lyrics.json'));
+    this.window = null;
+    this.mainWindow = null;
+    this.playback = copyPlayback(EMPTY_PLAYBACK);
+    this.ignoringMouseEvents = false;
+    this.moveTimer = null;
+    this.registeredChannels = [];
+    this.displayChangeHandler = () => this.restoreVisibleBounds();
+  }
+
+  setMainWindow(window) {
+    this.mainWindow = window;
+  }
+
+  isUsable(window) {
+    return Boolean(window && (typeof window.isDestroyed !== 'function' || !window.isDestroyed()));
+  }
+
+  assertMainSender(event) {
+    if (!this.isUsable(this.mainWindow) || event.sender !== this.mainWindow.webContents) {
+      throw new Error('仅主窗口可以控制桌面歌词');
+    }
+  }
+
+  assertDesktopSender(event) {
+    if (!this.isUsable(this.window) || event.sender !== this.window.webContents) {
+      throw new Error('仅桌面歌词窗口可以读取渲染状态');
+    }
+  }
+
+  registerIpc() {
+    if (this.registeredChannels.length > 0) return;
+    const handlers = new Map([
+      [CHANNELS.getSnapshot, (event) => { this.assertMainSender(event); return this.snapshot(); }],
+      [CHANNELS.show, (event) => { this.assertMainSender(event); return this.show(); }],
+      [CHANNELS.hide, (event) => { this.assertMainSender(event); return this.hide(); }],
+      [CHANNELS.setLocked, (event, locked) => {
+        this.assertMainSender(event);
+        return this.setLocked(locked);
+      }],
+      [CHANNELS.updateAppearance, (event, patch) => {
+        this.assertMainSender(event);
+        return this.updateAppearance(patch);
+      }],
+      [CHANNELS.syncState, (event, state) => {
+        this.assertMainSender(event);
+        return this.syncState(state);
+      }],
+      [CHANNELS.getRendererSnapshot, (event) => {
+        this.assertDesktopSender(event);
+        return this.snapshot();
+      }],
+    ]);
+    for (const [channel, handler] of handlers) {
+      this.ipcMain.handle(channel, handler);
+      this.registeredChannels.push(channel);
+    }
+    this.screen.on('display-added', this.displayChangeHandler);
+    this.screen.on('display-removed', this.displayChangeHandler);
+    this.screen.on('display-metrics-changed', this.displayChangeHandler);
+  }
+
+  unregisterIpc() {
+    for (const channel of this.registeredChannels) this.ipcMain.removeHandler(channel);
+    this.registeredChannels = [];
+    this.screen.removeListener('display-added', this.displayChangeHandler);
+    this.screen.removeListener('display-removed', this.displayChangeHandler);
+    this.screen.removeListener('display-metrics-changed', this.displayChangeHandler);
+  }
+
+  rendererTarget() {
+    if (this.rendererUrl) {
+      return { url: new URL('/desktop-lyrics.html', this.rendererUrl).href };
+    }
+    return { file: path.join(this.projectRoot, 'frontend', 'dist', 'desktop-lyrics.html') };
+  }
+
+  restoredBounds() {
+    const displays = this.screen.getAllDisplays();
+    return restoreWindowBounds(
+      this.store.settings.position,
+      displays.map((display) => display.workArea),
+      this.screen.getPrimaryDisplay().workArea,
+      { width: WINDOW_WIDTH, height: WINDOW_HEIGHT },
+    );
+  }
+
+  createWindow() {
+    if (this.isUsable(this.window)) return this.window;
+    const bounds = this.restoredBounds();
+    const target = this.rendererTarget();
+    const window = new this.BrowserWindow({
+      ...bounds,
+      minWidth: 360,
+      minHeight: 120,
+      transparent: true,
+      frame: false,
+      thickFrame: false,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      show: false,
+      title: 'YuE2 · 桌面歌词',
+      webPreferences: {
+        preload: path.join(this.projectRoot, 'electron', 'desktop-preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        devTools: Boolean(this.rendererUrl),
+      },
+    });
+    this.window = window;
+    window.setAlwaysOnTop(true, 'screen-saver');
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.webContents.on('will-navigate', (event) => event.preventDefault());
+    window.on('move', () => this.schedulePositionSave());
+    window.on('close', () => this.flushPosition());
+    window.once('closed', () => {
+      if (this.window === window) this.window = null;
+      this.notifyMain();
+    });
+    this.ignoringMouseEvents = this.store.settings.locked;
+    window.setIgnoreMouseEvents(this.ignoringMouseEvents, { forward: this.ignoringMouseEvents });
+    this.store.setPosition(bounds.x, bounds.y);
+
+    const loading = target.url ? window.loadURL(target.url) : window.loadFile(target.file);
+    void loading.catch((error) => console.error('Unable to load desktop lyrics:', error.message));
+    return window;
+  }
+
+  schedulePositionSave() {
+    if (!this.isUsable(this.window)) return;
+    if (this.moveTimer) clearTimeout(this.moveTimer);
+    this.moveTimer = setTimeout(() => {
+      this.moveTimer = null;
+      this.flushPosition();
+    }, 250);
+    if (typeof this.moveTimer.unref === 'function') this.moveTimer.unref();
+  }
+
+  flushPosition() {
+    if (this.moveTimer) {
+      clearTimeout(this.moveTimer);
+      this.moveTimer = null;
+    }
+    if (!this.isUsable(this.window)) return;
+    const { x, y } = this.window.getBounds();
+    const saved = this.store.settings.position;
+    if (saved.x !== x || saved.y !== y) this.store.setPosition(x, y);
+  }
+
+  restoreVisibleBounds() {
+    if (!this.isUsable(this.window)) return;
+    const bounds = this.restoredBounds();
+    this.window.setBounds(bounds);
+    this.store.setPosition(bounds.x, bounds.y);
+  }
+
+  snapshot() {
+    return {
+      visible: this.isUsable(this.window) && this.window.isVisible(),
+      locked: this.store.settings.locked,
+      position: { ...this.store.settings.position },
+      appearance: { ...this.store.settings.appearance },
+      state: copyPlayback(this.playback),
+    };
+  }
+
+  broadcast() {
+    const snapshot = this.snapshot();
+    if (this.isUsable(this.window)) this.window.webContents.send(CHANNELS.rendererUpdate, snapshot);
+    this.notifyMain(snapshot);
+    return snapshot;
+  }
+
+  notifyMain(snapshot = this.snapshot()) {
+    if (this.isUsable(this.mainWindow)) {
+      this.mainWindow.webContents.send(CHANNELS.settingsChanged, snapshot);
+    }
+  }
+
+  show() {
+    const window = this.createWindow();
+    if (!window.isVisible()) window.showInactive();
+    return this.broadcast();
+  }
+
+  hide() {
+    this.flushPosition();
+    if (this.isUsable(this.window)) this.window.hide();
+    return this.broadcast();
+  }
+
+  setLocked(locked) {
+    this.store.setLocked(locked);
+    this.ignoringMouseEvents = locked;
+    if (this.isUsable(this.window)) {
+      this.window.setIgnoreMouseEvents(locked, { forward: locked });
+    }
+    return this.broadcast();
+  }
+
+  updateAppearance(patch) {
+    this.store.updateAppearance(patch);
+    return this.broadcast();
+  }
+
+  syncState(state) {
+    this.playback = validatePlaybackState(state);
+    return this.broadcast();
+  }
+
+  closeWindow() {
+    this.flushPosition();
+    if (this.isUsable(this.window)) this.window.close();
+    this.window = null;
+  }
+
+  dispose() {
+    this.closeWindow();
+    this.unregisterIpc();
+  }
+}
+
+module.exports = { CHANNELS, DesktopLyricsController };

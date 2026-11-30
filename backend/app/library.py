@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from fastapi import HTTPException
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+
+from app.archive import MusicArchive
+from app.job_service import GenerationJobService, JobNotFoundError
+from app.models import GenerationJob, LyricsState, Song
+
+_SONG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def validate_song_id(song_id: str) -> str:
+    if not _SONG_ID.fullmatch(song_id):
+        raise HTTPException(status_code=400, detail="非法歌曲 id")
+    return song_id
+
+
+class SongLibrary:
+    def __init__(self, data_dir: Path, jobs: GenerationJobService) -> None:
+        self.music_dir = data_dir / "music"
+        self.jobs = jobs
+        self.archive = MusicArchive(self.music_dir)
+
+    def _manifest(self, song_id: str) -> dict | None:
+        try:
+            target = self.archive.song_dir(song_id)
+            manifest = self.archive.read_manifest(target)
+        except (OSError, ValueError):
+            return None
+        return manifest if manifest.get("id") == song_id else None
+
+    @staticmethod
+    def _audio_name(manifest: dict) -> str | None:
+        name = manifest.get("audio")
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            return None
+        if name.startswith(".") or Path(name).suffix.lower() != ".mp3":
+            return None
+        return name
+
+    def _audio_path(self, song_id: str, manifest: dict) -> Path | None:
+        name = self._audio_name(manifest)
+        if name is None:
+            return None
+        try:
+            target = self.archive.song_dir(song_id)
+        except ValueError:
+            return None
+        path = target / name
+        return path if path.is_file() else None
+
+    def _song_from_manifest(self, song_id: str, manifest: dict, job: GenerationJob | None = None) -> Song:
+        audio = self._audio_path(song_id, manifest)
+        title = str(manifest.get("title") or (job.request.title if job else "未命名"))
+        created_at = str(manifest.get("created_at") or (job.created_at if job else ""))
+        updated_at = str(manifest.get("updated_at") or created_at)
+        if job is not None:
+            updated_at = job.updated_at
+        if audio is None:
+            return Song(
+                id=song_id,
+                title=title,
+                status="failed",
+                lyrics_status="missing",
+                created_at=created_at,
+                updated_at=updated_at,
+                error="歌曲音频不存在或清单无效",
+            )
+        lyrics_status = str(manifest.get("lyrics_status") or "pending")
+        lrc_path = audio.with_suffix(".lrc")
+        has_lyrics_record = isinstance(manifest.get("lyrics"), dict)
+        if lrc_path.is_file():
+            if not has_lyrics_record and lyrics_status not in {"estimated", "instrumental"}:
+                lyrics_status = "ready"
+        elif lyrics_status in {"ready", "estimated", "instrumental"}:
+            lyrics_status = "missing"
+        if lyrics_status not in {
+            "missing", "pending", "processing", "ready", "estimated", "instrumental", "failed"
+        }:
+            lyrics_status = "pending"
+        duration = manifest.get("duration_seconds")
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration <= 0:
+            duration = None
+        return Song(
+            id=song_id,
+            title=title,
+            status="ready",
+            lyrics_status=lyrics_status,
+            duration_seconds=float(duration) if duration is not None else None,
+            audio_url=f"/api/songs/{song_id}/audio",
+            lyrics_url=f"/api/songs/{song_id}/lyrics" if lrc_path.is_file() else None,
+            created_at=created_at,
+            updated_at=updated_at,
+            error=job.error if job else None,
+        )
+
+    def _song_from_job(self, job: GenerationJob) -> Song:
+        if job.status == "succeeded":
+            manifest = self._manifest(job.song_id)
+            if manifest is not None:
+                return self._song_from_manifest(job.song_id, manifest, job)
+            return Song(
+                id=job.song_id,
+                title=job.request.title,
+                status="failed",
+                lyrics_status="missing",
+                created_at=job.created_at,
+                updated_at=job.updated_at,
+                error="歌曲清单不存在或无效",
+            )
+        active = job.status in {"queued", "submitting", "running", "unknown"}
+        return Song(
+            id=job.song_id,
+            title=job.request.title,
+            status="generating" if active else "failed",
+            lyrics_status="pending" if active else "missing",
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+            error=job.error or (None if active else job.status_message),
+        )
+
+    def list(self) -> list[Song]:
+        songs: dict[str, Song] = {}
+        for job in self.jobs.list():
+            songs[job.song_id] = self._song_from_job(job)
+        if self.music_dir.is_dir():
+            for entry in self.music_dir.iterdir():
+                if entry.name in songs or not entry.is_dir() or not _SONG_ID.fullmatch(entry.name):
+                    continue
+                manifest = self._manifest(entry.name)
+                if manifest is not None:
+                    songs[entry.name] = self._song_from_manifest(entry.name, manifest)
+        return sorted(songs.values(), key=lambda song: song.created_at, reverse=True)
+
+    def get(self, song_id: str) -> Song:
+        validate_song_id(song_id)
+        try:
+            candidate = self.jobs.get(song_id)
+        except JobNotFoundError:
+            candidate = None
+        job = candidate if candidate is not None and candidate.song_id == song_id else None
+        if job is None:
+            job = next((item for item in self.jobs.list() if item.song_id == song_id), None)
+        if job is not None:
+            return self._song_from_job(job)
+        manifest = self._manifest(song_id)
+        if manifest is None:
+            raise HTTPException(status_code=404, detail="歌曲不存在")
+        return self._song_from_manifest(song_id, manifest, job)
+
+    def audio(self, song_id: str, range_header: str | None):
+        song = self.get(song_id)
+        if song.status != "ready":
+            raise HTTPException(status_code=409, detail="歌曲尚未生成完成")
+        manifest = self._manifest(song_id)
+        path = self._audio_path(song_id, manifest or {})
+        if path is None:
+            raise HTTPException(status_code=404, detail="音频不存在")
+        size = path.stat().st_size
+        headers = {"Accept-Ranges": "bytes"}
+        if not range_header:
+            return FileResponse(path, media_type="audio/mpeg", headers=headers)
+        match = _RANGE.fullmatch(range_header.strip())
+        if not match:
+            raise HTTPException(status_code=416, detail="无效 Range", headers={"Content-Range": f"bytes */{size}"})
+        start_text, end_text = match.groups()
+        if not start_text and not end_text:
+            raise HTTPException(status_code=416, detail="无效 Range", headers={"Content-Range": f"bytes */{size}"})
+        if start_text:
+            start = int(start_text)
+            end = int(end_text) if end_text else size - 1
+        else:
+            suffix = int(end_text)
+            if suffix <= 0:
+                raise HTTPException(status_code=416, detail="无效 Range", headers={"Content-Range": f"bytes */{size}"})
+            start = max(size - suffix, 0)
+            end = size - 1
+        if start < 0 or start >= size or end < start:
+            raise HTTPException(status_code=416, detail="Range 超出文件", headers={"Content-Range": f"bytes */{size}"})
+        end = min(end, size - 1)
+        length = end - start + 1
+
+        def chunks():
+            with path.open("rb") as audio_file:
+                audio_file.seek(start)
+                remaining = length
+                while remaining:
+                    chunk = audio_file.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return StreamingResponse(
+            chunks(),
+            status_code=206,
+            media_type="audio/mpeg",
+            headers={
+                **headers,
+                "Content-Range": f"bytes {start}-{end}/{size}",
+                "Content-Length": str(length),
+            },
+        )
+
+    def lyrics_state(self, song_id: str) -> LyricsState:
+        song = self.get(song_id)
+        manifest = self._manifest(song_id) or {}
+        details = manifest.get("lyrics")
+        details = details if isinstance(details, dict) else {}
+        raw_lines = details.get("lines")
+        lines = [line for line in raw_lines if isinstance(line, dict)] if isinstance(raw_lines, list) else []
+        low_confidence = details.get("low_confidence_line_indexes")
+        stats = details.get("stats")
+        backend = details.get("backend")
+        updated_at = details.get("updated_at") or manifest.get("updated_at")
+        return LyricsState(
+            song_id=song_id,
+            status=song.lyrics_status,
+            lines=lines,
+            low_confidence_line_indexes=low_confidence if isinstance(low_confidence, list) else [],
+            stats=stats if isinstance(stats, dict) else None,
+            backend=backend if isinstance(backend, dict) else None,
+            error=str(details["error"]) if details.get("error") else None,
+            updated_at=str(updated_at) if updated_at else None,
+        )
+
+    def lyrics(self, song_id: str):
+        song = self.get(song_id)
+        manifest = self._manifest(song_id)
+        path = self._audio_path(song_id, manifest or {})
+        lrc_path = path.with_suffix(".lrc") if path is not None else None
+        if song.status != "ready" or lrc_path is None or not lrc_path.is_file():
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "detail": "同名 LRC 尚未生成",
+                    "status": song.lyrics_status,
+                    "lyrics_status": song.lyrics_status,
+                },
+            )
+        return FileResponse(lrc_path, media_type="text/plain; charset=utf-8")
