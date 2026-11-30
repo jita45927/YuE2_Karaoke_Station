@@ -1,6 +1,6 @@
 {
   "name": "yue2-karaoke-station",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "YuE2 API music karaoke desktop station",
   "main": "electron/main.cjs",
@@ -19,8 +19,8 @@
     "test:electron": "node --test electron/tests/desktopLyricsSettings.test.cjs electron/tests/desktopLyrics.test.cjs",
     "smoke:electron": "electron electron/tests/desktopLyrics.smoke.cjs",
     "build:backend": ".venv\\Scripts\\python.exe -m PyInstaller --noconfirm --clean --onedir --name karaoke-backend --distpath backend-dist --workpath build/pyinstaller --specpath build/pyinstaller --paths backend backend/app/main.py",
-    "dist:win": "npm run build && npm run build:backend && electron-builder --win portable --x64",
-    "dist:win:installer": "npm run build && npm run build:backend && electron-builder --win nsis --x64",
+    "dist:win": "npm run build && npm run build:backend && electron-builder --win portable --x64 --publish never",
+    "dist:win:installer": "npm run build && npm run build:backend && electron-builder --win nsis --x64 --publish never",
     "smoke:packaged": "node electron/tests/packaged.smoke.cjs"
   },
   "build": {
