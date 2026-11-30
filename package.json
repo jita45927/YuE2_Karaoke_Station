@@ -20,6 +20,7 @@
     "smoke:electron": "electron electron/tests/desktopLyrics.smoke.cjs",
     "build:backend": ".venv\\Scripts\\python.exe -m PyInstaller --noconfirm --clean --onedir --name karaoke-backend --distpath backend-dist --workpath build/pyinstaller --specpath build/pyinstaller --paths backend backend/app/main.py",
     "dist:win": "npm run build && npm run build:backend && electron-builder --win portable --x64",
+    "dist:win:installer": "npm run build && npm run build:backend && electron-builder --win nsis --x64",
     "smoke:packaged": "node electron/tests/packaged.smoke.cjs"
   },
   "build": {
@@ -62,6 +63,14 @@
     },
     "portable": {
       "artifactName": "YuE2-Karaoke-Station-${version}-portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "YuE2 Karaoke Station",
+      "artifactName": "YuE2-Karaoke-Station-${version}-setup.${ext}"
     }
   },
   "devDependencies": {
