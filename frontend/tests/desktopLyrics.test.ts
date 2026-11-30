@@ -37,6 +37,7 @@ test('播放位置只映射当前行和相邻下一行', () => {
     position_seconds: 12,
     current_line: { text: '第二行', start_seconds: 10 },
     next_line: { text: '第三行', start_seconds: 20 },
+    lyrics_pending: false,
   });
   assert.deepEqual(
     toDesktopLyricsState({ ...playback, position_seconds: 23 }, lyrics).current_line,
@@ -69,6 +70,9 @@ test('歌词缺失或歌曲状态错位不影响播放状态，也不会泄漏�
   assert.equal(stale.status, 'missing');
   assert.equal(stale.current_line, null);
   assert.equal(stale.next_line, null);
+  // 旧歌歌词残留时标记为切歌过渡，桌面歌词保持空白
+  assert.equal(stale.lyrics_pending, true);
+  assert.equal(missing.lyrics_pending, false);
 });
 
 test('桥接同步只发送精简负载，浏览器无桥接时为安全空操作', async () => {

@@ -23,7 +23,7 @@ test('损坏设置回退默认值，合法外观和锁定状态被保留', () =>
   const normalized = normalizeSettings({
     position: { x: 120.4, y: -30.2 },
     appearance: {
-      fontSize: 51.6,
+      fontSize: 43.6,
       color: '#A1B2C3',
       opacity: 0.45,
       strokeWidth: 3.5,
@@ -35,7 +35,7 @@ test('损坏设置回退默认值，合法外观和锁定状态被保留', () =>
   });
   assert.deepEqual(normalized.position, { x: 120, y: -30 });
   assert.deepEqual(normalized.appearance, {
-    fontSize: 52,
+    fontSize: 44,
     color: '#a1b2c3',
     opacity: 0.45,
     strokeWidth: 3.5,
@@ -56,7 +56,7 @@ test('外观 IPC 参数逐字段校验并拒绝未知字段', () => {
     color: '#abcdef',
   });
   assert.throws(() => validateAppearancePatch(null), /对象/);
-  assert.throws(() => validateAppearancePatch({ fontSize: 500 }), /18 到 64/);
+  assert.throws(() => validateAppearancePatch({ fontSize: 500 }), /18 到 45/);
   assert.throws(() => validateAppearancePatch({ opacity: Number.NaN }), /0.15 到 1/);
   assert.throws(() => validateAppearancePatch({ color: 'red' }), /#RRGGBB/);
   assert.throws(() => validateAppearancePatch({ shadow: 1 }), /布尔值/);
@@ -81,6 +81,7 @@ test('播放状态 IPC 只保留当前行和下一行，不传递音频或完整
     position_seconds: 12.5,
     current_line: { text: '当前行', start_seconds: 10 },
     next_line: { text: '下一行', start_seconds: 15 },
+    lyrics_pending: false,
   });
   assert.throws(() => validatePlaybackState({ ...validated, status: 'unknown' }), /歌词状态/);
   assert.throws(() => validatePlaybackState({ ...validated, playing: 'yes' }), /布尔值/);
@@ -89,18 +90,18 @@ test('播放状态 IPC 只保留当前行和下一行，不传递音频或完整
 
 test('无保存位置时位于主屏底部，越屏位置被纠正到可见工作区', () => {
   const initial = restoreWindowBounds({ x: null, y: null }, [primary], primary);
-  assert.deepEqual(initial, { x: 460, y: 756, width: 1000, height: 220 });
+  assert.deepEqual(initial, { x: 610, y: 846, width: 700, height: 130 });
 
   const restored = restoreWindowBounds({ x: 9000, y: -8000 }, [primary], primary);
-  assert.deepEqual(restored, { x: 920, y: 0, width: 1000, height: 220 });
+  assert.deepEqual(restored, { x: 1220, y: 0, width: 700, height: 130 });
 
   const secondary = { x: 1920, y: 0, width: 1600, height: 900 };
   const onSecondary = restoreWindowBounds({ x: 2000, y: 100 }, [primary, secondary], primary);
-  assert.deepEqual(onSecondary, { x: 2000, y: 100, width: 1000, height: 220 });
+  assert.deepEqual(onSecondary, { x: 2000, y: 100, width: 700, height: 130 });
 
   const smallerScreen = { x: 0, y: 0, width: 800, height: 600 };
   const clampedSize = restoreWindowBounds(null, [smallerScreen], smallerScreen);
-  assert.deepEqual(clampedSize, { x: 0, y: 316, width: 800, height: 220 });
+  assert.deepEqual(clampedSize, { x: 50, y: 406, width: 700, height: 130 });
 });
 
 test('位置、外观和锁定原子持久化并可供新实例恢复', (t) => {
@@ -109,12 +110,12 @@ test('位置、外观和锁定原子持久化并可供新实例恢复', (t) => {
   const file = path.join(directory, 'nested', 'desktop-lyrics.json');
   const store = new DesktopLyricsStore(file);
   store.setPosition(321, 234);
-  store.updateAppearance({ fontSize: 58, color: '#FFEEAA', opacity: 0.66, shadow: false });
+  store.updateAppearance({ fontSize: 44, color: '#FFEEAA', opacity: 0.66, shadow: false });
   store.setLocked(true);
 
   const restored = new DesktopLyricsStore(file).snapshot();
   assert.deepEqual(restored.position, { x: 321, y: 234 });
-  assert.equal(restored.appearance.fontSize, 58);
+  assert.equal(restored.appearance.fontSize, 44);
   assert.equal(restored.appearance.color, '#ffeeaa');
   assert.equal(restored.appearance.opacity, 0.66);
   assert.equal(restored.appearance.shadow, false);

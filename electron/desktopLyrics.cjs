@@ -16,6 +16,11 @@ const CHANNELS = Object.freeze({
   updateAppearance: 'desktop-lyrics:update-appearance',
   syncState: 'desktop-lyrics:sync-state',
   getRendererSnapshot: 'desktop-lyrics:get-renderer-snapshot',
+  dragStart: 'desktop-lyrics:drag-start',
+  dragEnd: 'desktop-lyrics:drag-end',
+  setPassthrough: 'desktop-lyrics:set-passthrough',
+  togglePlayback: 'desktop-lyrics:toggle-playback',
+  togglePlaybackRequest: 'desktop-lyrics:toggle-playback-request',
   settingsChanged: 'desktop-lyrics:settings-changed',
   rendererUpdate: 'desktop-lyrics:renderer-update',
 });
@@ -39,8 +44,11 @@ class DesktopLyricsController {
     this.window = null;
     this.mainWindow = null;
     this.playback = copyPlayback(EMPTY_PLAYBACK);
-    this.ignoringMouseEvents = false;
     this.moveTimer = null;
+    this.dragTimer = null;
+    this.dragOffset = null;
+    this.lastCursor = null;
+    this.idleSince = 0;
     this.registeredChannels = [];
     this.displayChangeHandler = () => this.restoreVisibleBounds();
   }
@@ -86,6 +94,24 @@ class DesktopLyricsController {
       [CHANNELS.getRendererSnapshot, (event) => {
         this.assertDesktopSender(event);
         return this.snapshot();
+      }],
+      [CHANNELS.dragStart, (event) => {
+        this.assertDesktopSender(event);
+        return this.beginDrag();
+      }],
+      [CHANNELS.dragEnd, (event) => {
+        this.assertDesktopSender(event);
+        this.endDrag();
+        return true;
+      }],
+      [CHANNELS.setPassthrough, (event, ignore) => {
+        this.assertDesktopSender(event);
+        return this.setPassthrough(ignore);
+      }],
+      [CHANNELS.togglePlayback, (event) => {
+        this.assertDesktopSender(event);
+        this.requestTogglePlayback();
+        return true;
       }],
     ]);
     for (const [channel, handler] of handlers) {
@@ -162,13 +188,69 @@ class DesktopLyricsController {
       if (this.window === window) this.window = null;
       this.notifyMain();
     });
-    this.ignoringMouseEvents = this.store.settings.locked;
-    window.setIgnoreMouseEvents(this.ignoringMouseEvents, { forward: this.ignoringMouseEvents });
+    // 窗口始终穿透：单击落到下方窗口，拖动由渲染进程检测按键后通过 IPC 驱动
+    window.setIgnoreMouseEvents(true, { forward: true });
     this.store.setPosition(bounds.x, bounds.y);
 
     const loading = target.url ? window.loadURL(target.url) : window.loadFile(target.file);
     void loading.catch((error) => console.error('Unable to load desktop lyrics:', error.message));
     return window;
+  }
+
+  // 圆点单击播放/暂停：由歌词窗口发起，转发给主窗口处理
+  requestTogglePlayback() {
+    if (this.isUsable(this.mainWindow)) {
+      this.mainWindow.webContents.send(CHANNELS.togglePlaybackRequest);
+    }
+  }
+
+  // 默认整窗穿透；光标靠近拖动圆点时由渲染进程临时关闭穿透以接收拖动
+  setPassthrough(ignore) {
+    if (!this.isUsable(this.window)) return false;
+    const next = Boolean(ignore);
+    this.window.setIgnoreMouseEvents(next, { forward: next });
+    return true;
+  }
+
+  // 穿透窗口无法收到鼠标按下，渲染进程在转发来的 mousemove 中检测左键后调用这里：
+  // 主进程轮询真实光标位置并跟随移动，实现"单击穿透、拖动可拖"
+  beginDrag() {
+    if (this.store.settings.locked || !this.isUsable(this.window)) return false;
+    const cursor = this.screen.getCursorScreenPoint();
+    const { x, y } = this.window.getBounds();
+    this.dragOffset = { x: cursor.x - x, y: cursor.y - y };
+    this.lastCursor = cursor;
+    this.idleSince = Date.now();
+    if (!this.dragTimer) {
+      this.dragTimer = setInterval(() => this.tickDrag(), 16);
+      if (typeof this.dragTimer.unref === 'function') this.dragTimer.unref();
+    }
+    return true;
+  }
+
+  tickDrag() {
+    if (!this.isUsable(this.window)) {
+      this.endDrag();
+      return;
+    }
+    const cursor = this.screen.getCursorScreenPoint();
+    if (cursor.x !== this.lastCursor.x || cursor.y !== this.lastCursor.y) {
+      this.lastCursor = cursor;
+      this.idleSince = Date.now();
+      this.window.setPosition(cursor.x - this.dragOffset.x, cursor.y - this.dragOffset.y);
+      return;
+    }
+    // 光标长时间静止（多半已松开）时收尾，避免定时器常驻
+    if (Date.now() - this.idleSince > 500) this.endDrag();
+  }
+
+  endDrag() {
+    if (this.dragTimer) {
+      clearInterval(this.dragTimer);
+      this.dragTimer = null;
+    }
+    this.dragOffset = null;
+    this.flushPosition();
   }
 
   schedulePositionSave() {
@@ -236,10 +318,7 @@ class DesktopLyricsController {
 
   setLocked(locked) {
     this.store.setLocked(locked);
-    this.ignoringMouseEvents = locked;
-    if (this.isUsable(this.window)) {
-      this.window.setIgnoreMouseEvents(locked, { forward: locked });
-    }
+    if (locked) this.endDrag();
     return this.broadcast();
   }
 
@@ -260,7 +339,7 @@ class DesktopLyricsController {
   }
 
   closeWindow() {
-    this.flushPosition();
+    this.endDrag();
     if (this.isUsable(this.window)) this.window.close();
     this.window = null;
   }

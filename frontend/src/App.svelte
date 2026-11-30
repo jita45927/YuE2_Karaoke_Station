@@ -19,6 +19,7 @@
     seek,
     songs,
     startLibrarySync,
+    togglePlayback,
   } from './lib/playerStore.ts';
   import type { HealthResponse, LyricsState, PlaybackState } from './lib/types';
 
@@ -72,6 +73,10 @@
     let active = true;
     let checking = false;
     desktopSyncActive = true;
+    // 桌面歌词圆点单击 → 切换播放/暂停
+    const stopDesktopToggle = window.karaoke?.desktopLyrics.onTogglePlayback(() => {
+      void togglePlayback();
+    });
     const stopLibrarySync = startLibrarySync();
 
     async function checkHealth() {
@@ -112,6 +117,7 @@
       clearInterval(interval);
       clearInterval(lyricsTicker);
       stopLibrarySync();
+      stopDesktopToggle?.();
       desktopSyncQueue = desktopSyncQueue.then(async () => {
         try {
           await syncDesktopLyrics(emptyPlayback, emptyLyrics);

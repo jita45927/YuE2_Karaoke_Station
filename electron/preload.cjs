@@ -13,6 +13,12 @@ const desktopLyrics = Object.freeze({
     ipcRenderer.on('desktop-lyrics:settings-changed', listener);
     return () => ipcRenderer.removeListener('desktop-lyrics:settings-changed', listener);
   },
+  onTogglePlayback: (callback) => {
+    if (typeof callback !== 'function') throw new TypeError('callback 必须是函数');
+    const listener = () => callback();
+    ipcRenderer.on('desktop-lyrics:toggle-playback-request', listener);
+    return () => ipcRenderer.removeListener('desktop-lyrics:toggle-playback-request', listener);
+  },
 });
 
 contextBridge.exposeInMainWorld('karaoke', Object.freeze({

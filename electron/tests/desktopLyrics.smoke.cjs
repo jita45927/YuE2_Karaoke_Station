@@ -119,7 +119,7 @@ async function run() {
 
   await mainWindow.webContents.executeJavaScript(
     `window.karaoke.desktopLyrics.updateAppearance(${JSON.stringify({
-      fontSize: 56,
+      fontSize: 44,
       color: '#a1b2c3',
       opacity: 0.61,
       strokeWidth: 3,
@@ -130,7 +130,7 @@ async function run() {
   );
   await waitFor(
     () => lyricsWindow.webContents.executeJavaScript(
-      "document.querySelector('main')?.style.getPropertyValue('--lyrics-size') === '56px'",
+      "document.querySelector('main')?.style.getPropertyValue('--lyrics-size') === '44px'",
     ),
     '外观即时同步',
   );
@@ -142,7 +142,10 @@ async function run() {
   );
 
   await mainWindow.webContents.executeJavaScript('window.karaoke.desktopLyrics.setLocked(true)');
-  assert.equal(controller.ignoringMouseEvents, true);
+  assert.equal(
+    await lyricsWindow.webContents.executeJavaScript('window.desktopLyrics.startDrag()'),
+    false,
+  );
   const originalBounds = lyricsWindow.getBounds();
   const targetPosition = {
     x: Math.max(screen.getPrimaryDisplay().workArea.x, originalBounds.x - 35),
@@ -170,13 +173,16 @@ async function run() {
   const restoredSnapshot = await mainWindow.webContents.executeJavaScript(
     'window.karaoke.desktopLyrics.show()',
   );
-  assert.equal(restoredSnapshot.appearance.fontSize, 56);
+  assert.equal(restoredSnapshot.appearance.fontSize, 44);
   assert.equal(restoredSnapshot.appearance.color, '#a1b2c3');
   assert.equal(restoredSnapshot.appearance.opacity, 0.61);
   assert.equal(restoredSnapshot.appearance.shadow, false);
   assert.equal(restoredSnapshot.locked, true);
   assert.deepEqual(restoredSnapshot.position, targetPosition);
-  assert.equal(controller.ignoringMouseEvents, true);
+  assert.equal(
+    await controller.window.webContents.executeJavaScript('window.desktopLyrics.startDrag()'),
+    false,
+  );
   assert.equal(controller.window.isAlwaysOnTop(), true);
   await waitFor(
     () => controller.window.webContents.executeJavaScript(
@@ -189,7 +195,11 @@ async function run() {
     'window.karaoke.desktopLyrics.setLocked(false)',
   );
   assert.equal(unlocked.locked, false);
-  assert.equal(controller.ignoringMouseEvents, false);
+  assert.equal(
+    await controller.window.webContents.executeJavaScript('window.desktopLyrics.startDrag()'),
+    true,
+  );
+  await controller.window.webContents.executeJavaScript('window.desktopLyrics.endDrag()');
 
   controller.window.setPosition(50000, -50000);
   controller.flushPosition();

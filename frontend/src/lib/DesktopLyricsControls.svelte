@@ -72,7 +72,7 @@
       <span>字号 <output>{snapshot?.appearance.fontSize ?? 42}px</output></span>
       <input
         aria-label="桌面歌词字号"
-        type="range" min="18" max="64" step="1"
+        type="range" min="18" max="45" step="1"
         value={snapshot?.appearance.fontSize ?? 42}
         disabled={!bridge}
         on:input={(event) => void updateAppearance({ fontSize: Number(event.currentTarget.value) })}

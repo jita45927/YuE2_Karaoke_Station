@@ -34,6 +34,7 @@ export function toDesktopLyricsState(
       ? { text: current.text, start_seconds: current.start_seconds }
       : null,
     next_line: next ? { text: next.text, start_seconds: next.start_seconds } : null,
+    lyrics_pending: Boolean(songId) && !usableLyrics,
   };
 }
 

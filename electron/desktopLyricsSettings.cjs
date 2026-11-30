@@ -1,5 +1,5 @@
-const WINDOW_WIDTH = 1000;
-const WINDOW_HEIGHT = 220;
+const WINDOW_WIDTH = 700;
+const WINDOW_HEIGHT = 130;
 const LYRICS_STATUSES = new Set([
   'missing',
   'pending',
@@ -34,6 +34,7 @@ const EMPTY_PLAYBACK = Object.freeze({
   position_seconds: 0,
   current_line: null,
   next_line: null,
+  lyrics_pending: false,
 });
 
 function isRecord(value) {
@@ -70,7 +71,7 @@ function normalizeSettings(value) {
   }
 
   const appearance = isRecord(value.appearance) ? value.appearance : {};
-  if (finiteInRange(appearance.fontSize, 18, 64)) normalized.appearance.fontSize = Math.round(appearance.fontSize);
+  if (finiteInRange(appearance.fontSize, 18, 45)) normalized.appearance.fontSize = Math.round(appearance.fontSize);
   if (validColor(appearance.color)) normalized.appearance.color = appearance.color.toLowerCase();
   if (finiteInRange(appearance.opacity, 0.15, 1)) normalized.appearance.opacity = appearance.opacity;
   if (finiteInRange(appearance.strokeWidth, 0, 8)) normalized.appearance.strokeWidth = appearance.strokeWidth;
@@ -87,7 +88,7 @@ function validateAppearancePatch(patch) {
   for (const [key, value] of Object.entries(patch)) {
     switch (key) {
       case 'fontSize':
-        if (!finiteInRange(value, 18, 64)) throw new RangeError('字号必须在 18 到 64 之间');
+        if (!finiteInRange(value, 18, 45)) throw new RangeError('字号必须在 18 到 45 之间');
         validated.fontSize = Math.round(value);
         break;
       case 'color':
@@ -145,6 +146,7 @@ function validatePlaybackState(value) {
     position_seconds: value.position_seconds,
     current_line: validateLine(value.current_line, 'current_line'),
     next_line: validateLine(value.next_line, 'next_line'),
+    lyrics_pending: value.lyrics_pending === true,
   };
 }
 

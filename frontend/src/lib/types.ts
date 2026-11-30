@@ -269,6 +269,8 @@ export interface DesktopLyricsPlaybackState {
   position_seconds: number;
   current_line: DesktopLyricsLine | null;
   next_line: DesktopLyricsLine | null;
+  // 切歌过渡期：歌词状态尚未匹配当前歌曲，桌面歌词保持空白避免闪烁
+  lyrics_pending: boolean;
 }
 
 export interface DesktopLyricsAppearance {
@@ -299,11 +301,16 @@ export interface DesktopLyricsBridge {
   updateAppearance(patch: DesktopLyricsAppearancePatch): Promise<DesktopLyricsSnapshot>;
   syncState(state: DesktopLyricsPlaybackState): Promise<DesktopLyricsSnapshot>;
   onSettingsChanged(callback: (snapshot: DesktopLyricsSnapshot) => void): () => void;
+  onTogglePlayback(callback: () => void): () => void;
 }
 
 export interface DesktopLyricsRendererBridge {
   getSnapshot(): Promise<DesktopLyricsSnapshot>;
   onUpdate(callback: (snapshot: DesktopLyricsSnapshot) => void): () => void;
+  startDrag(): Promise<boolean>;
+  endDrag(): Promise<boolean>;
+  setPassthrough(ignore: boolean): Promise<boolean>;
+  requestTogglePlayback(): Promise<boolean>;
 }
 
 export interface DesktopRuntimeInfo {

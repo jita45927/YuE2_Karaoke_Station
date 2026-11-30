@@ -25,6 +25,111 @@
   let snapshot: DesktopLyricsSnapshot | null = null;
   let loadError: string | null = null;
   let currentEl: HTMLElement | null = null;
+  let handleEl: HTMLElement | null = null;
+  let dragging = false;
+  // 窗口默认穿透，只有光标靠近上边框圆点时临时接收鼠标事件
+  let interactive = false;
+  let suppressUntil = 0;
+  // 切歌冷却：换歌后短暂留白，避免歌词加载提示一闪而过
+  let settlingSongId: string | null = null;
+  let settling = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  // 圆点显示 10px，热区扩大到直径 32px，便于点中
+  const HANDLE_HIT_RADIUS = 16;
+
+  function noteSongChange(songId: string | null): void {
+    if (songId === settlingSongId) return;
+    settlingSongId = songId;
+    clearTimeout(settleTimer);
+    if (!songId) {
+      settling = false;
+      return;
+    }
+    settling = true;
+    settleTimer = setTimeout(() => { settling = false; }, 800);
+  }
+
+  function setInteractive(next: boolean): void {
+    if (interactive === next) return;
+    interactive = next;
+    void window.desktopLyrics?.setPassthrough(!next);
+  }
+
+  function isNearHandle(event: MouseEvent): boolean {
+    const rect = handleEl?.getBoundingClientRect();
+    if (!rect) return false;
+    const distance = Math.hypot(
+      event.clientX - (rect.left + rect.width / 2),
+      event.clientY - (rect.top + rect.height / 2),
+    );
+    return distance <= HANDLE_HIT_RADIUS;
+  }
+
+  let pressed = false;
+  let pressStart = { x: 0, y: 0 };
+
+  function settleAfterPointer(): void {
+    // 松开后恢复穿透，短暂抑制避免同一位置的 mousemove 立刻切回交互
+    suppressUntil = performance.now() + 200;
+    setInteractive(false);
+  }
+
+  function finishDragging(): void {
+    if (!dragging) return;
+    dragging = false;
+    void window.desktopLyrics?.endDrag();
+    settleAfterPointer();
+  }
+
+  function handleMouseMove(event: MouseEvent): void {
+    if (pressed && !dragging) {
+      if (event.buttons === 0) {
+        pressed = false;
+        settleAfterPointer();
+        return;
+      }
+      // 位移超过 3px 才视为拖动，否则保持待定以便识别单击
+      if (!snapshot?.locked
+        && Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y) >= 3) {
+        dragging = true;
+        void window.desktopLyrics?.startDrag();
+      }
+      return;
+    }
+    if (dragging) {
+      if (event.buttons === 0) finishDragging();
+      return;
+    }
+    if (performance.now() < suppressUntil) return;
+    setInteractive(isNearHandle(event));
+  }
+
+  function handleMouseLeave(): void {
+    if (dragging) return;
+    pressed = false;
+    setInteractive(false);
+  }
+
+  // 热区内任意位置按下都进入待定：拖动则移动字幕，单击则切换播放/暂停
+  function handleMouseDown(event: MouseEvent): void {
+    if (event.button !== 0 || dragging || pressed) return;
+    if (!isNearHandle(event)) return;
+    event.preventDefault();
+    pressed = true;
+    pressStart = { x: event.clientX, y: event.clientY };
+  }
+
+  function handleMouseUp(): void {
+    if (dragging) {
+      finishDragging();
+      return;
+    }
+    if (!pressed) return;
+    pressed = false;
+    // 未发生位移的单击 → 切换播放/暂停
+    void window.desktopLyrics?.requestTogglePlayback();
+    settleAfterPointer();
+  }
 
   // 单行无下一行时按字数估算演唱时长，避免扫色瞬间拉满
   function estimateLineDuration(text: string): number {
@@ -83,6 +188,7 @@
   $: hasLines = Boolean(currentLine || nextLine);
   $: emptyMessage = !state?.song_id ? '选择歌曲后显示桌面歌词' : emptyMessages[state.status];
   $: syncAnchor(state);
+  $: noteSongChange(state?.song_id ?? null);
   $: visualStyle = [
     `--lyrics-size:${appearance.fontSize}px`,
     `--lyrics-color:${appearance.color}`,
@@ -95,6 +201,11 @@
   onMount(() => {
     let active = true;
     let frame = 0;
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('mouseleave', handleMouseLeave);
 
     // 每帧根据本地时钟外推扫色进度，直接写样式，不经过 Svelte 更新
     const tick = (now: number) => {
@@ -111,7 +222,15 @@
     const bridge = window.desktopLyrics;
     if (!bridge) {
       loadError = '桌面歌词需要在 YuE2 桌面应用中运行';
-      return () => cancelAnimationFrame(frame);
+      return () => {
+        finishDragging();
+        clearTimeout(settleTimer);
+        cancelAnimationFrame(frame);
+        window.removeEventListener('mousemove', handleMouseMove);
+        window.removeEventListener('mousedown', handleMouseDown);
+        window.removeEventListener('mouseup', handleMouseUp);
+        window.removeEventListener('mouseleave', handleMouseLeave);
+      };
     }
     const unsubscribe = bridge.onUpdate((nextSnapshot) => {
       if (active) snapshot = nextSnapshot;
@@ -125,7 +244,13 @@
       });
     return () => {
       active = false;
+      finishDragging();
+      clearTimeout(settleTimer);
       cancelAnimationFrame(frame);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mouseleave', handleMouseLeave);
       unsubscribe();
     };
   });
@@ -137,6 +262,14 @@
   data-playing={state?.playing ?? false}
   data-testid="desktop-lyrics-window"
 >
+  <button
+    class="drag-handle"
+    class:dragging
+    type="button"
+    tabindex="-1"
+    aria-label="拖动桌面歌词"
+    bind:this={handleEl}
+  ></button>
   <div class="lock-indicator" aria-hidden={!snapshot?.locked}>{snapshot?.locked ? '已锁定' : ''}</div>
   {#if loadError}
     <p class="empty" role="status">{loadError}</p>
@@ -155,6 +288,9 @@
       {/if}
     </div>
     {#if state && !state.playing}<span class="playback-state">已暂停</span>{/if}
+  {:else if state?.lyrics_pending || settling}
+    <!-- 切歌过渡期：新歌歌词尚未就绪，保持空白避免闪现提示文案 -->
+    <p class="empty" aria-hidden="true"></p>
   {:else}
     <p class="empty" data-testid="empty-state" aria-live="polite">
       {snapshot ? emptyMessage : '正在连接桌面歌词…'}
@@ -173,12 +309,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 28px 42px 24px;
+    padding: 8px 18px;
     background: transparent;
-    cursor: move;
     user-select: none;
     -webkit-user-select: none;
-    -webkit-app-region: drag;
   }
   .lyrics-copy { width: 100%; color: var(--lyrics-color); opacity: var(--lyrics-opacity); text-align: center; }
   p { margin: 0; overflow-wrap: anywhere; }
@@ -202,5 +336,28 @@
   .empty { max-width: 100%; color: var(--lyrics-color); opacity: var(--lyrics-opacity); font-size: calc(var(--lyrics-size) * .58); line-height: 1.6; text-align: center; }
   .playback-state { position: absolute; right: 14px; bottom: 8px; color: rgba(255,255,255,.65); font-size: 10px; text-shadow: 0 1px 3px #000; }
   .lock-indicator { position: absolute; top: 7px; right: 12px; color: rgba(255,255,255,.55); font-size: 10px; text-shadow: 0 1px 3px #000; }
+  /* 上边框正中的黄绿色拖动圆点：光标靠近时窗口才临时接收鼠标事件 */
+  .drag-handle {
+    position: absolute;
+    top: 2px;
+    left: 50%;
+    width: 10px;
+    height: 10px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: #e8ff65;
+    box-shadow: 0 0 6px rgba(232, 255, 101, .8);
+    transform: translateX(-50%);
+    opacity: .9;
+    cursor: grab;
+  }
+  .drag-handle.dragging { cursor: grabbing; opacity: 1; }
+  /* 播放中圆点呼吸闪烁 */
+  @keyframes handle-breathe {
+    0%, 100% { opacity: .55; transform: translateX(-50%) scale(.86); box-shadow: 0 0 4px rgba(232, 255, 101, .45); }
+    50% { opacity: 1; transform: translateX(-50%) scale(1.15); box-shadow: 0 0 10px rgba(232, 255, 101, .95); }
+  }
+  main[data-playing='true'] .drag-handle { animation: handle-breathe 1.8s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) { main { scroll-behavior: auto; } }
 </style>
