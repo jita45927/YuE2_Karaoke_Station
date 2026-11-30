@@ -33,9 +33,14 @@
       "electron/**/*",
       "!electron/tests/**/*",
       "frontend/dist/**/*",
+      "ico/**/*",
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "welcome",
+        "to": "welcome"
+      },
       {
         "from": "backend-dist/karaoke-backend",
         "to": "backend"
@@ -46,6 +51,7 @@
       }
     ],
     "win": {
+      "icon": "ico/YuE2_Station.ico",
       "target": [
         {
           "target": "portable",

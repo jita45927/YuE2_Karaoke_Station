@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>YuE2 · 加载中</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 800px; height: 450px; overflow: hidden;
+    background: radial-gradient(circle at 30% 15%, #233018 0%, #101014 65%);
+    font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+
+  .stage { position: relative; width: 100%; height: 100%; }
+  .stage img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+  /* 底部渐变遮罩，让进度条和版本号在任何背景上都清晰可读 */
+  .overlay {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 120px;
+    background: linear-gradient(to top, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.42) 55%, rgba(0,0,0,0) 100%);
+    pointer-events: none;
+  }
+
+  .footer {
+    position: absolute; left: 44px; right: 44px; bottom: 32px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+
+  .version {
+    font-size: 11px; letter-spacing: 1px; color: rgba(255,255,255,0.6);
+    text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  }
+  .version b { color: rgba(255,255,255,0.9); font-weight: 600; }
+
+  .bar {
+    width: 100%; height: 4px; border-radius: 2px;
+    background: rgba(255,255,255,0.18); overflow: hidden;
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.3);
+  }
+  .fill {
+    height: 100%; width: 0%; border-radius: 2px;
+    background: linear-gradient(90deg, #b8c94a 0%, #e8ff65 100%);
+    box-shadow: 0 0 8px rgba(232,255,101,0.55);
+    transition: width 180ms ease-out;
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <img id="bg" alt="" />
+  <div class="overlay"></div>
+  <div class="footer">
+    <div class="version">版本 <b id="ver">—</b></div>
+    <div class="bar"><div class="fill" id="fill"></div></div>
+  </div>
+</div>
+
+<script>
+  (async () => {
+    const img = document.getElementById('bg');
+    const fill = document.getElementById('fill');
+    const ver = document.getElementById('ver');
+    const bridge = window.splash;
+    let progress = 0;
+
+    const setProgress = (value) => {
+      progress = Math.min(100, Math.max(0, value));
+      fill.style.width = `${progress}%`;
+    };
+
+    // 背景图与版本号均来自主进程（base64 内嵌，避免 file:// 与 query 编码问题）
+    if (bridge) {
+      try {
+        const data = await bridge.getData();
+        if (data && data.version) ver.textContent = data.version;
+        if (data && data.image) {
+          img.onerror = () => { img.style.display = 'none'; };
+          img.src = data.image;
+        } else {
+          img.style.display = 'none';
+        }
+      } catch (error) {
+        img.style.display = 'none';
+      }
+    } else {
+      img.style.display = 'none';
+    }
+
+    // 加载进度：前段快、后段慢，最多推进到 92%
+    const timer = setInterval(() => {
+      let step;
+      if (progress < 55) step = 1.6 + Math.random();
+      else if (progress < 80) step = 0.8 + Math.random() * 0.5;
+      else step = 0.35 + Math.random() * 0.3;
+      setProgress(progress + step);
+      if (progress >= 92) clearInterval(timer);
+    }, 100);
+
+    // 等主窗口就绪（若已就绪则立即返回）
+    if (bridge) {
+      try { await bridge.waitReady(); } catch { /* 主进程异常时按兜底流程继续 */ }
+    }
+    clearInterval(timer);
+    setProgress(100);
+
+    // 满格后再停留 2 秒
+    setTimeout(() => {
+      if (bridge) bridge.done();
+    }, 2000);
+  })();
+</script>
+</body>
+</html>

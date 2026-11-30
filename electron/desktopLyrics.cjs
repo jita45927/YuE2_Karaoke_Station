@@ -250,7 +250,13 @@ class DesktopLyricsController {
 
   syncState(state) {
     this.playback = validatePlaybackState(state);
-    return this.broadcast();
+    // 播放进度高频同步（约 12Hz），只推给歌词窗口，
+    // 避免主窗口控件被反复重渲染
+    const snapshot = this.snapshot();
+    if (this.isUsable(this.window)) {
+      this.window.webContents.send(CHANNELS.rendererUpdate, snapshot);
+    }
+    return snapshot;
   }
 
   closeWindow() {

@@ -10,8 +10,12 @@ const backendPort = process.env.KARAOKE_BACKEND_PORT || '8765';
 const backendUrl = `http://127.0.0.1:${backendPort}`;
 const rendererUrl = process.env.ELECTRON_RENDERER_URL;
 let mainWindow = null;
+let splashWindow = null;
 let desktopLyrics = null;
 let sidecar = null;
+let mainReady = false;
+let splashReadyResolve = null;
+let splashPayloadCache = null;
 
 function pythonExecutable() {
   if (process.env.KARAOKE_PYTHON) return process.env.KARAOKE_PYTHON;
@@ -87,6 +91,71 @@ function stopSidecar() {
   child.once('exit', () => clearTimeout(forceStop));
 }
 
+function splashPayload() {
+  if (splashPayloadCache) return splashPayloadCache;
+  const candidates = [
+    path.join(process.resourcesPath, 'welcome', 'welcome.jpg'), // 打包后的 extraResources
+    path.join(projectRoot, 'welcome', 'welcome.jpg'),           // 开发态
+    path.join(__dirname, '..', 'welcome', 'welcome.jpg'),
+  ];
+  let image = '';
+  const imagePath = candidates.find((candidate) => fs.existsSync(candidate));
+  if (imagePath) {
+    try {
+      const buffer = fs.readFileSync(imagePath);
+      image = `data:image/jpeg;base64,${buffer.toString('base64')}`;
+    } catch (error) {
+      console.error('[splash] welcome.jpg 读取失败:', imagePath, error.message);
+    }
+  } else {
+    console.error('[splash] 未找到 welcome.jpg，已尝试:', candidates.join(' | '));
+  }
+  splashPayloadCache = { image, version: app.getVersion() };
+  return splashPayloadCache;
+}
+
+function markMainReady() {
+  if (mainReady) return;
+  mainReady = true;
+  const resolve = splashReadyResolve;
+  splashReadyResolve = null;
+  resolve?.();
+}
+
+function destroySplash() {
+  if (splashWindow && !splashWindow.isDestroyed()) splashWindow.destroy();
+  splashWindow = null;
+}
+
+function createSplash() {
+  splashWindow = new BrowserWindow({
+    width: 800,
+    height: 450,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    center: true,
+    show: false,
+    backgroundColor: '#101014',
+    webPreferences: {
+      preload: path.join(__dirname, 'splash-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      devTools: false,
+    },
+  });
+
+  void splashWindow.loadFile(path.join(__dirname, 'splash.html'));
+  splashWindow.once('ready-to-show', () => splashWindow?.show());
+  splashWindow.on('closed', () => { splashWindow = null; });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -96,6 +165,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#101014',
     title: 'YuE2 · 音乐点歌台',
+    icon: path.join(__dirname, '..', 'ico', 'YuE2_Station.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -107,7 +177,11 @@ function createWindow() {
   });
 
   desktopLyrics?.setMainWindow(mainWindow);
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  // 主窗口渲染完成 → 放行 splash 收尾；若 splash 已不在，则直接显示主窗口
+  mainWindow.once('ready-to-show', () => {
+    markMainReady();
+    if (!splashWindow || splashWindow.isDestroyed()) mainWindow.show();
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
     desktopLyrics?.setMainWindow(null);
@@ -140,6 +214,19 @@ app.whenReady().then(() => {
     electron_version: process.versions.electron,
   }));
 
+  ipcMain.handle('splash:get-data', () => splashPayload());
+  ipcMain.handle('splash:wait-ready', () => new Promise((resolve) => {
+    if (mainReady) return resolve(true);
+    splashReadyResolve = () => resolve(true);
+  }));
+  ipcMain.on('splash-done', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    destroySplash();
+  });
+
   desktopLyrics = new DesktopLyricsController({
     BrowserWindow,
     ipcMain,
@@ -149,9 +236,25 @@ app.whenReady().then(() => {
     userDataPath: app.getPath('userData'),
   });
   desktopLyrics.registerIpc();
+
+  createSplash();
   startSidecar();
   createWindow();
   desktopLyrics.setMainWindow(mainWindow);
+
+  // 兜底：主窗口 15 秒内仍未就绪，也放行 splash 收尾
+  const releaseTimer = setTimeout(markMainReady, 15000);
+  releaseTimer.unref();
+  // 兜底：20 秒后 splash 仍在，强制收掉并显示主窗口，避免卡在欢迎画面
+  const hardCloseTimer = setTimeout(() => {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      markMainReady();
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+      destroySplash();
+    }
+  }, 20000);
+  hardCloseTimer.unref();
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -161,6 +264,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('before-quit', () => {
+  if (splashWindow && !splashWindow.isDestroyed()) splashWindow.destroy();
   desktopLyrics?.dispose();
   stopSidecar();
 });

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { get } from 'svelte/store';
   import ChatPanel from './lib/ChatPanel.svelte';
   import HistoryPanel from './lib/HistoryPanel.svelte';
   import AlignmentSetupStatus from './lib/AlignmentSetupStatus.svelte';
@@ -10,6 +11,7 @@
   import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
   import {
     currentSong,
+    getLivePlaybackPosition,
     handleAssistantEvent,
     lyricsState,
     playback,
@@ -57,6 +59,13 @@
     });
   }
 
+  function liveDesktopPlayback(): PlaybackState {
+    const base = get(playback);
+    const position = getLivePlaybackPosition();
+    if (position === null || !base.song_id) return base;
+    return { ...base, position_seconds: position };
+  }
+
   $: if (desktopSyncActive) queueDesktopSync($playback, $lyricsState);
 
   onMount(() => {
@@ -91,11 +100,17 @@
 
     void checkHealth();
     const interval = setInterval(() => void checkHealth(), 4000);
+    // 播放中用音频真实时钟每 80ms 同步一次，避免桌面歌词扫色滞后
+    const lyricsTicker = setInterval(() => {
+      if (!desktopSyncActive) return;
+      queueDesktopSync(liveDesktopPlayback(), get(lyricsState));
+    }, 80);
     return () => {
       active = false;
       desktopSyncActive = false;
       desktopSyncRevision += 1;
       clearInterval(interval);
+      clearInterval(lyricsTicker);
       stopLibrarySync();
       desktopSyncQueue = desktopSyncQueue.then(async () => {
         try {

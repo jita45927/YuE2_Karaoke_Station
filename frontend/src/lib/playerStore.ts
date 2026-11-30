@@ -379,6 +379,20 @@ export function playSongById(songId: string): Promise<boolean> {
   return selectSongById(songId, true);
 }
 
+export async function toggleSongById(songId: string): Promise<boolean> {
+  const state = get(playbackStore);
+  if (state.song_id !== songId) {
+    // 不同歌曲 → 切歌并自动播放
+    return playSongById(songId);
+  }
+  // 同一首歌 → toggle 播放/暂停
+  if (state.playing || desiredPlaying) {
+    pause();
+    return false;
+  }
+  return resume();
+}
+
 export async function playLatest(): Promise<boolean> {
   if (get(songStore).length === 0) await refreshLibrary();
   const latest = getPlayableSongs(get(songStore))[0];
@@ -495,6 +509,12 @@ export function cycleMode(): void {
 
 export function getActualPlaybackState(): PlaybackState {
   return { ...get(playbackStore) };
+}
+
+// 音频真实播放位置（比 timeupdate 驱动的 store 更实时），供桌面歌词高频同步
+export function getLivePlaybackPosition(): number | null {
+  if (!audioElement || !audioElement.src || audioElement.readyState < 1) return null;
+  return audioElement.currentTime;
 }
 
 export async function handlePlaybackEvent(event: PlaybackEvent): Promise<void> {

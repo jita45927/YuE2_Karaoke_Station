@@ -6,9 +6,9 @@
     libraryError,
     libraryLoading,
     playback,
-    playSongById,
     refreshLibrary,
     songs,
+    toggleSongById,
   } from './playerStore.ts';
   import type { Song } from './types.ts';
 
@@ -188,7 +188,7 @@
             disabled={!isPlayableSong(song)}
             aria-current={current ? 'true' : undefined}
             title={song.error || song.title}
-            on:click={() => void playSongById(song.id)}
+            on:click={() => void toggleSongById(song.id)}
           >
             <span class="song-title">{song.title}</span>
             <span
