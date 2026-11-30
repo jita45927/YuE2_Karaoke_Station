@@ -49,9 +49,10 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "generate_music",
             "description": (
-                "真正登记一次 RunningHub API 音乐生成任务。用户明确说生成、开始、来一版，"
-                "或直接说想要一首歌、帮我写/创作一首歌、随便来一首时调用，不必再次确认；"
-                "讨论方案、询问方法或否定生成时禁止调用。"
+                "真正登记一次 RunningHub API 音乐生成任务。用户明确说生成、开始、来一版、"
+                "提交、生成吧，或直接说想要一首歌、帮我写/创作一首歌、随便来一首时调用，不必再次确认；"
+                "讨论方案、询问方法或否定生成时禁止调用。用户只要求写歌词草稿时必须先输出歌词，"
+                "等用户下一条说提交/开始生成/生成吧再调用。"
             ),
             "parameters": {
                 "type": "object",
@@ -132,13 +133,29 @@ _DISCUSSION = re.compile(
     r"|教我.{0,10}(?:生成|写歌|写一首|创作)"
 )
 _POSITIVE = re.compile(
-    r"(?:开始生成|直接生成|立即生成|马上生成|生成一首|生成一版|生成这首|"
+    r"(?:开始生成|直接生成|立即生成|马上生成|生成一首|生成一版|生成这首|生成吧|"
     r"来一版|来一首|出一版|跑一版|开始出歌|提交生成|就这样出|开始吧|"
     r"(?:帮我|给我|为我|替我)(?:(?:写|创作|做)(?:一首|首歌|一版)|一首|首歌)|"
     r"(?:写|创作|做)(?:一首|首歌|一版)|"
     r"我(?:只是|只|就|现在)?(?:想要|要)(?:一首|首歌|一版)|"
-    r"^开始$|^生成$|^开始[，。！？!?,；;]|^生成[，。！？!?,；;])"
+    r"^开始$|^生成$|^提交$|提交吧|^开始[，。！？!?,；;]|^生成[，。！？!?,；;])"
 )
+# 只要求歌词草稿：此时只输出歌词，不提交生成任务
+_LYRICS_ONLY = re.compile(
+    r"(?:先|先给我|先帮我|帮我|给我|替我|来|写|出|发|改|润色|优化|看看).{0,6}歌词"
+    r"|的歌词"
+    r"|歌词.{0,6}(?:先|看看|一下|发我|给我|写|改|润色|优化)"
+)
+# 同一句话里出现这些执行词时，即使提到歌词也按生成处理
+_EXPLICIT_COMMAND = re.compile(r"生成|提交|开始|来一版|跑一版|出一版")
+
+
+def is_lyrics_only_request(text: str) -> bool:
+    """本轮只要歌词草稿，不能提交生成任务。"""
+    normalized = " ".join(text.strip().lower().split())
+    if not normalized or not _LYRICS_ONLY.search(normalized):
+        return False
+    return not _EXPLICIT_COMMAND.search(normalized)
 
 
 def has_explicit_generation_intent(text: str) -> bool:
@@ -147,7 +164,11 @@ def has_explicit_generation_intent(text: str) -> bool:
         return False
     if _NEGATIVE.search(normalized) or _DISCUSSION.search(normalized):
         return False
-    return bool(_POSITIVE.search(normalized))
+    if not _POSITIVE.search(normalized):
+        return False
+    if _LYRICS_ONLY.search(normalized) and not _EXPLICIT_COMMAND.search(normalized):
+        return False
+    return True
 
 
 @dataclass

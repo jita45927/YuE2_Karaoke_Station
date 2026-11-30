@@ -17,6 +17,7 @@ from app.assistant_tools import (
     ToolContext,
     execute_tool,
     has_explicit_generation_intent,
+    is_lyrics_only_request,
 )
 from app.conversation_store import ConversationStore
 from app.job_service import GenerationJobService
@@ -30,7 +31,7 @@ MAX_HISTORY = 60
 API_ONLY_PROMPT = """你是 YuE2 点歌台的音乐创作搭档。你只使用 RunningHub API 生成 MP3，不能调用本地 YuE2/ComfyUI 引擎，也没有参数表单可填写。
 用中文、口语、简短地交流；先理解画面与情绪，再给出具体的歌名、英文风格、歌词结构、BPM、配器和时长建议。不要复刻具体歌手，把参考拆成年代、编制、嗓音和节奏特征。
 
-生成边界是硬性要求：只有本轮用户明确说“生成”“开始”“来一版”“跑一版”等执行指令时，才调用 generate_music。“我想要一首歌”“帮我写/创作一首歌”“给我一首歌”“随便来一首”也是直接生成指令，不必再次确认，风格、歌词等由你自主设计。讨论风格、修改建议、询问生成方法、用户说先不要生成时，只能讨论，不能提交。每次明确指令最多生成一首，即使需要补充信息也不要连续提交多个任务。工具被拒绝后不得重复口头承诺或反复调用同一工具。
+生成边界是硬性要求：只有本轮用户明确说“生成”“开始”“来一版”“跑一版”“提交”“生成吧”等执行指令时，才调用 generate_music。“我想要一首歌”“帮我写/创作一首歌”“给我一首歌”“随便来一首”也是直接生成指令，不必再次确认，风格、歌词等由你自主设计。讨论风格、修改建议、询问生成方法、用户说先不要生成时，只能讨论，不能提交。用户只要求歌词时（如“先给我写段歌词”“写段歌词看看”“歌词先发我”），只输出完整歌词正文供确认，严禁调用 generate_music；等用户下一条明确说“提交”“开始生成”“生成吧”时，再沿用已确认的歌名、歌词和参数提交，不要重新索要。每次明确指令最多生成一首，即使需要补充信息也不要连续提交多个任务。工具被拒绝后不得重复口头承诺或反复调用同一工具。
 调用 generate_music 前补全歌名、英文 style、完整 lyrics、duration_seconds、cot、steps、cfg、seed，可选 abc 与 lm_seed。
 
 ▌完整优先 · 时长预算铁则：
@@ -115,6 +116,7 @@ class PreparedChat:
     history: list[dict]
     settings: LlmSettings
     explicit_generation: bool
+    lyrics_only: bool
 
     @property
     def generation_request_id(self) -> str:
@@ -187,6 +189,7 @@ class AssistantService:
             history=history,
             settings=llm_settings,
             explicit_generation=has_explicit_generation_intent(body.message),
+            lyrics_only=is_lyrics_only_request(body.message),
         )
 
     @staticmethod
@@ -212,6 +215,17 @@ class AssistantService:
         messages = [{"role": "system", "content": API_ONLY_PROMPT}]
         if knowledge:
             messages.append({"role": "system", "content": knowledge})
+        if prepared.lyrics_only:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "本轮用户只要求歌词草稿：直接在回复中输出完整歌词正文（分行并带标准段落标记），"
+                        "不要调用 generate_music，也不要声称已提交或已生成；"
+                        "等用户下一条明确说提交/开始生成/生成吧时再提交。"
+                    ),
+                }
+            )
         messages.extend(prepared.history)
         response_parts: list[str] = []
         tool_errors: list[str] = []

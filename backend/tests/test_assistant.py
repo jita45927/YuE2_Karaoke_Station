@@ -148,6 +148,22 @@ class AssistantApiTests(unittest.TestCase):
         self.assertNotIn("不应再次请求模型", stored["messages"][-1]["content"])
         self.assertEqual(self.client.get("/api/assistant/conversations").json()["conversations"][0]["id"], conversation_id)
 
+    def test_lyrics_draft_request_does_not_submit(self):
+        self.llm.rounds = [
+            {"text": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯", "calls": []},
+        ]
+        _, events = self.chat("先给我写段歌词", request_id="lyrics-draft")
+        self.assertEqual(self.jobs.list(), [])
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self.assertEqual(events[-1]["type"], "message.complete")
+        system_notes = [
+            message["content"]
+            for message in self.llm.requests[0]["messages"]
+            if message["role"] == "system"
+        ]
+        self.assertTrue(any("只要求歌词草稿" in note for note in system_notes))
+
     def test_explicit_generation_duplicate_tool_calls_submit_only_once(self):
         self.llm.rounds = [
             {
@@ -253,12 +269,19 @@ class AssistantApiTests(unittest.TestCase):
             "我不想要一首歌",
             "先别写歌",
             "教我写一首歌",
+            "先给我写段歌词",
+            "写段歌词看看",
+            "帮我写首歌的歌词",
+            "歌词先发我看看",
         ):
             with self.subTest(text=text):
                 self.assertFalse(has_explicit_generation_intent(text))
         for text in (
             "开始",
             "生成",
+            "生成吧",
+            "提交",
+            "提交吧",
             "开始生成这首",
             "来一版",
             "那就跑一版",
