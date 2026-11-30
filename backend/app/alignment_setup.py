@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.aligner_bridge import WORKER_SCRIPT, find_aligner_python
+from app.aligner_bridge import WORKER_SCRIPT, clear_cuda_cache, find_aligner_python
 
 PYTHON_VERSION = "3.11.9"
 PYTHON_URLS = (
@@ -189,6 +189,7 @@ class AlignmentSetupService:
             )
             os.environ["KARAOKE_ALIGNER_PYTHON"] = interpreter
             find_aligner_python.cache_clear()
+            clear_cuda_cache()
             self._write_log(f"歌词对齐环境已就绪：{interpreter}")
             self._update("ready", "歌词对齐环境已就绪")
         except SetupStopped:

@@ -37,12 +37,14 @@ class LyricsAlignmentService:
         runner: AlignerRunner | None = None,
         minimum_coverage: float = 0.35,
         readiness_gate: Callable[[], bool] | None = None,
+        device_provider: Callable[[], str] | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.archive = MusicArchive(data_dir / "music")
         self.runner = runner or run_aligner
         self.minimum_coverage = minimum_coverage
         self.readiness_gate = readiness_gate
+        self.device_provider = device_provider
         self._queue: deque[str] = deque()
         self._queued: set[str] = set()
         self._condition = threading.Condition(threading.RLock())
@@ -163,14 +165,36 @@ class LyricsAlignmentService:
 
         model_path = self.data_dir / "models" / "faster-whisper-small"
         model = str(model_path) if (model_path / "model.bin").is_file() else None
-        payload = self.runner(
-            audio_path,
-            lyrics_text,
-            audio_path.with_suffix(".vocals.wav"),
-            cache_dir=self.data_dir / "cache",
-            log_path=self.data_dir / "logs" / f"align-{song_id}.log",
-            model=model,
-        )
+        device = self.device_provider() if self.device_provider is not None else "cpu"
+        options = {
+            "cache_dir": self.data_dir / "cache",
+            "log_path": self.data_dir / "logs" / f"align-{song_id}.log",
+            "model": model,
+        }
+        try:
+            payload = self.runner(
+                audio_path,
+                lyrics_text,
+                audio_path.with_suffix(".vocals.wav"),
+                device=device,
+                **options,
+            )
+        except Exception as exc:
+            if device != "cuda":
+                raise
+            # GPU 驱动或显存问题不应让整首歌失败，降级 CPU 重跑一次
+            logger.warning("CUDA 处理失败，自动降级 CPU 重试：%s", exc)
+            payload = self.runner(
+                audio_path,
+                lyrics_text,
+                audio_path.with_suffix(".vocals.wav"),
+                device="cpu",
+                **options,
+            )
+            if isinstance(payload, dict):
+                backend = payload.get("backend")
+                if isinstance(backend, dict):
+                    backend["degraded"] = True
         if not isinstance(payload, dict):
             raise RuntimeError("对齐器返回格式无效")
         stats = self._stats(payload)

@@ -3,10 +3,12 @@ import os
 import tempfile
 import threading
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2125927455889383426"
+ComputeDevice = Literal["auto", "cpu", "cuda"]
 
 
 class RunningHubSettings(BaseModel):
@@ -24,9 +26,15 @@ class LlmSettings(BaseModel):
     api_key: str = ""
 
 
+class AlignmentSettings(BaseModel):
+    # auto 表示首次启动时按本机 CUDA 是否可用来决定默认值
+    compute_device: ComputeDevice = "auto"
+
+
 class StoredSettings(BaseModel):
     runninghub: RunningHubSettings = Field(default_factory=RunningHubSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
+    alignment: AlignmentSettings = Field(default_factory=AlignmentSettings)
 
 
 class ServiceSettings(BaseModel):
@@ -84,6 +92,17 @@ class SettingsStore:
     def secrets(self) -> StoredSettings:
         with self._lock:
             return self._read()
+
+    def alignment_device(self) -> str:
+        """返回用户保存的算力偏好（auto / cpu / cuda）。"""
+        with self._lock:
+            return self._read().alignment.compute_device
+
+    def set_alignment_device(self, device: ComputeDevice) -> None:
+        with self._lock:
+            settings = self._read()
+            settings.alignment.compute_device = device
+            self._write_atomic(settings)
 
     def update(self, patch: SettingsUpdate) -> ServiceSettings:
         with self._lock:

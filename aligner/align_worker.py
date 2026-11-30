@@ -297,6 +297,29 @@ def separate_vocals(audio: Path, vocals_out: Path, model_name: str, device: str 
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+_DLL_HANDLES: list[Any] = []
+
+
+def _enable_torch_cuda_dlls() -> None:
+    """Windows 下 ctranslate2 需要 torch 自带的 CUDA 运行库目录。"""
+    if os.name != "nt":
+        return
+    try:
+        import torch
+    except Exception:
+        return
+    lib = Path(torch.__file__).resolve().parent / "lib"
+    if not lib.is_dir():
+        return
+    current = os.environ.get("PATH", "")
+    if str(lib) not in current.split(os.pathsep):
+        os.environ["PATH"] = str(lib) + os.pathsep + current
+    try:
+        _DLL_HANDLES.append(os.add_dll_directory(str(lib)))
+    except OSError:
+        pass
+
+
 def transcribe(
     vocals: Path,
     model_size: str,
@@ -306,6 +329,8 @@ def transcribe(
     initial_prompt: Optional[str] = None,
 ) -> tuple[list[tuple[str, float, float]], dict[str, Any]]:
     """faster-whisper 词级识别；一个词含多个中文单元时均分该词时间。"""
+    if device == "cuda":
+        _enable_torch_cuda_dlls()
     from faster_whisper import WhisperModel
 
     log(f"加载 faster-whisper 模型 {model_size}（{device}/{compute_type}）")

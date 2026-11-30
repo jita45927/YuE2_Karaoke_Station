@@ -235,6 +235,15 @@ export type AlignmentSetupPhase =
   | 'ready'
   | 'error';
 
+export type ComputeDevice = 'cpu' | 'cuda';
+export type ComputeDevicePreference = 'auto' | ComputeDevice;
+
+export interface AlignmentDeviceState {
+  cuda_available: boolean;
+  device: ComputeDevice;
+  preference: ComputeDevicePreference;
+}
+
 export interface AlignmentSetupState {
   status: 'idle' | 'running' | 'ready' | 'error';
   phase: AlignmentSetupPhase;

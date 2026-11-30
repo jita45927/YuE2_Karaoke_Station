@@ -272,6 +272,44 @@ class AlignmentServiceTests(unittest.TestCase):
         self.assertFalse(list(target.glob("*.tmp")))
         service.close()
 
+    def test_cuda_failure_falls_back_to_cpu_once(self):
+        self.create_song()
+        devices = []
+
+        def runner(*args, **kwargs):
+            devices.append(kwargs["device"])
+            if kwargs["device"] == "cuda":
+                raise RuntimeError("CUDA out of memory")
+            return payload([word(0, 1.0, "line"), word(1, 3.0, "line")])
+
+        service = LyricsAlignmentService(
+            self.data_dir,
+            runner=runner,
+            device_provider=lambda: "cuda",
+        )
+        service.enqueue("song-1")
+        service.run_once()
+        self.assertEqual(devices, ["cuda", "cpu"])
+        manifest = self.manifest()
+        self.assertEqual(manifest["lyrics_status"], "ready")
+        self.assertTrue(manifest["lyrics"]["backend"]["degraded"])
+        service.close()
+
+    def test_cpu_failure_does_not_retry(self):
+        self.create_song()
+        devices = []
+
+        def runner(*args, **kwargs):
+            devices.append(kwargs["device"])
+            raise RuntimeError("cpu failure")
+
+        service = LyricsAlignmentService(self.data_dir, runner=runner)
+        service.enqueue("song-1")
+        service.run_once()
+        self.assertEqual(devices, ["cpu"])
+        self.assertEqual(self.manifest()["lyrics_status"], "failed")
+        service.close()
+
     def test_readiness_gate_keeps_song_pending_without_calling_aligner(self):
         self.create_song()
         ready = False
@@ -329,6 +367,44 @@ class AlignmentServiceTests(unittest.TestCase):
         client.close()
         jobs.close()
         alignment.close()
+
+
+class AlignmentDeviceApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temporary_directory.name) / "data"
+        self.store = SettingsStore(self.data_dir / "settings.json")
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def test_defaults_to_cpu_when_cuda_unavailable_and_rejects_cuda(self):
+        with patch("app.main.cuda_available", return_value=False):
+            client = TestClient(create_app(self.store, data_dir=self.data_dir))
+            state = client.get("/api/alignment/device")
+            self.assertEqual(
+                state.json(),
+                {"cuda_available": False, "device": "cpu", "preference": "auto"},
+            )
+            rejected = client.put("/api/alignment/device", json={"device": "cuda"})
+            self.assertEqual(rejected.status_code, 409)
+            self.assertIn("CUDA", rejected.json()["detail"])
+            accepted = client.put("/api/alignment/device", json={"device": "cpu"})
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(self.store.alignment_device(), "cpu")
+            client.close()
+
+    def test_defaults_to_cuda_when_available_and_persists_choice(self):
+        with patch("app.main.cuda_available", return_value=True):
+            client = TestClient(create_app(self.store, data_dir=self.data_dir))
+            state = client.get("/api/alignment/device").json()
+            self.assertEqual(state["device"], "cuda")
+            self.assertEqual(state["preference"], "auto")
+            saved = client.put("/api/alignment/device", json={"device": "cuda"})
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["preference"], "cuda")
+            self.assertEqual(self.store.alignment_device(), "cuda")
+            client.close()
 
 
 if __name__ == "__main__":

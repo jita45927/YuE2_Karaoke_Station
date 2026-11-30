@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -61,6 +62,38 @@ def find_aligner_python() -> str | None:
     return None
 
 
+_CUDA_CACHE: dict[str, bool] = {}
+_CUDA_LOCK = threading.Lock()
+
+
+def cuda_available() -> bool:
+    """在对齐解释器中检测 CUDA；按解释器路径缓存，避免重复导入 torch。"""
+    interpreter = find_aligner_python()
+    if interpreter is None:
+        return False
+    with _CUDA_LOCK:
+        if interpreter in _CUDA_CACHE:
+            return _CUDA_CACHE[interpreter]
+    try:
+        process = subprocess.run(
+            [interpreter, "-c", "import torch; print(1 if torch.cuda.is_available() else 0)"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        available = process.returncode == 0 and process.stdout.strip() == "1"
+    except (OSError, subprocess.SubprocessError):
+        available = False
+    with _CUDA_LOCK:
+        _CUDA_CACHE[interpreter] = available
+    return available
+
+
+def clear_cuda_cache() -> None:
+    with _CUDA_LOCK:
+        _CUDA_CACHE.clear()
+
+
 def _log_tail(log_path: Path, count: int = 12) -> str:
     try:
         return "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-count:])
@@ -77,11 +110,16 @@ def run_aligner(
     log_path: str | Path,
     model: str | None = None,
     timeout: float | None = None,
+    device: str = "cpu",
 ) -> dict[str, Any]:
     """同步调用 worker；调用方负责在线程中排队，失败时保留真实异常。"""
     interpreter = find_aligner_python()
     if interpreter is None:
         raise RuntimeError("未找到可用的 Python 3.11 对齐环境（需 torch、demucs、faster-whisper）")
+    if device == "cuda" and not cuda_available():
+        raise RuntimeError("当前环境未检测到可用 CUDA，请切换到 CPU 模式后重试")
+    # GTX 10 系等算力 < 7.0 的 GPU 不支持高效 fp16，int8_float32 兼容性最好
+    compute_type = "int8_float32" if device == "cuda" else "int8"
     audio = Path(audio_path).expanduser().resolve()
     if not audio.is_file():
         raise RuntimeError(f"待对齐音频不存在：{audio}")
@@ -111,9 +149,9 @@ def run_aligner(
             "--model",
             selected_model,
             "--device",
-            "cpu",
+            device,
             "--compute-type",
-            "int8",
+            compute_type,
             "--reuse-vocals",
         ]
         environment = os.environ.copy()
@@ -124,7 +162,8 @@ def run_aligner(
         environment.setdefault("HF_HUB_ETAG_TIMEOUT", "15")
         environment.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
         with log_target.open("w", encoding="utf-8") as log:
-            log.write("本地歌词后处理：CPU / int8\n")
+            label = "CUDA" if device == "cuda" else "CPU"
+            log.write(f"本地歌词后处理：{label} / {compute_type}\n")
             log.write(" ".join(command) + "\n")
             log.flush()
             try:

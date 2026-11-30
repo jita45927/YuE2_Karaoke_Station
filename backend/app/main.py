@@ -4,6 +4,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,6 +22,8 @@ class ImportSongPayload(BaseModel):
 class ExportPayload(BaseModel):
     target_path: str
 
+
+from app.aligner_bridge import cuda_available
 from app.alignment_service import LyricsAlignmentService
 from app.alignment_setup import AlignmentSetupService
 from app.assistant_service import (
@@ -40,6 +43,10 @@ from app.settings_store import ServiceSettings, SettingsStore, SettingsUpdate
 class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "karaoke-backend"
+
+
+class AlignmentDeviceUpdate(BaseModel):
+    device: Literal["cpu", "cuda"]
 
 
 def create_app(
@@ -62,9 +69,18 @@ def create_app(
     store = settings_store or SettingsStore(data_dir / "settings.json")
     jobs = job_service or GenerationJobService(data_dir, store, runninghub_client)
     setup = alignment_setup_service or AlignmentSetupService(data_dir)
+
+    def alignment_device() -> str:
+        """auto 跟随本机 CUDA 可用性；显式 CUDA 在不可用时退回 CPU。"""
+        preference = store.alignment_device()
+        if preference == "cpu":
+            return "cpu"
+        return "cuda" if cuda_available() else "cpu"
+
     alignment = alignment_service or LyricsAlignmentService(
         data_dir,
         readiness_gate=setup.is_ready if auto_setup else None,
+        device_provider=alignment_device,
     )
     jobs.set_on_audio_ready(alignment.enqueue)
     library = SongLibrary(data_dir, jobs)
@@ -123,6 +139,31 @@ def create_app(
     @application.post("/api/alignment/setup/retry")
     def retry_alignment_setup() -> dict:
         return setup.retry()
+
+    @application.get("/api/alignment/device")
+    def get_alignment_device() -> dict:
+        preference = store.alignment_device()
+        available = cuda_available()
+        return {
+            "cuda_available": available,
+            "device": alignment_device(),
+            "preference": preference,
+        }
+
+    @application.put("/api/alignment/device")
+    def put_alignment_device(body: AlignmentDeviceUpdate) -> dict:
+        available = cuda_available()
+        if body.device == "cuda" and not available:
+            raise HTTPException(
+                status_code=409,
+                detail="当前环境未检测到可用 CUDA，无法启用 GPU 模式",
+            )
+        store.set_alignment_device(body.device)
+        return {
+            "cuda_available": available,
+            "device": body.device,
+            "preference": store.alignment_device(),
+        }
 
     @application.get("/api/settings", response_model=ServiceSettings)
     def get_settings() -> ServiceSettings:

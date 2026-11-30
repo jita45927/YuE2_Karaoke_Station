@@ -4,6 +4,7 @@
   import ChatPanel from './lib/ChatPanel.svelte';
   import HistoryPanel from './lib/HistoryPanel.svelte';
   import AlignmentSetupStatus from './lib/AlignmentSetupStatus.svelte';
+  import ComputeDeviceSlider from './lib/ComputeDeviceSlider.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LyricsPanel from './lib/LyricsPanel.svelte';
   import PlayerControls from './lib/PlayerControls.svelte';
@@ -145,6 +146,7 @@
       </div>
     </div>
     <div class="topbar-right">
+      <ComputeDeviceSlider />
       <AlignmentSetupStatus />
       <div class="service-status" class:online={serviceState === 'online'}>
         <span class="status-dot"></span>
