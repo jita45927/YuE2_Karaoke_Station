@@ -176,6 +176,25 @@ class AssistantApiTests(unittest.TestCase):
         self.jobs.run_once()
         self.assertEqual(self.runninghub.submit_calls, 1)
 
+    def test_lyrics_draft_cannot_generate_in_same_turn(self):
+        self.llm.rounds = [
+            {"text": "[Verse]\n路灯陪着晚归的人", "calls": [generation_call("call-draft")]},
+        ]
+        _, events = self.chat("先写段词", request_id="lyrics-gate")
+        self.assertEqual(self.jobs.list(), [])
+        error = next(event for event in events if event["type"] == "tool.error")
+        self.assertIn("只确认歌词", error["error"])
+        self.assertIn("未提交", "".join(event.get("delta", "") for event in events))
+
+        # 用户明确确认后才允许登记任务
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-after-confirm")]},
+            {"text": "任务已登记。", "calls": []},
+        ]
+        _, events = self.chat("提交", request_id="lyrics-confirm")
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+
     def test_explicit_generation_duplicate_tool_calls_submit_only_once(self):
         self.llm.rounds = [
             {
@@ -305,6 +324,13 @@ class AssistantApiTests(unittest.TestCase):
             "不要重新提交",
             "先别重新生成",
             "再写一段歌词",
+            "先出歌词",
+            "先写段词",
+            "先出词",
+            "词先给我",
+            "先填个词",
+            "好的",
+            "可以",
         ):
             with self.subTest(text=text):
                 self.assertFalse(has_explicit_generation_intent(text))

@@ -147,9 +147,10 @@ _POSITIVE = re.compile(
 )
 # 只要求歌词草稿：此时只输出歌词，不提交生成任务
 _LYRICS_ONLY = re.compile(
-    r"(?:先|先给我|先帮我|帮我|给我|替我|来|写|出|发|改|润色|优化|看看).{0,6}歌词"
+    r"(?:先|先给我|先帮我|帮我|给我|替我|来|写|出|发|改|润色|优化|看看|填)"
+    r".{0,8}(?:歌词|词)"
     r"|的歌词"
-    r"|歌词.{0,6}(?:先|看看|一下|发我|给我|写|改|润色|优化)"
+    r"|(?:歌词|词).{0,6}(?:先|看看|一下|发我|给我|写|改|润色|优化)"
 )
 # 同一句话里出现这些执行词时，即使提到歌词也按生成处理
 _EXPLICIT_COMMAND = re.compile(r"生成|提交|开始|来一版|跑一版|出一版")
@@ -184,6 +185,8 @@ class ToolContext:
     generation_request_id: str
     emit: Callable[[dict], None]
     generation_job: GenerationJob | None = None
+    # 本轮只确认歌词时，即使模型尝试提交也拒绝
+    lyrics_only: bool = False
 
 
 def _dump(model) -> dict:
@@ -313,6 +316,8 @@ def _estimate_safe_duration(lyrics: str, style: str, bpm_hint: float | None = No
 
 
 def _generate(args: dict, ctx: ToolContext) -> dict:
+    if getattr(ctx, "lyrics_only", False):
+        raise ToolError("本轮只确认歌词，未提交生成；请先确认歌词，再明确说“提交”或“开始生成”")
     if not ctx.explicit_generation:
         raise ToolError("本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务")
     if ctx.generation_job is not None:
