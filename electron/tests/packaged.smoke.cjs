@@ -236,7 +236,16 @@ async function verifyDesktopLyrics() {
     () => main.evaluate("[...document.querySelectorAll('.lyrics-viewport li span')].some(node => node.textContent === '便携歌词已恢复')"),
     '种子歌曲歌词载入',
   );
-  await main.evaluate(`window.karaoke.desktopLyrics.show()`);
+  // 主界面按钮应能直接显示/隐藏桌面歌词，无需进入设置
+  assert.equal(
+    await main.evaluate("document.querySelector('.lyrics-button')?.getAttribute('aria-label') ?? ''"),
+    '显示桌面歌词',
+  );
+  await main.evaluate("document.querySelector('.lyrics-button').click()");
+  await waitFor(
+    () => main.evaluate("document.querySelector('.lyrics-button')?.getAttribute('aria-label') === '隐藏桌面歌词'"),
+    '主界面桌面歌词按钮切换',
+  );
   await main.evaluate(`window.karaoke.desktopLyrics.updateAppearance({ fontSize: 45 })`);
   const lyrics = await connectPage('desktop-lyrics.html');
   await waitFor(
