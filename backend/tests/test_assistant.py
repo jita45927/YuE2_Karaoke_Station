@@ -13,7 +13,11 @@ from fastapi.testclient import TestClient
 from app.alignment_service import LyricsAlignmentService
 from app.archive import MusicArchive
 from app.assistant_llm import OpenAICompatibleClient
-from app.assistant_service import AssistantService
+from app.assistant_service import (
+    HISTORY_SUMMARY_CHARS,
+    MAX_HISTORY_CHARS,
+    AssistantService,
+)
 from app.assistant_tools import (
     TOOL_NAMES,
     ToolError,
@@ -522,6 +526,7 @@ class AssistantApiTests(unittest.TestCase):
             "先填个词",
             "好的",
             "可以",
+            "先别跑吧",
         ):
             with self.subTest(text=text):
                 self.assertFalse(has_explicit_generation_intent(text))
@@ -531,6 +536,8 @@ class AssistantApiTests(unittest.TestCase):
             "生成吧",
             "提交",
             "提交吧",
+            "跑吧",
+            "开跑",
             "开始生成这首",
             "来一版",
             "那就跑一版",
@@ -561,6 +568,165 @@ class AssistantApiTests(unittest.TestCase):
                 "update_song_lrc",
             },
         )
+
+    def test_short_affirmative_after_confirmation_request_is_explicit(self):
+        prompt = "要真做的话，我现在重新提交一次，你说「跑吧」我就提交。"
+        self.assertTrue(has_explicit_generation_intent("跑吧", prompt))
+        self.assertTrue(has_explicit_generation_intent("好", prompt))
+        self.assertTrue(has_explicit_generation_intent("可以", prompt))
+        # 助手没有请求确认时，模糊应答不能触发付费提交
+        self.assertFalse(has_explicit_generation_intent("好", "这首古筝铺得不错。"))
+        self.assertFalse(has_explicit_generation_intent("可以", None))
+        # 明确拒绝仍然优先
+        self.assertFalse(has_explicit_generation_intent("先别跑吧", prompt))
+
+    def test_confirm_word_after_assistant_prompt_submits_job(self):
+        self.llm.rounds = [
+            {"text": "要真做的话，我现在重新提交一次，你说「跑吧」我就提交。", "calls": []},
+        ]
+        response, _ = self.chat("先讨论一下这版", request_id="confirm-ask")
+        conversation_id = response.headers["X-Conversation-Id"]
+
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-confirm")]},
+            {"text": "任务已登记。", "calls": []},
+        ]
+        _, events = self.chat("跑吧", request_id="confirm-run", conversation_id=conversation_id)
+        jobs = self.jobs.list()
+        self.assertEqual(len(jobs), 1)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        completed = next(event for event in events if event["type"] == "tool.complete")
+        self.assertEqual(completed["output"]["job"]["id"], jobs[0].id)
+        self.assertEqual(completed["output"]["job"]["status"], "queued")
+        self.assertEqual(completed["output"]["state"], "queued")
+        self.assertEqual(completed["output"]["summary"].count("夜路"), 1)
+
+    def test_unconfirmed_short_affirmative_does_not_submit(self):
+        for index, text in enumerate(("好", "可以")):
+            with self.subTest(text=text):
+                self.llm.rounds = [
+                    {"text": "", "calls": [generation_call(f"call-{index}")]},
+                ]
+                _, events = self.chat(text, request_id=f"short-{index}")
+                self.assertEqual(self.jobs.list(), [])
+                self.assertEqual(self.runninghub.submit_calls, 0)
+                errors = [event for event in events if event["type"] == "tool.error"]
+                self.assertEqual(len(errors), 1)
+                self.assertIn("没有明确生成指令", errors[0]["error"])
+                self.assertEqual(errors[0]["output"]["state"], "confirmation_required")
+                self.assertFalse(errors[0]["output"]["retryable"])
+                self.assertIn("跑吧", errors[0]["output"]["confirm_words"])
+
+    def test_identical_generate_calls_in_one_round_are_deduplicated(self):
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    generation_call("call-same-a"),
+                    generation_call("call-same-b"),
+                ],
+            },
+            {"text": "任务已登记。", "calls": []},
+        ]
+        _, events = self.chat("开始生成一首《夜路》", request_id="same-round-dedupe")
+        jobs = self.jobs.list()
+        self.assertEqual(len(jobs), 1)
+        completed = [event for event in events if event["type"] == "tool.complete"]
+        self.assertEqual(len(completed), 2)
+        self.assertEqual(completed[0]["output"]["job"]["id"], jobs[0].id)
+        self.assertEqual(completed[1]["output"]["job"]["id"], jobs[0].id)
+        self.assertFalse(completed[0]["output"].get("deduplicated"))
+        self.assertTrue(completed[1]["output"]["deduplicated"])
+        self.assertEqual(
+            len([event for event in events if event["type"] == "generation.updated"]), 1
+        )
+
+    def test_fabricated_task_number_gets_correction_and_is_persisted(self):
+        self.llm.rounds = [
+            {"text": "任务号 abc123 已提交，状态 queued，稍后就能听。", "calls": []},
+        ]
+        response, events = self.chat("帮我看看这版歌词的情绪", request_id="fabricated-job")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertIn("本轮没有实际提交", deltas)
+        conversation_id = response.headers["X-Conversation-Id"]
+        stored = self.client.get(f"/api/assistant/conversations/{conversation_id}").json()
+        self.assertIn("本轮没有实际提交", stored["messages"][-1]["content"])
+
+    def test_history_question_is_exempt_from_correction(self):
+        self.llm.rounds = [
+            {"text": "上次那个任务号是 abc123，已提交。", "calls": []},
+        ]
+        _, events = self.chat("上次那个任务号是多少", request_id="history-question")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertNotIn("本轮没有实际提交", deltas)
+
+    def test_alignment_queue_does_not_trigger_submission_correction(self):
+        self.llm.rounds = [
+            {
+                "text": "《归途》的歌词已重新进入对齐队列，正在对齐排队中，是否成功以本地对齐结果为准。",
+                "calls": [],
+            },
+        ]
+        _, events = self.chat("重新计算《归途》的歌词", request_id="alignment-queue")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertNotIn("本轮没有实际提交", deltas)
+
+    def test_task_queue_claim_still_triggers_submission_correction(self):
+        self.llm.rounds = [{"text": "任务排队中，稍等就好。", "calls": []}]
+        _, events = self.chat("进度怎么样了", request_id="task-queue")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertIn("本轮没有实际提交", deltas)
+
+    def test_long_history_is_summarized_and_recent_job_state_is_injected(self):
+        conversation = self.assistant.conversations.create()
+        for index in range(30):
+            self.assistant.conversations.append_turn(
+                conversation["id"],
+                request_id=f"history-{index}",
+                user_text=f"第 {index} 轮：" + "我们继续讨论这首歌的编曲细节。" * 20,
+            )
+            self.assistant.conversations.append_assistant(
+                conversation["id"],
+                "助手回复：" + "主歌减配器，副歌铺满和声。" * 60,
+                f"assistant-history-{index}",
+                tools=[
+                    {
+                        "tool": "generate_music",
+                        "status": "complete",
+                        "detail": "任务已登记",
+                        "job_id": "job-old",
+                    }
+                ],
+            )
+        job = self.jobs.create(job_body(request_id="budget-job"))
+        self.llm.rounds = [{"text": "我只按真实任务状态回答。", "calls": []}]
+        self.chat(
+            "继续刚才那首歌的编曲", request_id="budget-turn", conversation_id=conversation["id"]
+        )
+
+        sent = self.llm.requests[0]["messages"]
+        summary_notes = [
+            message["content"]
+            for message in sent
+            if message["role"] == "system" and "较早对话摘要" in message["content"]
+        ]
+        self.assertEqual(len(summary_notes), 1)
+        self.assertLessEqual(len(summary_notes[0]), HISTORY_SUMMARY_CHARS + 1)
+        job_notes = [
+            message["content"]
+            for message in sent
+            if message["role"] == "system" and "最近任务真实状态" in message["content"]
+        ]
+        self.assertEqual(len(job_notes), 1)
+        self.assertIn(job.id, job_notes[0])
+        self.assertIn("status=queued", job_notes[0])
+        history_chars = sum(
+            len(message["content"])
+            for message in sent
+            if message["role"] in {"user", "assistant"} or "较早对话摘要" in message["content"]
+        )
+        self.assertLessEqual(history_chars, MAX_HISTORY_CHARS)
+
 
 
 class GenerateToolValidationTests(unittest.TestCase):

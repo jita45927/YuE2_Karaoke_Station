@@ -7,6 +7,7 @@
     streamAssistantChat,
   } from './assistantApi.ts';
   import { createStreamGuard } from './streamGuard.ts';
+  import { describeToolState, type ToolDisplayState } from './toolViewState.ts';
   import { alignmentNotices } from './playerStore.ts';
   import type {
     AssistantConversation,
@@ -14,7 +15,6 @@
     AssistantSseEvent,
     AssistantToolName,
     GenerationJob,
-    GenerationJobStatus,
   } from './types.ts';
 
   export let backendUrl = '';
@@ -29,6 +29,8 @@
     status: 'running' | 'complete' | 'error';
     detail: string;
     jobId: string | null;
+    output?: unknown;
+    errorDetail?: string;
   }
 
   interface MessageView {
@@ -51,16 +53,6 @@
     retry_lyrics_alignment: '重新对齐歌词',
     get_song_lrc: '读取歌词文件',
     update_song_lrc: '修改歌词文件',
-  };
-
-  const jobLabels: Record<GenerationJobStatus, string> = {
-    queued: '等待提交',
-    submitting: '正在提交',
-    running: '云端生成中',
-    succeeded: '生成完成',
-    failed: '生成失败',
-    cancelled: '已取消',
-    unknown: '状态待核对',
   };
 
   let messages: MessageView[] = [];
@@ -178,20 +170,17 @@
   }
 
   // jobs 必须作为参数传入模板表达式，Svelte 才能跟踪到任务状态变化并重绘卡片
-  function toolJob(tool: ToolView, jobList: GenerationJob[]): GenerationJob | undefined {
-    return tool.jobId ? jobList.find((job) => job.id === tool.jobId) : undefined;
-  }
-
-  function toolStatusLabel(tool: ToolView, jobList: GenerationJob[]): string {
-    const job = toolJob(tool, jobList);
-    if (job) return jobLabels[job.status];
-    if (tool.status === 'complete') return tool.tool === 'generate_music' ? '已登记' : '已完成';
-    return tool.status === 'running' ? '执行中' : '失败';
-  }
-
-  function toolStatusDetail(tool: ToolView, jobList: GenerationJob[]): string {
-    const job = toolJob(tool, jobList);
-    return job ? job.error || job.status_message || jobLabels[job.status] : tool.detail;
+  function toolViewState(tool: ToolView, jobList: GenerationJob[]): ToolDisplayState {
+    const liveJob = tool.jobId ? jobList.find((job) => job.id === tool.jobId) ?? null : null;
+    return describeToolState({
+      tool: tool.tool,
+      status: tool.status,
+      output: tool.output,
+      errorDetail: tool.errorDetail,
+      legacyDetail: tool.detail,
+      legacyJobId: tool.jobId,
+      liveJob,
+    });
   }
 
   async function processEvent(event: AssistantSseEvent): Promise<void> {
@@ -233,6 +222,8 @@
                   status: 'complete',
                   detail: outputDetail(event.output),
                   jobId: outputJobId(event.output),
+                  output: event.output,
+                  errorDetail: undefined,
                 }
               : tool,
           ),
@@ -245,7 +236,14 @@
           ...message,
           tools: message.tools.map((tool) =>
             tool.id === event.tool_call_id
-              ? { ...tool, status: 'error', detail: event.error }
+              ? {
+                  ...tool,
+                  status: 'error',
+                  detail: event.error,
+                  errorDetail: event.error,
+                  output: event.output,
+                  jobId: outputJobId(event.output),
+                }
               : tool,
           ),
         }));
@@ -548,10 +546,26 @@
         {#if message.tools.length > 0}
           <div class="tool-list">
             {#each message.tools as tool (tool.id)}
-              <div class="tool-row" class:tool-error={tool.status === 'error' || toolJob(tool, jobs)?.status === 'failed'}>
-                <span class="tool-status">{toolStatusLabel(tool, jobs)}</span>
+              {@const view = toolViewState(tool, jobs)}
+              <div
+                class="tool-row"
+                class:tool-error={view.tone === 'failure'}
+                class:tool-pending={view.tone === 'pending'}
+              >
+                <span class="tool-status">{view.label}</span>
                 <strong>{toolLabels[tool.tool]}</strong>
-                {#if toolStatusDetail(tool, jobs)}<p>{toolStatusDetail(tool, jobs)}</p>{/if}
+                {#if view.jobId}
+                  <p class="tool-job">
+                    任务 <code>{view.jobId}</code>
+                    {#if view.jobStatusLabel}<span> · {view.jobStatusLabel}</span>{/if}
+                    {#if view.jobTitle}<span> · 《{view.jobTitle}》</span>{/if}
+                  </p>
+                {/if}
+                {#if view.detail && view.detail !== view.label}<p>{view.detail}</p>{/if}
+                {#if view.hint}<p class="tool-hint">提示：{view.hint}</p>{/if}
+                {#if view.confirmWords.length > 0}
+                  <p class="tool-confirm">可用确认词：{view.confirmWords.join('、')}</p>
+                {/if}
               </div>
             {/each}
           </div>
@@ -625,8 +639,15 @@
   .tool-row strong { color: #aaaab2; font-size: 10px; font-weight: 500; }
   .tool-row p { grid-column: 1 / -1; margin: 2px 0 0; color: #777781; font-size: 10px; line-height: 1.6; white-space: pre-wrap; }
   .tool-status { color: var(--accent-soft); font-size: 9px; }
+  .tool-row .tool-job { color: #8b8b95; overflow-wrap: anywhere; }
+  .tool-row .tool-job code { color: var(--accent-soft); font-size: 10px; }
+  .tool-row .tool-hint { color: #9b9b7c; }
+  .tool-row .tool-confirm { color: #d9c48b; }
   .tool-row.tool-error { border-left-color: #a76870; background: rgba(167,104,112,.04); }
   .tool-row.tool-error .tool-status, .tool-row.tool-error p { color: #bc8188; }
+  .tool-row.tool-error .tool-hint { color: #d09aa1; }
+  .tool-row.tool-pending { border-left-color: rgba(214, 170, 80, .55); background: rgba(214, 170, 80, .05); }
+  .tool-row.tool-pending .tool-status { color: #d9c48b; }
   .chat-error { flex: 0 0 auto; margin-bottom: 8px; padding: 8px 10px; border: 1px solid rgba(188,129,136,.16); border-radius: 7px; color: #c88d94; font-size: 10px; line-height: 1.5; background: rgba(188,129,136,.05); }
   .chat-composer { flex: 0 0 auto; padding: 12px 13px 10px; border: 1px solid #303038; border-radius: 13px; background: #1b1b21; box-shadow: 0 8px 28px rgba(0,0,0,.14); }
   textarea { width: 100%; resize: none; border: 0; outline: 0; color: #ddd; background: transparent; font-size: 12px; line-height: 1.6; }

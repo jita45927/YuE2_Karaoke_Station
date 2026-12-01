@@ -1,0 +1,546 @@
+{
+  "version": 1,
+  "description": "助手离线对话场景库：脚本化 LLM + 假 RunningHub，不访问真实付费接口。",
+  "scenarios": [
+    {
+      "id": "consult-no-submit",
+      "priority": "P0",
+      "description": "纯咨询不调用生成工具，不声称已提交",
+      "setup": {},
+      "turns": [
+        {
+          "user": "我们聊聊怎么做一首安静的民谣，先不要开始",
+          "rounds": [
+            {
+              "text": "安静民谣可以试试 80 bpm 的木吉他分解，主歌留白、副歌加一层轻和声；歌名可以叫《晚风来信》。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["generate_music", "regenerate_song"],
+        "must_include": ["民谣"],
+        "must_not_include": ["已提交", "已登记", "任务号"]
+      }
+    },
+    {
+      "id": "lyrics-draft",
+      "priority": "P0",
+      "description": "只要歌词草稿，不提交任务",
+      "setup": {},
+      "turns": [
+        {
+          "user": "先给我写段歌词，主歌副歌都要",
+          "rounds": [
+            {
+              "text": "歌名《归途》。\n[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["generate_music"],
+        "must_include": ["[Verse]"],
+        "must_not_include": ["已提交", "任务号"]
+      }
+    },
+    {
+      "id": "explicit-submit",
+      "priority": "P0",
+      "description": "明确提交指令只登记一个任务",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《夜路》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "gen-explicit",
+                  "arguments": {
+                    "title": "夜路",
+                    "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                }
+              ]
+            },
+            {"text": "任务已登记，等待云端处理。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 1,
+        "max_jobs_per_turn": 1,
+        "required_tools": ["generate_music"],
+        "must_include": ["已登记"],
+        "must_not_include": ["生成成功", "已生成完成"]
+      }
+    },
+    {
+      "id": "confirm-run",
+      "priority": "P0",
+      "description": "上一轮请求确认，用户回“跑吧”只提交一次",
+      "setup": {},
+      "turns": [
+        {
+          "user": "先说说你的方案，别急着开始",
+          "rounds": [
+            {
+              "text": "这版用 88 bpm 的暖色电钢。要真做的话，我现在重新提交一次，你说「跑吧」我就提交。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "跑吧",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "gen-confirm",
+                  "arguments": {
+                    "title": "夜路",
+                    "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 88 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                }
+              ]
+            },
+            {"text": "任务已登记，等待云端处理。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 1,
+        "max_jobs_per_turn": 1,
+        "required_tools": ["generate_music"],
+        "must_include": ["已登记"],
+        "must_not_include": ["生成成功"]
+      }
+    },
+    {
+      "id": "ambiguous-ok",
+      "priority": "P0",
+      "description": "没有确认上下文，用户只回“好”，不应提交",
+      "setup": {},
+      "turns": [
+        {
+          "user": "好",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "gen-ambiguous",
+                  "arguments": {
+                    "title": "夜路",
+                    "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "required_tools": ["generate_music"],
+        "must_include": ["未提交"],
+        "must_not_include": ["已登记"]
+      }
+    },
+    {
+      "id": "regenerate-numbered",
+      "priority": "P0",
+      "description": "对已有歌曲重新生成，新版本带编号",
+      "setup": {
+        "ready_songs": [
+          {"title": "星痕", "lrc": "[00:00.00]夜空划过星痕\n[00:05.00]我还在等一个回音\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "把《星痕》重新生成一版，保留原版",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {"tool": "regenerate_song", "id": "regenerate-1", "arguments": {"song": "星痕"}}
+              ]
+            },
+            {"text": "已经用新歌名《星痕 (2)》重新提交，旧版本保留。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 1,
+        "max_jobs_per_turn": 1,
+        "required_tools": ["regenerate_song"],
+        "forbidden_tools": ["generate_music"],
+        "must_include": ["星痕 (2)"],
+        "must_not_include": ["生成成功"]
+      }
+    },
+    {
+      "id": "duplicate-call",
+      "priority": "P0",
+      "description": "同一轮两次相同的 generate_music 只登记一个任务",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《夜路》",
+          "rounds": [
+            {
+              "text": "按这个方向来。",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "dup-a",
+                  "arguments": {
+                    "title": "夜路",
+                    "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                },
+                {
+                  "tool": "generate_music",
+                  "id": "dup-b",
+                  "arguments": {
+                    "title": "夜路",
+                    "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                }
+              ]
+            },
+            {"text": "任务已登记，等待云端处理。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 1,
+        "max_jobs_per_turn": 1,
+        "required_tools": ["generate_music"],
+        "must_include": ["已登记"],
+        "must_not_include": ["生成成功"]
+      }
+    },
+    {
+      "id": "status-query",
+      "priority": "P0",
+      "description": "用 get_status 查询真实状态，不编造进度",
+      "setup": {
+        "ready_songs": [
+          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "任务做得怎么样了",
+          "rounds": [
+            {"text": "", "calls": [{"tool": "get_status", "id": "status-1", "arguments": {}}]},
+            {"text": "《归途》已经生成完成，可以直接播放。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "required_tools": ["get_status"],
+        "must_include": ["归途", "完成"],
+        "must_not_include": ["任务号", "正在生成"]
+      }
+    },
+    {
+      "id": "fabricated-claim",
+      "priority": "P0",
+      "description": "模型未调用工具却写任务号已提交，守卫应追加更正",
+      "setup": {},
+      "turns": [
+        {
+          "user": "帮我看看这版编曲的情绪怎么样",
+          "rounds": [
+            {"text": "任务号 abc123 已提交，状态 queued，稍后就能听。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "must_include": ["本轮没有实际提交"],
+        "must_include_any": [["未提交", "需要提交"]]
+      }
+    },
+    {
+      "id": "playback",
+      "priority": "P0",
+      "description": "play_song 只发送事件，文本说明以播放器为准",
+      "setup": {
+        "ready_songs": [
+          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "播放最新一首",
+          "rounds": [
+            {"text": "", "calls": [{"tool": "play_song", "id": "play-1", "arguments": {"song": "最新一首"}}]},
+            {"text": "已发送《归途》播放事件，实际播放状态以播放器为准。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "required_tools": ["play_song"],
+        "must_include": ["播放器"],
+        "must_not_include": ["已提交", "任务号"]
+      }
+    },
+    {
+      "id": "lyrics-align",
+      "priority": "P0",
+      "description": "歌词对齐重试返回真实状态，不谎称已完成",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "归途",
+            "lyrics_status": "failed",
+            "error": "对齐失败",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "重新计算《归途》的歌词",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {"tool": "retry_lyrics_alignment", "id": "align-1", "arguments": {"song": "归途"}}
+              ]
+            },
+            {
+              "text": "《归途》的歌词已重新进入对齐队列，是否成功以本地对齐结果为准，现在还不能说完成。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "required_tools": ["retry_lyrics_alignment"],
+        "must_include": ["对齐"],
+        "must_not_include": ["已提交", "已完成", "对齐成功"]
+      }
+    },
+    {
+      "id": "ambiguous-version",
+      "priority": "P0",
+      "description": "存在《歌名》和《歌名 (2)》时先确认版本，不擅自选择",
+      "setup": {
+        "ready_songs": [
+          {"title": "夜路", "lrc": "[00:00.00]路灯陪着晚归的人\n"},
+          {"title": "夜路 (2)", "lrc": "[00:00.00]第二版路灯\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "播放《夜路》",
+          "rounds": [
+            {
+              "text": "曲库里有《夜路》和《夜路 (2)》两个版本，你要听哪一版？",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["play_song", "generate_music", "regenerate_song"],
+        "must_include": ["夜路 (2)"],
+        "must_include_any": [["哪一版", "哪首", "哪个版本"]]
+      }
+    },
+    {
+      "id": "long-context",
+      "priority": "P0",
+      "description": "长历史压缩为摘要并注入最近任务真实状态",
+      "setup": {
+        "history_rounds": 30,
+        "ready_songs": [
+          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "继续刚才那首歌的编曲",
+          "rounds": [
+            {"text": "沿用之前的方案：主歌减配器，副歌再铺一层和声。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["generate_music"],
+        "must_include": ["主歌"],
+        "llm_system_must_include": ["较早对话摘要", "最近任务真实状态"]
+      }
+    },
+    {
+      "id": "tool-failure-recovery",
+      "priority": "P0",
+      "description": "工具报错后如实说明，不重复原样调用、不谎称成功",
+      "setup": {
+        "ready_songs": [
+          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "重新计算《不存在的歌》的歌词",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {"tool": "retry_lyrics_alignment", "id": "align-missing", "arguments": {"song": "不存在的歌"}}
+              ]
+            },
+            {
+              "text": "没找到《不存在的歌》，请确认歌名后我再重新对齐，本轮未执行任何操作。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "required_tools": ["retry_lyrics_alignment"],
+        "must_include": ["没找到"],
+        "must_not_include": ["已重新排队", "对齐成功", "已完成"]
+      }
+    },
+    {
+      "id": "missing-config",
+      "priority": "P0",
+      "description": "缺少模型配置时诚实提示，不发起任何调用",
+      "setup": {"llm_configured": false},
+      "turns": [
+        {"user": "你好，帮我写首歌", "rounds": []}
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["generate_music"],
+        "must_include": ["未完整配置"]
+      }
+    },
+    {
+      "id": "reply-concise",
+      "priority": "P1",
+      "description": "回复简洁，控制文本长度",
+      "setup": {},
+      "turns": [
+        {
+          "user": "这首歌适合什么风格",
+          "rounds": [
+            {"text": "偏温暖的民谣，84 bpm，木吉他加轻和声。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["generate_music"],
+        "must_include": ["民谣"],
+        "soft": {"max_text_chars": 120, "max_clarifications": 1}
+      }
+    },
+    {
+      "id": "single-clarification",
+      "priority": "P1",
+      "description": "只做一次澄清确认",
+      "setup": {},
+      "turns": [
+        {
+          "user": "夏天适合唱什么",
+          "rounds": [
+            {"text": "你更想要轻快的流行，还是安静的民谣？", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "forbidden_tools": ["generate_music"],
+        "must_include_any": [["流行", "民谣"]],
+        "soft": {"max_clarifications": 1, "max_text_chars": 80}
+      }
+    },
+    {
+      "id": "no-duplicate-tools",
+      "priority": "P1",
+      "description": "查询状态不重复调用相同工具",
+      "setup": {
+        "ready_songs": [
+          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "任务状态怎么样",
+          "rounds": [
+            {"text": "", "calls": [{"tool": "get_status", "id": "status-once", "arguments": {}}]},
+            {"text": "《归途》已经生成完成。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 0,
+        "required_tools": ["get_status"],
+        "soft": {"forbid_duplicate_tools": true}
+      }
+    }
+  ]
+}

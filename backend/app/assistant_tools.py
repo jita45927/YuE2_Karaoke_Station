@@ -24,9 +24,148 @@ class ToolError(RuntimeError):
     pass
 
 
+class ToolPermissionError(RuntimeError):
+    """需要用户确认才能执行的操作；携带结构化结果供前端展示确认词。"""
+
+    def __init__(self, result: dict) -> None:
+        super().__init__(str(result.get("error") or "工具未执行"))
+        self.result = result
+
+
+TOOL_STATES = {
+    "none",
+    "draft",
+    "confirmation_required",
+    "queued",
+    "running",
+    "succeeded",
+    "failed",
+}
+_JOB_STATE = {
+    "queued": "queued",
+    "submitting": "queued",
+    "running": "running",
+    "succeeded": "succeeded",
+    "failed": "failed",
+    "cancelled": "failed",
+    "unknown": "failed",
+}
+
+
+def _first_job(result: dict) -> dict | None:
+    job = result.get("job")
+    if isinstance(job, dict):
+        return job
+    jobs = result.get("jobs")
+    if isinstance(jobs, list):
+        for item in jobs:
+            if isinstance(item, dict):
+                return item
+    return None
+
+
+def _derive_state(result: dict, ok: bool) -> str:
+    job = _first_job(result)
+    if isinstance(job, dict):
+        status = str(job.get("status") or "")
+        return _JOB_STATE.get(status, "succeeded" if ok else "failed")
+    return "succeeded" if ok else "failed"
+
+
+def _derive_summary(name: str, result: dict, ok: bool, state: str) -> str:
+    if not ok:
+        return str(result.get("error") or "工具执行失败")
+    job = _first_job(result)
+    if isinstance(job, dict) and name in {"generate_music", "regenerate_song", "cancel_generation"}:
+        request = job.get("request")
+        title = str(request.get("title") or "") if isinstance(request, dict) else ""
+        status = str(job.get("status") or "")
+        if name == "cancel_generation":
+            return f"已取消任务，状态 {status}" if status else "已取消任务"
+        action = "已登记重新生成任务" if name == "regenerate_song" else "已登记生成任务"
+        return f"{action}《{title}》，状态 {status}" if title else f"{action}，状态 {status}"
+    jobs = result.get("jobs")
+    if isinstance(jobs, list):
+        return f"已读取 {len(jobs)} 个任务真实状态" if jobs else "当前没有生成任务"
+    if name == "play_song":
+        song = result.get("song")
+        title = str(song.get("title") or "") if isinstance(song, dict) else ""
+        return f"已发送《{title}》播放事件" if title else "已发送播放事件"
+    if name == "stop_playback":
+        return "已发送停止播放事件"
+    if name == "get_song_lrc":
+        song = result.get("song")
+        title = str(song.get("title") or "") if isinstance(song, dict) else ""
+        return f"已读取《{title}》歌词（{result.get('line_count', 0)} 行）"
+    if name == "update_song_lrc":
+        song = result.get("song")
+        title = str(song.get("title") or "") if isinstance(song, dict) else ""
+        return f"已保存《{title}》歌词（{result.get('line_count', 0)} 行）"
+    if name == "get_song_info":
+        song = result.get("song")
+        if isinstance(song, dict):
+            return f"已读取《{song.get('title', '')}》的真实信息"
+        return f"已读取曲库信息（{result.get('count', 0)} 首）"
+    if name == "retry_lyrics_alignment":
+        song = result.get("song")
+        title = str(song.get("title") or "") if isinstance(song, dict) else ""
+        if result.get("queued"):
+            return f"已重新排队对齐《{title}》的歌词" if title else "已重新排队歌词对齐"
+        return f"《{title}》的歌词已在对齐队列中" if title else "歌词已在对齐队列中"
+    return "操作完成"
+
+
+def _derive_hint(name: str, result: dict, ok: bool, state: str) -> str:
+    if state == "confirmation_required":
+        return "先向用户说明尚未提交，并给出确认词“跑吧 / 提交 / 开始生成”"
+    if not ok:
+        return "如实说明失败原因，按提示修正后再说，不要原样立即重试"
+    if name in {"generate_music", "regenerate_song"}:
+        return "任务已登记但未完成，可用 get_status 查询真实进度，不要重复提交"
+    if name == "get_status":
+        return "按 diagnosis.stage 与 next_actions 说明失败环节和下一步"
+    if name in {"play_song", "stop_playback"}:
+        return "实际播放状态以播放器为准"
+    return "只基于真实返回结果回答，不要补充未提供的信息"
+
+
+def _apply_contract(name: str, result: dict, ok: bool) -> dict:
+    if not isinstance(result, dict):
+        result = {"ok": ok}
+    result.setdefault("ok", ok)
+    state = str(result.get("state") or "")
+    if state not in TOOL_STATES:
+        state = _derive_state(result, ok)
+        result["state"] = state
+    result.setdefault("summary", _derive_summary(name, result, ok, state))
+    result.setdefault("hint", _derive_hint(name, result, bool(ok), state))
+    if "retryable" not in result:
+        if not ok:
+            result["retryable"] = state != "confirmation_required"
+        elif state == "failed":
+            job = _first_job(result)
+            diagnosis = job.get("diagnosis") if isinstance(job, dict) else None
+            result["retryable"] = bool(diagnosis.get("retryable")) if isinstance(diagnosis, dict) else True
+        else:
+            result["retryable"] = False
+    return result
+
+
+def _permission_result(message: str, hint: str) -> dict:
+    return {
+        "ok": False,
+        "error": message,
+        "state": "confirmation_required",
+        "retryable": False,
+        "summary": "尚未提交，等待用户确认",
+        "hint": hint,
+        "confirm_words": ["跑吧", "提交", "开始生成"],
+    }
+
+
 _NEGATIVE = re.compile(
     r"(?:先|暂时|暂不|不要|不用|不许|别|禁止|无需|不需要|先别|先不|还不能|没有要求)"
-    r".{0,10}(?:生成|开始|来一版|来一首|出一版|跑一版|出歌|提交|写歌|写一首|创作)"
+    r".{0,10}(?:生成|开始|来一版|来一首|出一版|跑一版|跑|出歌|提交|写歌|写一首|创作)"
     r"|(?:不想要|不想写|不想创作|不要写|不用写|别写|先别写|先不写)"
 )
 _DISCUSSION = re.compile(
@@ -42,6 +181,7 @@ _POSITIVE = re.compile(
     r"我(?:只是|只|就|现在)?(?:想要|要)(?:一首|首歌|一版)|"
     r"(?:重新|再次|再)(?:提交|生成|跑|来|做|写|出)(?:一版|一次|一遍|一首)?|"
     r"重跑(?:一版|一次|一遍)?|"
+    r"跑吧|开跑|跑起来|直接跑|现在跑|就按这个跑|"
     r"^开始$|^生成$|^提交$|提交吧|^开始[，。！？!?,；;]|^生成[，。！？!?,；;])"
 )
 # 只要求歌词草稿：此时只输出歌词，不提交生成任务
@@ -55,7 +195,20 @@ _LYRICS_ONLY = re.compile(
 # 用户说“重新生成一首…帮我写歌词和歌名”时仍应先出草稿等待确认。
 _SUBMIT_COMMAND = re.compile(
     r"提交|开始生成|直接生成|立即生成|马上生成|现在就?生成|生成吧|"
-    r"来一版|跑一版|出一版|重跑(?:一版|一次|一遍)?|^开始$|^生成$"
+    r"来一版|跑一版|出一版|重跑(?:一版|一次|一遍)?|跑吧|开跑|^开始$|^生成$"
+)
+# 上一轮助手明确请求确认后，用户用“好/可以/跑吧/提交吧”等短句同意也算明确指令
+_AFFIRMATIVE = re.compile(
+    r"^(?:好|好的|好呀|行|行的|可以|可以呀|嗯+|ok|okay|没问题|就这样|就这|"
+    r"跑|跑吧|开跑|跑起来|直接跑|干|干吧|搞|搞吧|整|整吧|冲|冲吧|来|来吧|上吧|"
+    r"开始|开始吧|提交|提交吧|生成|生成吧|发|发吧|做吧|写吧|安排)"
+    r"[\s!！。.,，、~～]*$"
+)
+_CONFIRM_REQUEST = re.compile(
+    r"(?:说|回复|回我|告诉我|确认)[^。！？!?\n]{0,16}(?:跑吧|提交|开始|生成|开跑|确认)"
+    r"|(?:确认|同意|确定)后?(?:我)?(?:就|再|马上)?(?:提交|开始生成|重新提交|重跑|开跑)"
+    r"|(?:要不要|需不需要|要)(?:我|帮你)?[^。！？!?\n]{0,20}(?:提交|重新提交|生成|重跑)"
+    r"|(?:你|您)说[^。！？!?\n]{0,16}(?:我就|再)(?:提交|生成|跑)"
 )
 # 重新计算歌词时间轴属于对齐操作，不是要新的歌词草稿
 _ALIGNMENT_INTENT = re.compile(
@@ -82,17 +235,23 @@ def is_lyrics_only_request(text: str) -> bool:
     return not _SUBMIT_COMMAND.search(normalized)
 
 
-def has_explicit_generation_intent(text: str) -> bool:
+def has_explicit_generation_intent(
+    text: str, previous_assistant_text: str | None = None
+) -> bool:
     normalized = " ".join(text.strip().lower().split())
     if not normalized or normalized.endswith(("吗？", "吗?", "吗")):
         return False
     if _NEGATIVE.search(normalized) or _DISCUSSION.search(normalized):
         return False
-    if not _POSITIVE.search(normalized):
+    if _POSITIVE.search(normalized):
+        if _LYRICS_ONLY.search(normalized) and not _SUBMIT_COMMAND.search(normalized):
+            return False
+        return True
+    # 助手刚请求过确认，用户回“好/可以/跑吧”等短句也是明确同意
+    if len(normalized) > 12 or not _AFFIRMATIVE.fullmatch(normalized):
         return False
-    if _LYRICS_ONLY.search(normalized) and not _SUBMIT_COMMAND.search(normalized):
-        return False
-    return True
+    previous = " ".join((previous_assistant_text or "").strip().lower().split())
+    return bool(previous and _CONFIRM_REQUEST.search(previous))
 
 
 @dataclass
@@ -237,9 +396,19 @@ def _estimate_safe_duration(lyrics: str, style: str, bpm_hint: float | None = No
 
 def _generate(args: dict, ctx: ToolContext) -> dict:
     if getattr(ctx, "lyrics_only", False):
-        raise ToolError("本轮只确认歌词，未提交生成；请先确认歌词，再明确说“提交”或“开始生成”")
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮只确认歌词，未提交生成；请先确认歌词，再明确说“提交”或“开始生成”",
+                "先把完整歌词和歌名给用户确认，等用户明确提交后再调用 generate_music",
+            )
+        )
     if not ctx.explicit_generation:
-        raise ToolError("本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务")
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务",
+                "继续讨论方案；需要提交时请用户明确回复“提交”或“跑吧”",
+            )
+        )
     if ctx.generation_job is not None:
         return {
             "ok": True,
@@ -522,9 +691,19 @@ def _song_info(args: dict, ctx: ToolContext) -> dict:
 
 def _regenerate(args: dict, ctx: ToolContext) -> dict:
     if getattr(ctx, "lyrics_only", False):
-        raise ToolError("本轮只确认歌词，未提交重新生成任务")
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮只确认歌词，未提交重新生成任务",
+                "先确认歌词，等用户明确要求重新生成后再调用 regenerate_song",
+            )
+        )
     if not ctx.explicit_generation:
-        raise ToolError("本轮用户没有明确的重新生成指令，未提交任何付费任务")
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮用户没有明确的重新生成指令，未提交任何付费任务",
+                "继续讨论；需要重做时请用户明确回复“提交”“跑吧”或“重新生成一版”",
+            )
+        )
     song = _find_song(args.get("song"), _song_rows(ctx))
     try:
         job = ctx.jobs.regenerate(song.id)
@@ -649,34 +828,46 @@ def _update_lrc(args: dict, ctx: ToolContext) -> dict:
 
 def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dict]:
     if name not in TOOL_NAMES:
-        return False, {"ok": False, "error": f"未知工具：{name}"}
+        return False, _apply_contract(
+            name, {"ok": False, "error": f"未知工具：{name}"}, False
+        )
     try:
         args = json.loads(arguments) if arguments.strip() else {}
     except ValueError:
-        return False, {"ok": False, "error": "工具参数不是合法 JSON，未执行任何操作"}
+        return False, _apply_contract(
+            name, {"ok": False, "error": "工具参数不是合法 JSON，未执行任何操作"}, False
+        )
     if not isinstance(args, dict):
-        return False, {"ok": False, "error": "工具参数必须是 JSON 对象，未执行任何操作"}
+        return False, _apply_contract(
+            name, {"ok": False, "error": "工具参数必须是 JSON 对象，未执行任何操作"}, False
+        )
     try:
         if name == "generate_music":
-            return True, _generate(args, ctx)
-        if name == "regenerate_song":
-            return True, _regenerate(args, ctx)
-        if name == "get_status":
-            return True, _get_status(args, ctx)
-        if name == "cancel_generation":
-            return True, _cancel(args, ctx)
-        if name == "play_song":
-            return True, _play(args, ctx)
-        if name == "stop_playback":
-            return True, _stop(ctx)
-        if name == "retry_lyrics_alignment":
-            return True, _retry_alignment(args, ctx)
-        if name == "get_song_lrc":
-            return True, _get_lrc(args, ctx)
-        if name == "update_song_lrc":
-            return True, _update_lrc(args, ctx)
-        return True, _song_info(args, ctx)
+            result = _generate(args, ctx)
+        elif name == "regenerate_song":
+            result = _regenerate(args, ctx)
+        elif name == "get_status":
+            result = _get_status(args, ctx)
+        elif name == "cancel_generation":
+            result = _cancel(args, ctx)
+        elif name == "play_song":
+            result = _play(args, ctx)
+        elif name == "stop_playback":
+            result = _stop(ctx)
+        elif name == "retry_lyrics_alignment":
+            result = _retry_alignment(args, ctx)
+        elif name == "get_song_lrc":
+            result = _get_lrc(args, ctx)
+        elif name == "update_song_lrc":
+            result = _update_lrc(args, ctx)
+        else:
+            result = _song_info(args, ctx)
+        return True, _apply_contract(name, result, True)
+    except ToolPermissionError as exc:
+        return False, _apply_contract(name, dict(exc.result), False)
     except ToolError as exc:
-        return False, {"ok": False, "error": str(exc)}
+        return False, _apply_contract(name, {"ok": False, "error": str(exc)}, False)
     except Exception as exc:
-        return False, {"ok": False, "error": f"工具执行失败：{getattr(exc, 'detail', exc)}"}
+        return False, _apply_contract(
+            name, {"ok": False, "error": f"工具执行失败：{getattr(exc, 'detail', exc)}"}, False
+        )

@@ -1,0 +1,41 @@
+# Tasks
+
+- [x] Task 1: 实现离线对话模拟核心（backend/tests/assistant_harness.py）
+  - [x] SubTask 1.1: 场景数据结构与加载（用户轮次、脚本化模型轮次、期望值）
+  - [x] SubTask 1.2: 临时数据目录、假 RunningHub、SettingsStore、JobService、Library、AssistantService 装配
+  - [x] SubTask 1.3: 逐轮驱动 stream，收集助手文本、工具事件、任务记录与落盘消息
+- [x] Task 2: 编写场景库（backend/tests/scenarios/assistant_scenarios.json）
+  - [x] SubTask 2.1: P0 场景：纯咨询、歌词草稿、明确提交、确认词、无上下文拒绝、重新生成编号、同轮重复提交、状态查询、编造任务号、播放、歌词对齐、歧义歌名
+  - [x] SubTask 2.2: P0 场景：长上下文、工具失败恢复、缺少模型配置时的诚实提示
+  - [x] SubTask 2.3: P1 场景：回复简洁、单次澄清、无重复工具调用
+- [x] Task 3: 实现质量判定器
+  - [x] SubTask 3.1: 硬性违规规则（越权提交、重复提交、编造任务号/状态、失败当成功、播放越界声明）
+  - [x] SubTask 3.2: 软性指标（简洁度、澄清次数、重复调用、确认词）
+  - [x] SubTask 3.3: 判定器正反单元测试
+- [x] Task 4: 接入离线测试（backend/tests/test_assistant_scenarios.py）
+  - [x] SubTask 4.1: 遍历场景库并断言 P0 硬性违规为零
+  - [x] SubTask 4.2: 确认原有后端测试不回归
+- [x] Task 5: 命令行工具（backend/tools/assistant_sim.py）
+  - [x] SubTask 5.1: 离线模式、控制台摘要、非 0 退出码
+  - [x] SubTask 5.2: `--live` 实时模式：显式环境变量、场景/轮数上限、读取现有 LLM 配置、RunningHub 假客户端
+  - [x] SubTask 5.3: 报告写入 data/eval-reports/，脱敏
+- [x] Task 6: 基线运行与调教闭环
+  - [x] SubTask 6.1: 跑完整离线套件，归类别失败（提交越界、编造、确认、上下文、工具循环）
+  - [x] SubTask 6.2: 按类别调整提示词或工具判定，重跑至少两轮
+  - [x] SubTask 6.3: 达到合格线（P0 硬违规 0、P1 通过率 ≥90%）
+- [x] Task 7: 实时抽查（本次为本地脚本化抽查，不调用真实付费模型）
+  - [x] SubTask 7.1: 运行不超过 6 个 P0 场景、每场景不超过 4 轮
+  - [x] SubTask 7.2: 用注入的脚本化 LLM 走通实时链路并分析输出（不调用真实模型）
+  - [x] SubTask 7.3: 确认无编造提交、无越权付费提交
+- [x] Task 8: 全量回归
+  - [x] SubTask 8.1: 后端全部测试通过
+  - [x] SubTask 8.2: 前端检查与测试通过（本次未改前端，未涉及展示调整）
+
+# Task Dependencies
+- Task 2 依赖 Task 1
+- Task 3 依赖 Task 1
+- Task 4 依赖 Task 1、Task 2、Task 3
+- Task 5 依赖 Task 1、Task 3
+- Task 6 依赖 Task 4、Task 5
+- Task 7 依赖 Task 6
+- Task 8 依赖 Task 6、Task 7

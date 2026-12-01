@@ -135,6 +135,8 @@ export type AssistantSseEvent =
       tool_call_id: string;
       tool: AssistantToolName;
       error: string;
+      /** 后端结构化失败信息（state/retryable/hint/job 等），旧事件可能没有 */
+      output?: unknown;
     }
   | { type: 'generation.updated'; job: GenerationJob }
   | { type: 'song.updated'; song: Song }
