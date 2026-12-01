@@ -8,6 +8,19 @@ import type {
   PlaybackState,
 } from './types.ts';
 
+// 单行扫色时长：按字数估算自然演唱长度，长间奏时不要被下一行拉长
+export function karaokeLineSpanSeconds(
+  startSeconds: number,
+  text: string,
+  nextStartSeconds: number | null | undefined,
+): number {
+  const start = Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0;
+  const natural = Math.max(1.2, Math.min(6, Array.from(text || '').length * 0.34));
+  const next = Number(nextStartSeconds);
+  const span = Number.isFinite(next) && next > start ? Math.min(next - start, natural) : natural;
+  return Math.max(span, 0.4);
+}
+
 export function getDesktopLyricsBridge(): DesktopLyricsBridge | null {
   if (typeof window === 'undefined') return null;
   return window.karaoke?.desktopLyrics ?? null;

@@ -108,6 +108,41 @@ class LrcTextTests(unittest.TestCase):
         self.assertEqual(aligned[3]["start"], 2.0)
         self.assertEqual(aligned[-1]["line_text"], "line one")
 
+    def test_activity_segments_merge_short_pauses_but_split_instrumental(self):
+        short_pause = [True] * 5 + [False] * 5 + [True] * 5
+        self.assertEqual(
+            align_worker._merge_active_frames(short_pause, 0.1),
+            [(0.0, 1.5)],
+        )
+        long_gap = [True] * 5 + [False] * 20 + [True] * 5
+        self.assertEqual(
+            align_worker._merge_active_frames(long_gap, 0.1),
+            [(0.0, 0.5), (2.5, 3.0)],
+        )
+
+    def test_unmatched_units_are_placed_inside_sung_segments(self):
+        lyrics = "春风吹\n夏雨落\n秋叶飞\n冬雪白"
+        parsed = align_worker.parse_lyrics(lyrics)
+        recognized = [
+            ("春", 68.0, 68.4),
+            ("风", 68.4, 68.8),
+            ("吹", 68.8, 69.2),
+            ("冬", 126.0, 126.4),
+            ("雪", 126.4, 126.8),
+            ("白", 126.8, 127.2),
+        ]
+        aligned = align_worker.align_to_lyrics(
+            parsed,
+            recognized,
+            activity_start=68.0,
+            activity_end=127.2,
+            activity_segments=[(68.0, 96.0), (125.5, 127.2)],
+        )
+        summer = [item for item in aligned if item["line"] == 1]
+        self.assertEqual(len(summer), 3)
+        self.assertTrue(all(68.0 <= item["start"] <= 96.0 for item in summer))
+        self.assertNotIn(True, [96.0 < item["start"] < 125.5 for item in summer])
+
     def test_existing_demucs_checkpoint_skips_download(self):
         with tempfile.TemporaryDirectory() as temporary:
             checkpoint_dir = Path(temporary) / "hub" / "checkpoints"

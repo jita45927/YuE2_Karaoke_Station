@@ -369,8 +369,39 @@ def transcribe(
     return recognized, meta
 
 
-def vocal_activity_bounds(vocals: Path) -> tuple[float, float]:
-    """以 20ms RMS 估计人声活动首尾，用于未命中歌词的保守插值。"""
+ACTIVITY_HOP_SECONDS = 0.02
+ACTIVITY_MERGE_GAP_SECONDS = 1.2
+ACTIVITY_MIN_DURATION_SECONDS = 0.2
+
+
+def _merge_active_frames(
+    active: Sequence[bool],
+    hop: float,
+    *,
+    merge_gap: float = ACTIVITY_MERGE_GAP_SECONDS,
+    min_duration: float = ACTIVITY_MIN_DURATION_SECONDS,
+) -> list[tuple[float, float]]:
+    """把逐帧活动标记合并为连续演唱区间，短停顿并入同一句，长间奏被切分。"""
+    segments: list[tuple[float, float]] = []
+    start: float | None = None
+    last: float = 0.0
+    for index, flag in enumerate(active):
+        moment = index * hop
+        if flag:
+            if start is None:
+                start = moment
+            last = moment
+        elif start is not None and moment - last > merge_gap:
+            if last + hop - start >= min_duration:
+                segments.append((round(start, 3), round(last + hop, 3)))
+            start = None
+    if start is not None and last + hop - start >= min_duration:
+        segments.append((round(start, 3), round(last + hop, 3)))
+    return segments
+
+
+def vocal_activity_segments(vocals: Path) -> list[tuple[float, float]]:
+    """以 20ms RMS 估计演唱区间；长伴奏段落不会被误当作歌词覆盖范围。"""
     import wave
 
     samplerate = 0
@@ -383,35 +414,77 @@ def vocal_activity_bounds(vocals: Path) -> tuple[float, float]:
             raw = handle.readframes(total)
     except (OSError, wave.Error) as exc:
         log(f"读取人声失败，跳过活动区间估计: {exc}")
-        return 0.0, 0.0
+        return []
     if not samplerate or not total:
-        return 0.0, 0.0
+        return []
 
     import numpy as np
 
     samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     if channels > 1:
         samples = samples.reshape(-1, channels).mean(axis=1)
-    hop = max(1, int(samplerate * 0.02))
+    hop = max(1, int(samplerate * ACTIVITY_HOP_SECONDS))
     frames = len(samples) // hop
     if frames == 0:
-        return 0.0, 0.0
+        return []
     blocks = samples[: frames * hop].reshape(frames, hop)
     energy = np.sqrt((blocks**2).mean(axis=1))
     threshold = max(0.008, float(np.percentile(energy, 95)) * 0.15)
-    active = energy > threshold
+    active = [bool(value) for value in energy > threshold]
+    return _merge_active_frames(active, hop / samplerate)
 
-    def first_run(sequence: Any, run: int = 5) -> int:
-        for index in range(max(0, len(sequence) - run + 1)):
-            if all(sequence[index : index + run]):
-                return index
-        return -1
 
-    start_frame = first_run(active)
-    end_frame = first_run(active[::-1])
-    if start_frame < 0 or end_frame < 0:
-        return 0.0, 0.0
-    return start_frame * 0.02, (frames - end_frame) * 0.02
+def _clip_activity(
+    segments: Sequence[tuple[float, float]], left: float, right: float
+) -> list[tuple[float, float]]:
+    windows: list[tuple[float, float]] = []
+    for segment_start, segment_end in segments:
+        start = max(float(segment_start), left)
+        end = min(float(segment_end), right)
+        if end - start > 0.05:
+            windows.append((start, end))
+    return windows
+
+
+def _distribute_over_activity(
+    left: float,
+    right: float,
+    count: int,
+    segments: Sequence[tuple[float, float]],
+) -> list[tuple[float, float, float]] | None:
+    """把未命中的歌词单元均匀铺进真实演唱区间，跳过伴奏空白。
+
+    返回 None 表示活动信息不足，由调用方回退到普通插值。
+    """
+    windows = _clip_activity(segments, left, right)
+    if count <= 0 or not windows:
+        return None
+    capacity = sum(end - start for start, end in windows)
+    if capacity < count * 0.08:
+        return None
+    step = capacity / count
+
+    def at(offset: float) -> float:
+        remaining = max(0.0, offset)
+        for start, end in windows:
+            span = end - start
+            if remaining <= span:
+                return start + remaining
+            remaining -= span
+        return windows[-1][1]
+
+    starts = [at(index * step) for index in range(count)]
+    result: list[tuple[float, float, float]] = []
+    for index, start in enumerate(starts):
+        window_end = next(
+            end for begin, end in windows if begin - 1e-6 <= start <= end + 1e-6
+        )
+        if index + 1 < len(starts):
+            end = min(starts[index + 1], window_end)
+        else:
+            end = window_end
+        result.append((start, max(end, start + 0.05), 0.45))
+    return result
 
 
 def _lcs_char_matches(left: str, right: str) -> list[tuple[int, int]]:
@@ -449,8 +522,9 @@ def align_to_lyrics(
     asr_chars: Sequence[tuple[str, float, float]],
     activity_start: Optional[float] = None,
     activity_end: Optional[float] = None,
+    activity_segments: Sequence[tuple[float, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """把识别结果 DP 对齐到歌词；未命中单元只在相邻真实时间间插值。"""
+    """把识别结果 DP 对齐到歌词；未命中单元只在相邻真实时间或演唱区间内插值。"""
     if not lyric_units:
         return []
     lyric_text = "".join(unit for _, unit, _ in lyric_units)
@@ -502,7 +576,15 @@ def align_to_lyrics(
         else:
             right = left
         count = end_index - index
-        if right > left and right - left >= 0.05 * count:
+        placement = (
+            _distribute_over_activity(left, right, count, activity_segments)
+            if activity_segments
+            else None
+        )
+        if placement is not None:
+            for offset, span in enumerate(placement):
+                spans[index + offset] = span
+        elif right > left and right - left >= 0.05 * count:
             step = (right - left) / count
             for offset in range(count):
                 spans[index + offset] = (
@@ -592,10 +674,21 @@ def main() -> int:
         args.language,
         initial_prompt=_prompt_from_lyrics(lyrics_text),
     )
-    activity_start, activity_end = vocal_activity_bounds(vocals_path)
-    log(f"人声活动区间：{activity_start:.2f}-{activity_end:.2f}s")
+    activity_segments = vocal_activity_segments(vocals_path)
+    activity_start = activity_segments[0][0] if activity_segments else 0.0
+    activity_end = activity_segments[-1][1] if activity_segments else 0.0
+    log(
+        f"人声活动区间：{activity_start:.2f}-{activity_end:.2f}s"
+        f"（{len(activity_segments)} 段）"
+    )
     lyric_units = parse_lyrics(lyrics_text)
-    words = align_to_lyrics(lyric_units, asr_chars, activity_start, activity_end)
+    words = align_to_lyrics(
+        lyric_units,
+        asr_chars,
+        activity_start,
+        activity_end,
+        activity_segments,
+    )
     matched = sum(1 for word in words if float(word["confidence"]) >= 0.9)
     per_line: dict[int, list[int]] = {}
     for word in words:
@@ -627,6 +720,9 @@ def main() -> int:
             "elapsed_seconds": round(time.time() - started, 1),
             "asr_text": meta.get("asr_text", ""),
             "vocal_activity": [round(activity_start, 2), round(activity_end, 2)],
+            "vocal_segments": [
+                [round(start, 2), round(end, 2)] for start, end in activity_segments
+            ],
             "low_confidence_lines": low_confidence,
         },
         "words": words,

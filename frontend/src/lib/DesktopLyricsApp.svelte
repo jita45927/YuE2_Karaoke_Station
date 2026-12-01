@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { karaokeLineSpanSeconds } from './desktopLyrics.ts';
   import type { DesktopLyricsPlaybackState, DesktopLyricsSnapshot, LyricsStatus } from './types';
 
   const defaultAppearance = {
@@ -131,12 +132,6 @@
     settleAfterPointer();
   }
 
-  // 单行无下一行时按字数估算演唱时长，避免扫色瞬间拉满
-  function estimateLineDuration(text: string): number {
-    const length = Array.from(text || '').length;
-    return Math.max(1.2, Math.min(6, length * 0.34));
-  }
-
   // 扫色基准：收到快照时记录位置与本地时间，之后由 rAF 外推，避免等下一次快照
   interface SweepAnchor {
     position: number;
@@ -157,9 +152,11 @@
       return;
     }
     const start = current.current_line.start_seconds;
-    const end = current.next_line?.start_seconds
-      ?? start + estimateLineDuration(current.current_line.text);
-    const span = Math.max(end - start, 0.4);
+    const span = karaokeLineSpanSeconds(
+      start,
+      current.current_line.text,
+      current.next_line?.start_seconds,
+    );
     const lineKey = `${current.current_line.start_seconds}:${current.current_line.text}`;
 
     if (lineKey !== anchorLineKey) {
