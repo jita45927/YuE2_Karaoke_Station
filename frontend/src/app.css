@@ -102,7 +102,7 @@ h1, h2, h3, p { margin-top: 0; }
 .section-label { display: flex; justify-content: space-between; padding: 0 10px 11px; border-bottom: 1px solid var(--line); color: #62626c; font-size: 9px; letter-spacing: 1px; }
 .empty-library { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 20px; text-align: center; }
 .vinyl { width: 84px; height: 84px; display: grid; place-items: center; margin-bottom: 21px; border: 1px solid #2c2c33; border-radius: 50%; background: repeating-radial-gradient(circle, #1c1c22 0, #1c1c22 3px, #202027 4px, #202027 5px); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25); }
-.vinyl::before { content: ""; position: absolute; width: 30px; height: 30px; border-radius: 50%; background: #b4c651; opacity: 0.8; }
+.vinyl::before { content: ""; position: absolute; width: 30px; height: 30px; border-radius: 50%; background: var(--accent, #b4c651); opacity: 0.8; }
 .vinyl div { z-index: 1; width: 9px; height: 9px; border: 3px solid #17171c; border-radius: 50%; background: #d6d6da; }
 .empty-library h3 { margin-bottom: 8px; color: #b5b5bd; font-size: 13px; font-weight: 500; }
 .empty-library p { color: #61616b; font-size: 10px; line-height: 1.7; }

@@ -289,7 +289,7 @@
     font-size: 11px;
     color: #555;
   }
-  .hp-item.active .hp-item-meta { color: #889944; }
+  .hp-item.active .hp-item-meta { color: var(--accent-soft, #889944); }
 
   .hp-item-del {
     position: absolute;

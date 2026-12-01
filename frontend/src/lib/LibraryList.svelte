@@ -36,17 +36,18 @@
     if (song.status === 'generating') return '生成中';
     if (song.status === 'unknown') return '提交待核对';
     if (song.status === 'failed') return '生成失败';
-    if (current) return playing ? '播放中' : '已暂停';
+    // 歌词排队/对齐优先于播放状态，重新计算后能立即看到进度反馈
     if (song.lyrics_status === 'processing') return '歌词处理中';
-    if (song.lyrics_status === 'pending') return '等待歌词';
+    if (song.lyrics_status === 'pending') return '歌词排队中';
+    if (current) return playing ? '播放中' : '已暂停';
     if (song.lyrics_status === 'failed') return '歌词不可用';
     return '';
   }
 
-  // 生成中与歌词处理中需要呼吸提示；当前播放/暂停等状态不闪烁，避免干扰
-  function statusPulsing(song: Song, current: boolean): boolean {
+  // 生成中与歌词排队/处理中需要呼吸提示；播放/暂停等静态状态不闪烁
+  function statusPulsing(song: Song): boolean {
     if (song.status === 'generating') return true;
-    return !current && song.lyrics_status === 'processing';
+    return song.lyrics_status === 'pending' || song.lyrics_status === 'processing';
   }
 
   function notify(message: string): void {
@@ -290,7 +291,7 @@
               class:failed={song.status === 'failed'}
               class:unknown={song.status === 'unknown'}
               class:active={current && $playback.playing}
-              class:pulsing={statusPulsing(song, current)}
+              class:pulsing={statusPulsing(song)}
               title={song.status === 'unknown' ? (song.error ?? '提交结果未知，请核对云端任务') : undefined}
             >{statusLabel(song, current, $playback.playing)}</span>
           </button>
@@ -426,9 +427,9 @@
   }
 
   .export-btn:hover:not(:disabled) {
-    color: #9ac8ff !important;
-    border-color: #4a7aaa !important;
-    background: rgba(100, 150, 220, 0.08) !important;
+    color: var(--accent) !important;
+    border-color: var(--accent) !important;
+    background: rgba(var(--accent-rgb), 0.06) !important;
   }
 
   .folder-btn {
