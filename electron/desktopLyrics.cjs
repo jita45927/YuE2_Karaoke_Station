@@ -50,6 +50,8 @@ class DesktopLyricsController {
     this.dragOffset = null;
     this.lastCursor = null;
     this.idleSince = 0;
+    // 退出流程中主动销毁窗口，加载中止属于预期，不应再当作加载失败记录
+    this.closing = false;
     this.registeredChannels = [];
     this.displayChangeHandler = () => this.restoreVisibleBounds();
   }
@@ -151,6 +153,7 @@ class DesktopLyricsController {
 
   createWindow() {
     if (this.isUsable(this.window)) return this.window;
+    this.closing = false;
     const bounds = this.restoredBounds();
     const target = this.rendererTarget();
     const window = new this.BrowserWindow({
@@ -202,6 +205,8 @@ class DesktopLyricsController {
 
     const loading = target.url ? window.loadURL(target.url) : window.loadFile(target.file);
     void loading.catch((error) => {
+      // 退出或主动关闭导致加载中断时窗口已不可用，无需记录为加载失败
+      if (this.closing || window.isDestroyed()) return;
       console.error('Unable to load desktop lyrics:', error.message);
       if (!String(error.message).includes('ERR_ABORTED')) {
         this.handleWindowFailure(window, { message: error.message });
@@ -374,6 +379,7 @@ class DesktopLyricsController {
   }
 
   closeWindow() {
+    this.closing = true;
     this.endDrag();
     if (this.isUsable(this.window)) this.window.close();
     this.window = null;
@@ -382,6 +388,12 @@ class DesktopLyricsController {
   // 退出前同步落盘：设置文件写盘已防抖，此处清空待写状态并立即写入
   flush() {
     return this.store.flush();
+  }
+
+  // 应用退出专用：保留 IPC 注册直到进程结束，避免主窗口尾随轮询出现“无处理器”报错
+  shutdown() {
+    this.closeWindow();
+    this.flush();
   }
 
   dispose() {

@@ -233,6 +233,21 @@ test('歌词页加载失败时销毁坏窗口，下一次显示重新创建', (t
   assert.match(controller.window.loaded.file, /desktop-lyrics\.html$/);
 });
 
+test('退出流程 shutdown 关闭窗口但保留 IPC 注册', (t) => {
+  const { controller, ipcMain, mainWindow } = setup(t);
+  invoke(ipcMain, CHANNELS.show, mainWindow.webContents);
+  const window = controller.window;
+  assert.equal(ipcMain.handlers.size > 0, true);
+
+  controller.shutdown();
+
+  assert.equal(controller.window, null);
+  assert.equal(window.destroyed, true);
+  // 主窗口可能在退出瞬间仍轮询 syncState，处理器需保留到进程结束
+  assert.equal(ipcMain.handlers.size > 0, true);
+  assert.ok(ipcMain.handlers.get(CHANNELS.syncState));
+});
+
 test('位置写盘失败时拖动仍更新内存状态且不抛错', (t) => {
   const { controller, directory, ipcMain, mainWindow } = setup(t);
   invoke(ipcMain, CHANNELS.show, mainWindow.webContents);

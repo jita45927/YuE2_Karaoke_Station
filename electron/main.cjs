@@ -365,8 +365,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   if (splashWindow && !splashWindow.isDestroyed()) splashWindow.destroy();
   // 桌面歌词位置/外观为防抖写盘，退出前同步落盘一次，避免丢失最后一次修改
-  desktopLyrics?.flush?.();
-  desktopLyrics?.dispose();
+  desktopLyrics?.shutdown?.();
   stopSidecar();
 });
 app.on('will-quit', stopSidecar);
