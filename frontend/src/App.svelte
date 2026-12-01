@@ -12,6 +12,12 @@
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
   import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
   import {
+    ACCENT_THEMES,
+    applyAccentTheme,
+    readStoredAccentTheme,
+    type AccentThemeId,
+  } from './lib/accentTheme.ts';
+  import {
     currentSong,
     getLivePlaybackPosition,
     handleAssistantEvent,
@@ -27,10 +33,18 @@
 
   let serviceState: 'connecting' | 'online' | 'offline' = 'connecting';
   let settingsOpen = false;
+  let themeMenuOpen = false;
+  let accentTheme: AccentThemeId = readStoredAccentTheme();
+
+  function chooseAccentTheme(id: AccentThemeId): void {
+    accentTheme = applyAccentTheme(id);
+    themeMenuOpen = false;
+  }
   let desktopSyncActive = false;
   let desktopSyncRevision = 0;
   let desktopSyncQueue: Promise<void> = Promise.resolve();
   let currentConversationId: string | null = null;
+  let chatPanel: { insertContext: (text: string) => void } | null = null;
   // 递增后通知历史列表重新拉取，保证新会话与消息条数及时出现
   let historyRevision = 0;
 
@@ -142,6 +156,11 @@
   <title>YuE2 · 音乐点歌台</title>
 </svelte:head>
 
+<svelte:window
+  on:click={() => { themeMenuOpen = false; }}
+  on:keydown={(event) => { if (event.key === 'Escape') themeMenuOpen = false; }}
+/>
+
 <div class="app-shell">
   <header class="topbar">
     <div class="brand">
@@ -161,6 +180,38 @@
         {serviceState === 'online' ? '本机服务已连接' : serviceState === 'offline' ? '本机服务未连接' : '正在连接本机服务'}
       </div>
       <DesktopLyricsToggle />
+      <div class="accent-picker">
+        <button
+          type="button"
+          class="settings-button accent-button"
+          aria-label="界面配色"
+          title="界面配色"
+          aria-expanded={themeMenuOpen}
+          on:click|stopPropagation={() => { themeMenuOpen = !themeMenuOpen; }}
+        >
+          <span class="accent-swatch" aria-hidden="true"></span>
+        </button>
+        {#if themeMenuOpen}
+          <div class="accent-popover" role="menu" aria-label="界面配色方案">
+            <span class="accent-popover-label">界面配色</span>
+            <div class="accent-options">
+              {#each ACCENT_THEMES as theme (theme.id)}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={accentTheme === theme.id}
+                  class:active={accentTheme === theme.id}
+                  title={theme.label}
+                  on:click={() => chooseAccentTheme(theme.id)}
+                >
+                  <span class="accent-dot" style="background: {theme.accent}"></span>
+                  {theme.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
       <button type="button" class="settings-button" aria-label="应用设置" title="应用设置" on:click={() => { settingsOpen = true; }}>
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 8.96 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3v-4h.08A1.7 1.7 0 0 0 4.6 8.96a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3h4v.08A1.7 1.7 0 0 0 15.04 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.25.6.84.98 1.48 1H21v4h-.08c-.64.02-1.23.4-1.52 1Z" /></svg>
       </button>
@@ -178,6 +229,7 @@
         onChange={() => { /* 列表自身已同步 */ }}
       />
       <ChatPanel
+        bind:this={chatPanel}
         syncConversationId={currentConversationId}
         serviceOnline={serviceState === 'online'}
         onConversationChanged={(id) => { currentConversationId = id; historyRevision += 1; }}
@@ -201,7 +253,7 @@
       <div class="music-content">
         <div class="music-left">
           <PlayerControls />
-          <LibraryList />
+          <LibraryList onQuote={(text) => chatPanel?.insertContext(text)} />
         </div>
 
         <div class="lyrics" data-lyrics-panel>

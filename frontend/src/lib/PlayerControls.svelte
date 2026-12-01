@@ -196,7 +196,7 @@
 
   .player-spectrum-wrap.playing {
     background: rgba(16, 20, 12, 0.55);
-    border-color: rgba(232, 255, 101, 0.12);
+    border-color: rgba(var(--accent-rgb), 0.12);
   }
 
   .player-info {
@@ -274,11 +274,11 @@
     border-radius: 50%;
     color: #17171b;
     background: var(--accent);
-    box-shadow: 0 2px 12px rgba(232, 255, 101, 0.28);
+    box-shadow: 0 2px 12px rgba(var(--accent-rgb), 0.28);
   }
 
   .player-buttons .play-button:hover:not(:disabled) {
-    background: #f0ff90;
+    box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.18);
     transform: scale(1.04);
   }
 

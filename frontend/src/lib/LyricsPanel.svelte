@@ -143,7 +143,7 @@
   .lyrics-panel { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; color: #b8b8c2; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 0 3px 11px; border-bottom: 1px solid rgba(255,255,255,.075); color: #858590; font-size: 11px; }
   .state { color: #6f6f79; font-size: 9px; }
-  .state.ready { color: #b8cf65; }
+  .state.ready { color: var(--accent-soft); }
   .coverage { padding: 9px 4px 0; color: #62626c; font-size: 9px; }
   .notice { margin: 10px 3px 0; padding: 8px 10px; border-radius: 7px; color: #b7a36d; background: rgba(196,152,87,.08); font-size: 10px; line-height: 1.6; }
   .notice.error { color: #d99595; background: rgba(200,90,90,.08); }
@@ -152,7 +152,7 @@
   li { margin: 0; }
   button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 0; border-radius: 7px; color: #777781; background: transparent; text-align: left; font-size: 12px; line-height: 1.65; cursor: pointer; transition: color .18s, background .18s; }
   button:hover { color: #c9c9d1; background: rgba(255,255,255,.025); }
-  button.active { color: #e8ff65; background: rgba(232,255,101,.055); }
+  button.active { color: var(--accent); background: rgba(var(--accent-rgb), .055); }
   button.low-confidence:not(.active) { color: #9b8969; }
   small { flex: 0 0 auto; color: #9b795c; font-size: 8px; }
   .empty { margin: 0; min-height: 180px; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; color: #55555f; text-align: center; font-size: 11px; line-height: 1.8; }
@@ -160,13 +160,13 @@
   .processing p { margin: 0; }
   .processing .hint { color: #6d6d78; font-size: 10px; }
   .download-bar { width: min(240px, 70%); height: 4px; overflow: hidden; border-radius: 2px; background: #2b2b33; }
-  .download-bar span { display: block; height: 100%; border-radius: 2px; background: #b8cf65; transition: width .3s ease; }
+  .download-bar span { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width .3s ease; }
   .retry-row { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-bottom: 18px; }
   .retry-row button { padding: 5px 12px; border: 1px solid #4a4a55; border-radius: 6px; color: #b8b8c2; font-size: 10px; background: transparent; cursor: pointer; }
-  .retry-row button:hover:not(:disabled) { color: #e8ff65; border-color: rgba(232,255,101,.35); }
+  .retry-row button:hover:not(:disabled) { color: var(--accent); border-color: rgba(var(--accent-rgb), .35); }
   .retry-row button:disabled { opacity: .5; cursor: default; }
   .retry-error { color: #bc8188; font-size: 9px; }
-  .spinner { width: 20px; height: 20px; border: 2px solid #34343d; border-top-color: #b8cf65; border-radius: 50%; animation: spin .9s linear infinite; }
+  .spinner { width: 20px; height: 20px; border: 2px solid #34343d; border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { button { transition: none; } .spinner { animation: none; } }
 </style>

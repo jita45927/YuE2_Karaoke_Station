@@ -61,6 +61,7 @@ class Song(BaseModel):
     created_at: str
     updated_at: str
     error: str | None = None
+    lyrics_error: str | None = None
 
 
 class LyricsLine(BaseModel):

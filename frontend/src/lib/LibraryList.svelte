@@ -1,6 +1,15 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { isPlayableSong } from './playbackModes.ts';
-  import { deleteSong, exportSongs, importSong, openSongsFolder, purgeFailedJobs } from './playerApi.ts';
+  import {
+    deleteSong,
+    exportSongs,
+    importSong,
+    openSongsFolder,
+    purgeFailedJobs,
+    regenerateSong,
+    retrySongLyrics,
+  } from './playerApi.ts';
   import {
     currentSong,
     libraryError,
@@ -12,11 +21,14 @@
   } from './playerStore.ts';
   import type { Song } from './types.ts';
 
+  export let onQuote: (text: string) => void = () => {};
+
   let audioInput: HTMLInputElement;
   let lrcInput: HTMLInputElement;
   let failedCount = 0;
   let actionBusy = false;
   let actionMessage: string | null = null;
+  let menu: { x: number; y: number; song: Song } | null = null;
 
   $: failedCount = $songs.filter((s) => s.status === 'failed').length;
 
@@ -37,7 +49,81 @@
     return !current && song.lyrics_status === 'processing';
   }
 
+  function notify(message: string): void {
+    actionMessage = message;
+    setTimeout(() => (actionMessage = null), 2500);
+  }
+
+  function openMenu(event: MouseEvent, song: Song): void {
+    event.preventDefault();
+    const width = 160;
+    const height = 170;
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8));
+    menu = { x, y, song };
+  }
+
+  function closeMenu(): void {
+    menu = null;
+  }
+
+  onMount(() => {
+    function handlePointer(event: MouseEvent): void {
+      if (!menu) return;
+      if ((event.target as HTMLElement | null)?.closest('.song-context-menu')) return;
+      menu = null;
+    }
+    function handleKey(event: KeyboardEvent): void {
+      if (event.key === 'Escape') menu = null;
+    }
+    window.addEventListener('pointerdown', handlePointer, true);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('scroll', closeMenu, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointer, true);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('scroll', closeMenu, true);
+    };
+  });
+
+  function quoteSong(song: Song): void {
+    closeMenu();
+    onQuote(`《${song.title}》（歌曲 ID：${song.id}）`);
+  }
+
+  async function handleRegenerate(song: Song): Promise<void> {
+    closeMenu();
+    if (!confirm(`用相同参数、换新种子重新生成《${song.title}》？这会提交一次新的 RunningHub 任务，可能产生费用。`)) return;
+    actionBusy = true;
+    try {
+      await regenerateSong(song.id);
+      await refreshLibrary();
+      notify(`已重新提交《${song.title}》，新版本生成中`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '重新生成失败');
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function handleRetryLyrics(song: Song): Promise<void> {
+    closeMenu();
+    actionBusy = true;
+    try {
+      await retrySongLyrics(song.id);
+      await refreshLibrary();
+      notify(`已重新排队对齐《${song.title}》的歌词`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '歌词重新对齐失败');
+    } finally {
+      actionBusy = false;
+    }
+  }
+
   async function handleDelete(songId: string, title: string): Promise<void> {
+    closeMenu();
     if (!confirm(`确定删除《${title}》？此操作无法撤销。`)) return;
     actionBusy = true;
     try {
@@ -196,6 +282,7 @@
             aria-current={current ? 'true' : undefined}
             title={song.error || song.title}
             on:click={() => void toggleSongById(song.id)}
+            on:contextmenu={(event) => openMenu(event, song)}
           >
             <span class="song-title">{song.title}</span>
             <span
@@ -240,6 +327,34 @@
       <h3>你的第一首歌，值得期待</h3>
       <p>完成创作后，歌曲会自动收藏到这里</p>
       <button type="button" class="import-hint" on:click={() => audioInput?.click()}>导入外部歌曲</button>
+    </div>
+  {/if}
+
+  {#if menu}
+    {@const selected = menu}
+    <div
+      class="song-context-menu"
+      role="menu"
+      aria-label={`《${selected.song.title}》操作`}
+      style="left: {selected.x}px; top: {selected.y}px;"
+    >
+      <button type="button" role="menuitem" on:click={() => quoteSong(selected.song)}>引用</button>
+      <button
+        type="button"
+        role="menuitem"
+        on:click={() => void handleRegenerate(selected.song)}
+      >重新生成</button>
+      <button
+        type="button"
+        role="menuitem"
+        on:click={() => void handleRetryLyrics(selected.song)}
+      >重新计算歌词</button>
+      <button
+        type="button"
+        role="menuitem"
+        class="danger"
+        on:click={() => void handleDelete(selected.song.id, selected.song.title)}
+      >删除</button>
     </div>
   {/if}
 
@@ -338,7 +453,7 @@
   .folder-btn:hover:not(:disabled) {
     color: var(--accent) !important;
     border-color: var(--accent) !important;
-    background: rgba(232, 255, 101, 0.06) !important;
+    background: rgba(var(--accent-rgb), 0.06) !important;
   }
 
   .import-btn {
@@ -413,6 +528,45 @@
     scrollbar-color: #34343d transparent;
   }
 
+  .song-context-menu {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    min-width: 150px;
+    padding: 4px;
+    border: 1px solid #34343d;
+    border-radius: 8px;
+    background: #1c1c22;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  .song-context-menu button {
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 5px;
+    color: #b7b7bf;
+    font-size: 11px;
+    text-align: left;
+    background: transparent;
+    cursor: pointer;
+    transition: color 150ms ease, background 150ms ease;
+  }
+
+  .song-context-menu button:hover {
+    color: var(--accent);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .song-context-menu button.danger {
+    color: #c48a8f;
+  }
+
+  .song-context-menu button.danger:hover {
+    color: #e89a9f;
+    background: rgba(200, 80, 80, 0.12);
+  }
+
   .song-row {
     position: relative;
     display: flex;
@@ -438,7 +592,7 @@
   }
 
   .song-row.current {
-    background: rgba(232, 255, 101, 0.065);
+    background: rgba(var(--accent-rgb), 0.065);
   }
 
   .song-row.current::before {
@@ -537,11 +691,11 @@
 
   @keyframes status-breath {
     0%, 100% { color: #666670; opacity: 0.75; }
-    50% { color: var(--accent); opacity: 1; text-shadow: 0 0 6px rgba(232, 255, 101, 0.35); }
+    50% { color: var(--accent); opacity: 1; text-shadow: 0 0 6px rgba(var(--accent-rgb), 0.35); }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .song-status.pulsing { animation: none; color: #b8cf65; opacity: 1; }
+    .song-status.pulsing { animation: none; color: var(--accent-soft); opacity: 1; }
   }
 
   .library-warning {

@@ -73,7 +73,13 @@ class SongLibrary:
             )
         lyrics_status = str(manifest.get("lyrics_status") or "pending")
         lrc_path = audio.with_suffix(".lrc")
-        has_lyrics_record = isinstance(manifest.get("lyrics"), dict)
+        lyrics_manifest = manifest.get("lyrics")
+        has_lyrics_record = isinstance(lyrics_manifest, dict)
+        lyrics_error = (
+            str(lyrics_manifest.get("error"))
+            if isinstance(lyrics_manifest, dict) and lyrics_manifest.get("error")
+            else None
+        )
         if lrc_path.is_file():
             if not has_lyrics_record and lyrics_status not in {"estimated", "instrumental"}:
                 lyrics_status = "ready"
@@ -97,6 +103,7 @@ class SongLibrary:
             created_at=created_at,
             updated_at=updated_at,
             error=job.error if job else None,
+            lyrics_error=lyrics_error,
         )
 
     def _song_from_job(self, job: GenerationJob) -> Song:

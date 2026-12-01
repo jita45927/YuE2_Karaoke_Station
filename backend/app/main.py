@@ -68,7 +68,10 @@ def create_app(
     )
     store = settings_store or SettingsStore(data_dir / "settings.json")
     jobs = job_service or GenerationJobService(data_dir, store, runninghub_client)
-    setup = alignment_setup_service or AlignmentSetupService(data_dir)
+    setup = alignment_setup_service or AlignmentSetupService(
+        data_dir,
+        model_size_provider=store.alignment_model,
+    )
 
     def alignment_device() -> str:
         """auto 跟随本机 CUDA 可用性；显式 CUDA 在不可用时退回 CPU。"""
@@ -81,10 +84,13 @@ def create_app(
         data_dir,
         readiness_gate=setup.is_ready if auto_setup else None,
         device_provider=alignment_device,
+        model_provider=store.alignment_model,
     )
     jobs.set_on_audio_ready(alignment.enqueue)
     library = SongLibrary(data_dir, jobs)
-    assistant = assistant_service or AssistantService(data_dir, store, jobs, library)
+    assistant = assistant_service or AssistantService(
+        data_dir, store, jobs, library, alignment=alignment
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -169,7 +175,12 @@ def create_app(
 
     @application.put("/api/settings", response_model=ServiceSettings)
     def put_settings(patch: SettingsUpdate) -> ServiceSettings:
-        return store.update(patch)
+        previous_model = store.alignment_model()
+        updated = store.update(patch)
+        if updated.alignment_model_size != previous_model:
+            # 只在用户选中新模型后下载该模型，其余模型不预下载
+            setup.prepare_model(updated.alignment_model_size)
+        return updated
 
     @application.post("/api/generation/jobs", response_model=GenerationJob)
     def create_generation_job(body: CreateGenerationJobRequest) -> GenerationJob:
@@ -208,6 +219,17 @@ def create_app(
             except Exception:
                 pass
         return {"ok": True, "removed_jobs": removed_count}
+
+    @application.post("/api/songs/{song_id}/regenerate", response_model=GenerationJob)
+    def regenerate_song(song_id: str) -> GenerationJob:
+        """同参数换新种子重新生成；仅支持由生成任务产出的歌曲。"""
+        try:
+            return jobs.regenerate(song_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="这首歌没有可重用的生成参数（例如导入歌曲），无法重新生成",
+            ) from exc
 
     @application.delete("/api/songs/{song_id}")
     def delete_song(song_id: str) -> dict:

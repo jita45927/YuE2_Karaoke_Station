@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -47,8 +48,20 @@ class SettingsApiTests(unittest.TestCase):
                 "llm_base_url": "",
                 "llm_model": "",
                 "has_llm_key": False,
+                "alignment_model_size": "small",
             },
         )
+
+    def test_alignment_model_is_saved_and_download_requested(self) -> None:
+        with patch("app.main.AlignmentSetupService.prepare_model") as prepare:
+            response = self.client.put("/api/settings", json={"alignment_model_size": "medium"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["alignment_model_size"], "medium")
+        self.assertEqual(self.store.alignment_model(), "medium")
+        prepare.assert_called_once_with("medium")
+
+        rejected = self.client.put("/api/settings", json={"alignment_model_size": "huge"})
+        self.assertEqual(rejected.status_code, 422)
 
     def test_settings_save_without_echoing_secrets(self) -> None:
         response = self.client.put(

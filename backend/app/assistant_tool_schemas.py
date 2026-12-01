@@ -1,0 +1,167 @@
+"""创作助手工具 schema（纯数据），与工具实现分开维护。"""
+
+_GENERATION_PROPERTIES = {
+    "title": {"type": "string", "description": "简短歌名"},
+    "style": {
+        "type": "string",
+        "description": "英文风格标签：曲风、配器、人声、语言、情绪、BPM 与制作质感",
+    },
+    "lyrics": {
+        "type": "string",
+        "description": "完整中文歌词，分行并带 [Verse]/[Chorus] 等段落标记；纯器乐留空",
+    },
+    "duration_seconds": {
+        "type": "number",
+        "minimum": 15,
+        "maximum": 300,
+        "description": "RunningHub 最大时长（秒），不是实际成品时长承诺",
+    },
+    "cot": {"type": "string", "enum": ["full", "melody", "off"]},
+    "steps": {"type": "integer", "minimum": 4, "maximum": 64},
+    "cfg": {"type": "number", "minimum": 1.0, "maximum": 5.0},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "abc": {"type": "string", "description": "可选 ABC 乐谱；通常留空由云端规划"},
+    "lm_seed": {"type": ["integer", "null"], "minimum": 0, "maximum": 2147483647},
+}
+
+TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_music",
+            "description": (
+                "真正登记一次 RunningHub API 音乐生成任务。用户明确说生成、开始、来一版、"
+                "提交、生成吧，或直接说想要一首歌、帮我写/创作一首歌、随便来一首时调用，不必再次确认；"
+                "讨论方案、询问方法或否定生成时禁止调用。用户只要求写歌词草稿时必须先输出歌词，"
+                "等用户下一条说提交/开始生成/生成吧再调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": _GENERATION_PROPERTIES,
+                "required": ["title", "style"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_status",
+            "description": "读取真实生成任务状态；可按任务 ID 或歌名查询。回答进度、失败原因前必须先调用，并依据 diagnosis 说明失败环节与应对策略。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "可选任务 ID"},
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首；留空则返回最近任务"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_generation",
+            "description": "取消指定或当前正在排队的 RunningHub 任务，结果以真实任务状态为准。",
+            "parameters": {
+                "type": "object",
+                "properties": {"job_id": {"type": "string", "description": "可选任务 ID"}},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_song",
+            "description": "发送播放事件；song 可为歌名、歌曲 ID 或第 N 首，留空播放最新可播放歌曲。",
+            "parameters": {
+                "type": "object",
+                "properties": {"song": {"type": "string"}},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_playback",
+            "description": "发送停止播放事件。",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_song_info",
+            "description": "读取曲库真实歌名、状态、时长与歌词状态，不得猜测。",
+            "parameters": {
+                "type": "object",
+                "properties": {"song": {"type": "string", "description": "留空则返回曲库摘要"}},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "retry_lyrics_alignment",
+            "description": (
+                "重新计算指定歌曲的歌词时间轴（本地对齐，不提交 RunningHub 任务、不产生费用）。"
+                "用户说重新计算/重新对齐某首歌的歌词、歌词对齐失败要重试、对不太准要重跑时调用。"
+                "song 可为歌名、歌曲 ID 或第 N 首，不能猜测。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
+                },
+                "required": ["song"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_song_lrc",
+            "description": (
+                "读取指定歌曲当前的 LRC 歌词文本与歌词状态。"
+                "用户要求查看、修改、修正歌词时间轴，或询问歌词为何是估算时先调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
+                },
+                "required": ["song"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_song_lrc",
+            "description": (
+                "用新的完整 LRC 文本覆盖指定歌曲的歌词文件（本地保存，不提交 RunningHub、不产生费用）。"
+                "用户明确要求修改/修正 LRC、删除【估算】标记或调整时间轴时调用；"
+                "必须先 get_song_lrc 读取原文，只改用户要求的部分，不要捏造未提供的时间戳。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
+                    "lrc": {
+                        "type": "string",
+                        "description": "完整 LRC 文本，每行格式为 [mm:ss.xx]歌词，时间戳必须不递减",
+                    },
+                },
+                "required": ["song", "lrc"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+
+TOOL_NAMES = {item["function"]["name"] for item in TOOL_SCHEMAS}

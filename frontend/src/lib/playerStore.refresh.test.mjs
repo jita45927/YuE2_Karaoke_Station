@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 
-import { libraryError, refreshLibrary, songs } from './playerStore.ts';
+import { alignmentNotices, libraryError, load, refreshLibrary, songs } from './playerStore.ts';
 
 function song(id, overrides = {}) {
   const now = new Date().toISOString();
@@ -78,6 +78,31 @@ test('请求结束后再次刷新会发起新请求', async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('歌词降级为估算时给出助手提示且不重复', () => {
+  load([song('notice-song-1', { lyrics_status: 'pending' })]);
+  load([
+    song('notice-song-1', {
+      lyrics_status: 'estimated',
+      lyrics_error: '真实歌词对齐覆盖率仅 29.7%',
+    }),
+  ]);
+  const notices = get(alignmentNotices).filter((item) => item.song_id === 'notice-song-1');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].message, /29\.7%/);
+
+  load([
+    song('notice-song-1', {
+      lyrics_status: 'estimated',
+      lyrics_error: '真实歌词对齐覆盖率仅 29.7%',
+    }),
+  ]);
+  assert.equal(
+    get(alignmentNotices).filter((item) => item.song_id === 'notice-song-1').length,
+    1,
+  );
+  alignmentNotices.update((list) => list.filter((item) => item.song_id !== 'notice-song-1'));
 });
 
 test('后端不可达时曲库错误显示统一中文提示', async () => {

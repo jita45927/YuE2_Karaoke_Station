@@ -10,6 +10,7 @@ import threading
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from app.aligner_bridge import WORKER_SCRIPT, clear_cuda_cache, find_aligner_python
@@ -32,6 +33,11 @@ HF_ENDPOINTS = (
     "https://huggingface.co",
 )
 WHISPER_REQUIRED_FILES = ("config.json", "model.bin", "tokenizer.json")
+WHISPER_MODELS = {
+    "small": "Systran/faster-whisper-small",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v3": "Systran/faster-whisper-large-v3",
+}
 _DETAIL_LIMIT = 500
 _SECRET_ASSIGNMENT = re.compile(
     r"(?i)\b(api[_-]?key|token|secret|password|authorization|signature|sig)=([^\s&]+)"
@@ -76,10 +82,15 @@ class SetupError(RuntimeError):
 
 
 class AlignmentSetupService:
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        model_size_provider: Callable[[], str] | None = None,
+    ) -> None:
         self.data_dir = Path(data_dir)
         self.runtime_dir = self.data_dir / "runtime"
-        self.model_dir = self.data_dir / "models" / "faster-whisper-small"
+        self._model_size_provider = model_size_provider
+        self._model_size = model_size_provider() if model_size_provider else "small"
         self.log_path = self.data_dir / "logs" / "alignment-setup.log"
         self._lock = threading.RLock()
         self._process_lock = threading.Lock()
@@ -157,6 +168,39 @@ class AlignmentSetupService:
                 return dict(self._state)
             return self._launch_locked()
 
+    @property
+    def model_dir(self) -> Path:
+        return self.data_dir / "models" / f"faster-whisper-{self._model_size}"
+
+    def _whisper_ready(self) -> bool:
+        return all((self.model_dir / name).is_file() for name in WHISPER_REQUIRED_FILES) and any(
+            (self.model_dir / name).is_file()
+            for name in ("vocabulary.txt", "vocabulary.json")
+        )
+
+    def prepare_model(self, size: str) -> dict[str, Any]:
+        """切换到指定模型并只下载该模型；未选中的模型不会提前下载。"""
+        if size not in WHISPER_MODELS:
+            return dict(self._state)
+        with self._lock:
+            if self._closed or self._state["status"] == "running":
+                return dict(self._state)
+            if size == self._model_size and self._whisper_ready():
+                return dict(self._state)
+            self._model_size = size
+            self._stop.clear()
+            self._update(
+                "downloading_whisper", f"正在准备 faster-whisper-{size} 模型"
+            )
+            self._thread = threading.Thread(
+                target=self._worker,
+                kwargs={"model_only": True},
+                name="alignment-model",
+                daemon=True,
+            )
+            self._thread.start()
+            return dict(self._state)
+
     def _launch_locked(self) -> dict[str, Any]:
         self._stop.clear()
         self._update("checking", "正在检查 Python 3.11 与歌词对齐依赖")
@@ -168,25 +212,16 @@ class AlignmentSetupService:
         self._thread.start()
         return dict(self._state)
 
-    def _worker(self) -> None:
+    def _worker(self, model_only: bool = False) -> None:
         try:
+            if self._model_size_provider is not None:
+                self._model_size = self._model_size_provider()
             interpreter = self._prepare_python()
-            self._prepare_models(interpreter)
-            self._update("validating", "正在验证歌词对齐环境与模型")
-            self._run(
-                [
-                    interpreter,
-                    "-c",
-                    "import sys; from pathlib import Path; "
-                    "import torch, torchaudio, demucs, faster_whisper; "
-                    "root = Path(sys.argv[1]); "
-                    "assert all((root / name).is_file() "
-                    "for name in ('config.json', 'model.bin', 'tokenizer.json')); "
-                    "assert (root / 'vocabulary.txt').is_file() "
-                    "or (root / 'vocabulary.json').is_file()",
-                    str(self.model_dir),
-                ]
-            )
+            if model_only:
+                self._download_whisper_model(interpreter)
+            else:
+                self._prepare_models(interpreter)
+            self._validate_environment(interpreter)
             os.environ["KARAOKE_ALIGNER_PYTHON"] = interpreter
             find_aligner_python.cache_clear()
             clear_cuda_cache()
@@ -371,42 +406,61 @@ class AlignmentSetupService:
             timeout=1800,
         )
 
-        whisper_ready = all(
-            (self.model_dir / name).is_file() for name in WHISPER_REQUIRED_FILES
-        ) and any(
-            (self.model_dir / name).is_file()
-            for name in ("vocabulary.txt", "vocabulary.json")
+        if not self._whisper_ready():
+            self._download_whisper_model(interpreter)
+
+    def _download_whisper_model(self, interpreter: str) -> None:
+        repo_id = WHISPER_MODELS[self._model_size]
+        self._update(
+            "downloading_whisper", f"正在准备 faster-whisper-{self._model_size} 模型"
         )
-        if not whisper_ready:
-            self._update("downloading_whisper", "正在准备 faster-whisper-small 模型")
-            self.model_dir.parent.mkdir(parents=True, exist_ok=True)
-            last_error: Exception | None = None
-            for endpoint in HF_ENDPOINTS:
-                environment = os.environ.copy()
-                environment["HF_ENDPOINT"] = endpoint
-                environment["HF_HOME"] = str(self.data_dir / "cache" / "hf")
-                environment.pop("HF_TOKEN", None)
-                environment.pop("HUGGING_FACE_HUB_TOKEN", None)
-                try:
-                    self._run(
-                        [
-                            interpreter,
-                            "-c",
-                            "import sys; from huggingface_hub import snapshot_download; "
-                            "snapshot_download(repo_id='Systran/faster-whisper-small', "
-                            "local_dir=sys.argv[1])",
-                            str(self.model_dir),
-                        ],
-                        env=environment,
-                    )
-                    break
-                except SetupStopped:
-                    raise
-                except Exception as exc:
-                    last_error = exc
-                    self._write_log(f"Whisper 下载源失败，尝试回退：{endpoint}：{exc}")
-            else:
-                raise SetupError(f"faster-whisper-small 下载失败：{last_error}")
+        if self._whisper_ready():
+            return
+        self.model_dir.parent.mkdir(parents=True, exist_ok=True)
+        last_error: Exception | None = None
+        for endpoint in HF_ENDPOINTS:
+            environment = os.environ.copy()
+            environment["HF_ENDPOINT"] = endpoint
+            environment["HF_HOME"] = str(self.data_dir / "cache" / "hf")
+            environment.pop("HF_TOKEN", None)
+            environment.pop("HUGGING_FACE_HUB_TOKEN", None)
+            try:
+                self._run(
+                    [
+                        interpreter,
+                        "-c",
+                        "import sys; from huggingface_hub import snapshot_download; "
+                        "snapshot_download(repo_id=sys.argv[2], local_dir=sys.argv[1])",
+                        str(self.model_dir),
+                        repo_id,
+                    ],
+                    env=environment,
+                )
+                break
+            except SetupStopped:
+                raise
+            except Exception as exc:
+                last_error = exc
+                self._write_log(f"Whisper 下载源失败，尝试回退：{endpoint}：{exc}")
+        else:
+            raise SetupError(f"{repo_id} 下载失败：{last_error}")
+
+    def _validate_environment(self, interpreter: str) -> None:
+        self._update("validating", "正在验证歌词对齐环境与模型")
+        self._run(
+            [
+                interpreter,
+                "-c",
+                "import sys; from pathlib import Path; "
+                "import torch, torchaudio, demucs, faster_whisper; "
+                "root = Path(sys.argv[1]); "
+                "assert all((root / name).is_file() "
+                "for name in ('config.json', 'model.bin', 'tokenizer.json')); "
+                "assert (root / 'vocabulary.txt').is_file() "
+                "or (root / 'vocabulary.json').is_file()",
+                str(self.model_dir),
+            ]
+        )
 
     def _download(self, url: str, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -10,9 +10,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
 
+from app.alignment_service import LyricsAlignmentService
+from app.archive import MusicArchive
 from app.assistant_llm import OpenAICompatibleClient
 from app.assistant_service import AssistantService
-from app.assistant_tools import TOOL_NAMES, ToolError, _generate, has_explicit_generation_intent
+from app.assistant_tools import (
+    TOOL_NAMES,
+    ToolError,
+    _generate,
+    has_explicit_generation_intent,
+    is_lyrics_only_request,
+)
 from app.job_service import GenerationJobService
 from app.library import SongLibrary
 from app.main import create_app
@@ -130,6 +138,8 @@ class AssistantApiTests(unittest.TestCase):
             poll_interval=0,
         )
         self.library = SongLibrary(self.data_dir, self.jobs)
+        self.archive = MusicArchive(self.data_dir / "music")
+        self.alignment = LyricsAlignmentService(self.data_dir, runner=lambda *args, **kwargs: {})
         self.llm = FakeLlm([])
         self.assistant = AssistantService(
             self.data_dir,
@@ -137,6 +147,7 @@ class AssistantApiTests(unittest.TestCase):
             self.jobs,
             self.library,
             self.llm,
+            alignment=self.alignment,
         )
         self.client = TestClient(
             create_app(
@@ -149,6 +160,7 @@ class AssistantApiTests(unittest.TestCase):
 
     def tearDown(self):
         self.client.close()
+        self.alignment.close()
         self.jobs.close()
         self.temporary_directory.cleanup()
 
@@ -315,6 +327,109 @@ class AssistantApiTests(unittest.TestCase):
         self.jobs.run_once()
         return job
 
+    def test_alignment_retry_request_is_not_treated_as_lyrics_draft(self):
+        for text in (
+            "重新计算《归途》的歌词",
+            "重新对齐归途这首歌的歌词",
+            "这首歌歌词对齐失败了，重新算一下",
+            "重算这首歌的歌词",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(is_lyrics_only_request(text))
+        self.assertTrue(is_lyrics_only_request("先给我写段歌词"))
+        self.assertFalse(is_lyrics_only_request("修改《归途》的 LRC 文件"))
+        self.assertFalse(is_lyrics_only_request("把这首诗的歌词文件改一下"))
+
+    def test_retry_lyrics_alignment_requeues_song_without_new_job(self):
+        job = self.create_ready_song()
+        self.archive.record_lyrics(
+            job.song_id, "failed", updated_at="2026-01-01T00:00:00Z", error="对齐失败"
+        )
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [tool_call("retry_lyrics_alignment", {"song": "归途"}, "align-1")],
+            },
+            {"text": "已重新开始对齐《归途》的歌词。", "calls": []},
+        ]
+        _, events = self.chat("重新计算归途这首歌的歌词", request_id="align-retry")
+        output = next(event for event in events if event["type"] == "tool.complete")["output"]
+        self.assertTrue(output["ok"])
+        self.assertTrue(output["queued"])
+        song_event = next(event for event in events if event["type"] == "song.updated")
+        self.assertEqual(song_event["song"]["id"], job.song_id)
+        manifest = self.archive.read_manifest(self.data_dir / "music" / job.song_id)
+        self.assertEqual(manifest["lyrics_status"], "pending")
+        # 只重新排队本地对齐，不新增 RunningHub 任务
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(self.runninghub.submit_calls, 1)
+        system_notes = [
+            message["content"]
+            for message in self.llm.requests[0]["messages"]
+            if message["role"] == "system"
+        ]
+        self.assertFalse(any("只要求歌词草稿" in note for note in system_notes))
+
+    def test_retry_lyrics_alignment_unknown_song_reports_error(self):
+        self.create_ready_song()
+        self.llm.rounds = [
+            {"text": "", "calls": [tool_call("retry_lyrics_alignment", {"song": "不存在的歌"})]},
+            {"text": "没找到这首歌。", "calls": []},
+        ]
+        _, events = self.chat("重新计算不存在的歌的歌词", request_id="align-missing")
+        error = next(event for event in events if event["type"] == "tool.error")
+        self.assertIn("没找到", error["error"])
+        self.assertEqual(self.runninghub.submit_calls, 1)
+
+    def test_lrc_tools_read_and_update_song_file(self):
+        job = self.create_ready_song()
+        self.llm.rounds = [
+            {"text": "", "calls": [tool_call("get_song_lrc", {"song": "归途"}, "lrc-read")]},
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "update_song_lrc",
+                        {"song": "归途", "lrc": "[00:00.00]第一行\n[00:05.00]第二行\n"},
+                        "lrc-write",
+                    )
+                ],
+            },
+            {"text": "已保存歌词文件。", "calls": []},
+        ]
+        _, events = self.chat("修改归途的歌词文件，改成两行", request_id="lrc-edit")
+        completed = [event for event in events if event["type"] == "tool.complete"]
+        self.assertEqual(completed[0]["output"]["lrc"], "")
+        self.assertEqual(completed[1]["output"]["line_count"], 2)
+        self.assertEqual(completed[1]["output"]["status"], "ready")
+        target = self.data_dir / "music" / job.song_id
+        lrc_paths = list(target.glob("*.lrc"))
+        self.assertEqual(len(lrc_paths), 1)
+        self.assertEqual(
+            lrc_paths[0].read_text(encoding="utf-8"),
+            "[00:00.00]第一行\n[00:05.00]第二行\n",
+        )
+        manifest = self.archive.read_manifest(target)
+        self.assertEqual(manifest["lyrics_status"], "ready")
+        self.assertTrue([event for event in events if event["type"] == "song.updated"])
+        self.assertEqual(self.runninghub.submit_calls, 1)
+
+    def test_update_lrc_rejects_invalid_text_without_writing(self):
+        self.create_ready_song()
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call("update_song_lrc", {"song": "归途", "lrc": "不是 LRC"}, "lrc-bad")
+                ],
+            },
+            {"text": "格式不对，未保存。", "calls": []},
+        ]
+        _, events = self.chat("把归途的 LRC 文件改成不是 LRC", request_id="lrc-invalid")
+        error = next(event for event in events if event["type"] == "tool.error")
+        self.assertIn("LRC 格式无效", error["error"])
+        self.assertFalse(list((self.data_dir / "music").rglob("*.lrc")))
+
     def test_natural_language_play_and_stop_emit_existing_contract(self):
         job = self.create_ready_song()
         self.llm.rounds = [
@@ -393,7 +508,17 @@ class AssistantApiTests(unittest.TestCase):
                 self.assertTrue(has_explicit_generation_intent(text))
         self.assertEqual(
             TOOL_NAMES,
-            {"generate_music", "get_status", "cancel_generation", "play_song", "stop_playback", "get_song_info"},
+            {
+                "generate_music",
+                "get_status",
+                "cancel_generation",
+                "play_song",
+                "stop_playback",
+                "get_song_info",
+                "retry_lyrics_alignment",
+                "get_song_lrc",
+                "update_song_lrc",
+            },
         )
 
 

@@ -15,6 +15,7 @@ _HARDENED_PATHS: set[str] = set()
 
 DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2125927455889383426"
 ComputeDevice = Literal["auto", "cpu", "cuda"]
+AlignmentModelSize = Literal["small", "medium", "large-v3"]
 
 
 def _is_windows() -> bool:
@@ -69,6 +70,8 @@ class LlmSettings(BaseModel):
 class AlignmentSettings(BaseModel):
     # auto 表示首次启动时按本机 CUDA 是否可用来决定默认值
     compute_device: ComputeDevice = "auto"
+    # 只下载并使用选中的模型，避免一次性下载全部权重
+    model_size: AlignmentModelSize = "small"
 
 
 class StoredSettings(BaseModel):
@@ -83,6 +86,7 @@ class ServiceSettings(BaseModel):
     llm_base_url: str = ""
     llm_model: str = ""
     has_llm_key: bool = False
+    alignment_model_size: AlignmentModelSize = "small"
 
 
 class SettingsUpdate(BaseModel):
@@ -93,6 +97,7 @@ class SettingsUpdate(BaseModel):
     llm_base_url: str | None = None
     llm_model: str | None = None
     llm_api_key: SecretStr | None = None
+    alignment_model_size: AlignmentModelSize | None = None
 
     @field_validator("runninghub_workflow_id")
     @classmethod
@@ -136,6 +141,7 @@ class SettingsStore:
             llm_base_url=settings.llm.base_url,
             llm_model=settings.llm.model,
             has_llm_key=bool(settings.llm.api_key),
+            alignment_model_size=settings.alignment.model_size,
         )
 
     def get_public(self) -> ServiceSettings:
@@ -157,6 +163,11 @@ class SettingsStore:
             settings.alignment.compute_device = device
             self._write_atomic(settings)
 
+    def alignment_model(self) -> str:
+        """返回当前选择的歌词对齐识别模型。"""
+        with self._lock:
+            return self._read().alignment.model_size
+
     def update(self, patch: SettingsUpdate) -> ServiceSettings:
         with self._lock:
             settings = self._read()
@@ -174,6 +185,8 @@ class SettingsStore:
                 api_key = patch.llm_api_key.get_secret_value().strip()
                 if api_key:
                     settings.llm.api_key = api_key
+            if patch.alignment_model_size is not None:
+                settings.alignment.model_size = patch.alignment_model_size
 
             self._write_atomic(settings)
             return self._public(settings)

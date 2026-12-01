@@ -41,6 +41,17 @@ try {
   // Defaults keep playback usable when browser storage is unavailable.
 }
 
+export interface AlignmentNotice {
+  song_id: string;
+  title: string;
+  message: string;
+  at: number;
+}
+
+/** 歌词真实对齐不达标、被降级为估算时，在助手界面给出的提示。 */
+export const alignmentNotices = writable<AlignmentNotice[]>([]);
+const knownLyricsStatus = new Map<string, LyricsStatus>();
+
 const songStore = writable<Song[]>([]);
 const playbackStore = writable<PlaybackState>({
   song_id: null,
@@ -145,7 +156,34 @@ function clearSelection(): void {
   lyricsStore.set(emptyLyrics());
 }
 
+function detectAlignmentDowngrades(library: Song[]): void {
+  const fresh: AlignmentNotice[] = [];
+  for (const song of library) {
+    const previous = knownLyricsStatus.get(song.id);
+    knownLyricsStatus.set(song.id, song.lyrics_status);
+    if (previous === undefined || song.lyrics_status !== 'estimated' || previous === 'estimated') {
+      continue;
+    }
+    fresh.push({
+      song_id: song.id,
+      title: song.title,
+      message:
+        song.lyrics_error ||
+        '真实语音识别覆盖率未达门槛，已降级为估算时间；可让助手读取 LRC 后手动调整，或改用更大的对齐模型重试。',
+      at: Date.now(),
+    });
+  }
+  if (fresh.length === 0) return;
+  alignmentNotices.update((list) =>
+    [
+      ...fresh,
+      ...list.filter((notice) => !fresh.some((item) => item.song_id === notice.song_id)),
+    ].slice(0, 3),
+  );
+}
+
 export function load(library: Song[]): void {
+  detectAlignmentDowngrades(library);
   const sorted = sortLibrary(library);
   songStore.set(sorted);
   const currentId = get(playbackStore).song_id;
@@ -204,6 +242,14 @@ export async function refreshLibrary(): Promise<Song[]> {
 export function applySongUpdate(song: Song): void {
   const library = get(songStore).filter((candidate) => candidate.id !== song.id);
   load([...library, song]);
+  // 助手可能改写了同名 LRC 但 URL 不变，当前歌曲需要强制重新读取内容
+  if (
+    get(playbackStore).song_id === song.id &&
+    song.lyrics_url &&
+    song.lyrics_url === lyricsAttemptedUrl
+  ) {
+    void loadLyricsForSong(song, true);
+  }
 }
 
 export function startLibrarySync(intervalMs = 3000): () => void {

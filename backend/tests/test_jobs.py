@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.job_service import MAX_QUERY_RETRIES, GenerationJobService
+from app.job_service import MAX_QUERY_RETRIES, GenerationJobService, JobNotFoundError
 from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError, UnknownSubmissionError
 from app.settings_store import SettingsStore
@@ -92,6 +92,24 @@ class JobServiceTests(unittest.TestCase):
         restarted = GenerationJobService(self.data_dir, self.settings, self.fake, poll_interval=0)
         self.assertEqual(restarted.get(job.id).status, "queued")
         restarted.close()
+
+    def test_regenerate_reuses_request_with_new_seed(self):
+        job = self.service.create(job_body(seed=99, lm_seed=99))
+        regenerated = self.service.regenerate(job.song_id)
+        self.assertNotEqual(regenerated.id, job.id)
+        self.assertNotEqual(regenerated.song_id, job.song_id)
+        self.assertNotEqual(regenerated.request.seed, 99)
+        self.assertNotEqual(regenerated.request.lm_seed, 99)
+        for field in ("title", "style", "lyrics", "duration_seconds", "cot", "steps", "cfg", "abc"):
+            self.assertEqual(
+                getattr(regenerated.request, field), getattr(job.request, field), field
+            )
+        self.assertIsNone(regenerated.request_id)
+        self.assertEqual(self.fake.submit_calls, 0)
+
+    def test_regenerate_unknown_song_raises(self):
+        with self.assertRaises(JobNotFoundError):
+            self.service.regenerate("missing-song")
 
     def test_unknown_submission_is_never_retried(self):
         self.fake.submit_error = UnknownSubmissionError("timeout")

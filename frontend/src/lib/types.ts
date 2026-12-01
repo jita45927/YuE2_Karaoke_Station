@@ -21,6 +21,7 @@ export interface Song {
   created_at: ISODateTime;
   updated_at: ISODateTime;
   error: string | null;
+  lyrics_error?: string | null;
 }
 
 export type GenerationJobStatus =
@@ -108,7 +109,10 @@ export type AssistantToolName =
   | 'cancel_generation'
   | 'play_song'
   | 'stop_playback'
-  | 'get_song_info';
+  | 'get_song_info'
+  | 'retry_lyrics_alignment'
+  | 'get_song_lrc'
+  | 'update_song_lrc';
 
 export type AssistantSseEvent =
   | { type: 'message.start'; message_id: string }
@@ -202,12 +206,15 @@ export interface AssistantConversation {
 
 export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promise<void>;
 
+export type AlignmentModelSize = 'small' | 'medium' | 'large-v3';
+
 export interface ServiceSettings {
   runninghub_workflow_id: string;
   has_runninghub_key: boolean;
   llm_base_url: string;
   llm_model: string;
   has_llm_key: boolean;
+  alignment_model_size: AlignmentModelSize;
 }
 
 export interface UpdateSettingsRequest {
@@ -216,6 +223,7 @@ export interface UpdateSettingsRequest {
   llm_base_url?: string;
   llm_model?: string;
   llm_api_key?: string;
+  alignment_model_size?: AlignmentModelSize;
 }
 
 export interface HealthResponse {

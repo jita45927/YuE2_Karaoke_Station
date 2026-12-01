@@ -1,4 +1,4 @@
-import type { Song } from './types.ts';
+import type { GenerationJob, Song } from './types.ts';
 
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8765';
 let backendUrlPromise: Promise<string> | null = null;
@@ -50,6 +50,15 @@ export async function retrySongLyrics(songId: string): Promise<void> {
     { method: 'POST' },
   );
   if (!response.ok) throw await responseError(response, '歌词重试失败，请稍后再试');
+}
+
+export async function regenerateSong(songId: string): Promise<GenerationJob> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/regenerate`,
+    { method: 'POST' },
+  );
+  if (!response.ok) throw await responseError(response, '重新生成失败');
+  return (await response.json()) as GenerationJob;
 }
 
 export async function deleteSong(songId: string): Promise<void> {

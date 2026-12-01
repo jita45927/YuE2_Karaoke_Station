@@ -199,6 +199,7 @@ def run_aligner(
     model: str | None = None,
     timeout: float | None = None,
     device: str = "cpu",
+    language: str | None = None,
 ) -> dict[str, Any]:
     """同步调用 worker；调用方负责在线程中排队，失败时保留真实异常。"""
     global _PROCESS
@@ -243,6 +244,8 @@ def run_aligner(
             compute_type,
             "--reuse-vocals",
         ]
+        if language:
+            command.extend(["--language", language])
         environment = os.environ.copy()
         environment["HF_HOME"] = str(cache / "hf")
         environment["TORCH_HOME"] = str(cache / "torch")

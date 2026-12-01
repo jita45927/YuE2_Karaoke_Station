@@ -32,6 +32,56 @@ def format_timestamp(seconds: float) -> str:
     return f"{minutes:02d}:{whole_seconds:02d}.{fraction:02d}"
 
 
+_LRC_LINE = re.compile(r"^\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\](.*)$")
+_KANA = re.compile(r"[\u3040-\u30ff]")
+_HANGUL = re.compile(r"[\uac00-\ud7af]")
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def detect_language(lyrics_text: str) -> str:
+    """按歌词字符判断识别语言，避免日语/韩语歌被强制按中文识别。"""
+    text = lyrics_text or ""
+    if _KANA.search(text):
+        return "ja"
+    if _HANGUL.search(text):
+        return "ko"
+    if _CJK.search(text):
+        return "zh"
+    if _LATIN.search(text):
+        return "en"
+    return "zh"
+
+
+def parse_lrc(text: str) -> list[dict[str, Any]]:
+    """解析手工编辑的 LRC；时间戳必须非递减，格式无效时抛出 ValueError。"""
+    lines: list[dict[str, Any]] = []
+    previous = -1.0
+    for number, raw in enumerate((text or "").splitlines(), start=1):
+        value = raw.strip()
+        if not value:
+            continue
+        match = _LRC_LINE.match(value)
+        if match is None:
+            raise ValueError(f"第 {number} 行不是合法的 LRC（需要 [mm:ss.xx] 开头）")
+        start = int(match.group(1)) * 60 + float(match.group(2))
+        if not math.isfinite(start) or start < previous:
+            raise ValueError(f"第 {number} 行时间戳必须不早于上一行")
+        previous = start
+        content = match.group(3).strip()
+        lines.append(
+            {
+                "start_seconds": round(start, 3),
+                "text": content,
+                "estimated": content.startswith("【估算】"),
+                "confidence": None,
+            }
+        )
+    if not lines:
+        raise ValueError("LRC 不能为空")
+    return lines
+
+
 def serialize_lrc(lines: Iterable[dict[str, Any]]) -> str:
     return "".join(
         f"[{format_timestamp(float(line['start_seconds']))}]{line['text']}\n" for line in lines

@@ -7,6 +7,7 @@
     streamAssistantChat,
   } from './assistantApi.ts';
   import { createStreamGuard } from './streamGuard.ts';
+  import { alignmentNotices } from './playerStore.ts';
   import type {
     AssistantConversation,
     AssistantEventCallback,
@@ -47,6 +48,9 @@
     play_song: '播放歌曲',
     stop_playback: '停止播放',
     get_song_info: '读取歌曲信息',
+    retry_lyrics_alignment: '重新对齐歌词',
+    get_song_lrc: '读取歌词文件',
+    update_song_lrc: '修改歌词文件',
   };
 
   const jobLabels: Record<GenerationJobStatus, string> = {
@@ -374,6 +378,21 @@
     }
   }
 
+  let composer: HTMLTextAreaElement;
+
+  /** 供歌曲列表引用歌曲时把歌名与 ID 追加到输入框，不自动发送。 */
+  export function insertContext(text: string): void {
+    const value = text.trim();
+    if (!value) return;
+    draft = draft.trim() ? `${draft.trim()} ${value}` : value;
+    composer?.focus();
+    composer?.setSelectionRange(draft.length, draft.length);
+  }
+
+  function dismissAlignmentNotice(songId: string): void {
+    alignmentNotices.update((list) => list.filter((notice) => notice.song_id !== songId));
+  }
+
   function requestId(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return crypto.randomUUID();
@@ -480,6 +499,22 @@
     <button type="button" class="new-chat" disabled={busy} on:click={newConversation}>新对话</button>
   </div>
 
+  {#if $alignmentNotices.length > 0}
+    <div class="alignment-notices" role="status" aria-live="polite">
+      {#each $alignmentNotices as notice (notice.song_id)}
+        <div class="alignment-notice">
+          <strong>《{notice.title}》歌词对齐未达标</strong>
+          <p>{notice.message}</p>
+          <button
+            type="button"
+            aria-label={`关闭《${notice.title}》歌词提示`}
+            on:click={() => dismissAlignmentNotice(notice.song_id)}
+          >×</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
   <div
     class="chat-messages"
     bind:this={messageList}
@@ -532,6 +567,7 @@
   <form class="chat-composer" on:submit|preventDefault={() => void send()}>
     <textarea
       aria-label="创作对话"
+      bind:this={composer}
       bind:value={draft}
       on:keydown={handleKeydown}
       disabled={busy}
@@ -560,11 +596,17 @@
   h1 { margin: 0; font-size: 22px; letter-spacing: -0.5px; }
   h2, p { margin-top: 0; }
   .new-chat { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #9a9aa4; font-size: 10px; background: rgba(255,255,255,.018); cursor: pointer; }
-  .new-chat:hover:not(:disabled) { color: var(--accent); border-color: rgba(232,255,101,.25); }
+  .new-chat:hover:not(:disabled) { color: var(--accent); border-color: rgba(var(--accent-rgb), .25); }
   .new-chat:disabled { opacity: .45; cursor: default; }
   .chat-messages { flex: 1; min-height: 0; overflow-y: auto; margin: 15px -6px 12px 0; padding: 4px 10px 4px 0; scrollbar-width: thin; scrollbar-color: #34343d transparent; }
+  .alignment-notices { flex: 0 0 auto; display: grid; gap: 6px; margin-top: 12px; }
+  .alignment-notice { position: relative; padding: 9px 30px 9px 11px; border: 1px solid rgba(214, 170, 80, 0.28); border-radius: 9px; color: #d9c48b; background: rgba(214, 170, 80, 0.07); font-size: 10px; line-height: 1.55; }
+  .alignment-notice strong { display: block; margin-bottom: 2px; color: #e8d49a; font-size: 10px; }
+  .alignment-notice p { margin: 0; }
+  .alignment-notice button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border: 0; border-radius: 5px; color: #8d8164; background: transparent; font-size: 14px; line-height: 1; cursor: pointer; }
+  .alignment-notice button:hover { color: #e8d49a; background: rgba(255, 255, 255, 0.06); }
   .chat-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #71717b; text-align: center; }
-  .welcome-mark { width: 48px; height: 48px; display: grid; place-items: center; margin-bottom: 17px; border: 1px solid rgba(232,255,101,.18); border-radius: 15px; color: var(--accent); font-weight: 700; background: rgba(232,255,101,.05); }
+  .welcome-mark { width: 48px; height: 48px; display: grid; place-items: center; margin-bottom: 17px; border: 1px solid rgba(var(--accent-rgb), .18); border-radius: 15px; color: var(--accent); font-weight: 700; background: rgba(var(--accent-rgb), .05); }
   .welcome h2 { margin-bottom: 10px; color: #dedde3; font-size: 20px; font-weight: 600; }
   .welcome p { margin-bottom: 22px; color: #81818b; font-size: 11px; line-height: 1.9; }
   .suggestions { width: min(100%, 355px); display: grid; gap: 7px; }
@@ -575,14 +617,14 @@
   .message-role { display: block; margin: 0 0 6px 3px; color: #666670; font-size: 9px; }
   .user .message-role { text-align: right; margin-right: 3px; }
   .message-bubble { padding: 10px 12px; border: 1px solid rgba(255,255,255,.06); border-radius: 4px 12px 12px 12px; color: #c4c4cc; font-size: 12px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(255,255,255,.026); }
-  .user .message-bubble { border-color: rgba(232,255,101,.22); border-radius: 12px 4px 12px 12px; color: #dedee3; background: rgba(232,255,101,.11); }
+  .user .message-bubble { border-color: rgba(var(--accent-rgb), .22); border-radius: 12px 4px 12px 12px; color: #dedee3; background: rgba(var(--accent-rgb), .11); }
   .message-bubble.thinking { color: #777781; }
   .cursor { color: var(--accent); animation: blink 1s steps(1) infinite; }
   .tool-list { display: grid; gap: 6px; margin-top: 7px; }
-  .tool-row { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; padding: 8px 10px; border-left: 2px solid #626c43; color: #92928f; background: rgba(232,255,101,.025); }
+  .tool-row { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; padding: 8px 10px; border-left: 2px solid rgba(var(--accent-rgb), .38); color: #92928f; background: rgba(var(--accent-rgb), .025); }
   .tool-row strong { color: #aaaab2; font-size: 10px; font-weight: 500; }
   .tool-row p { grid-column: 1 / -1; margin: 2px 0 0; color: #777781; font-size: 10px; line-height: 1.6; white-space: pre-wrap; }
-  .tool-status { color: #a8b95a; font-size: 9px; }
+  .tool-status { color: var(--accent-soft); font-size: 9px; }
   .tool-row.tool-error { border-left-color: #a76870; background: rgba(167,104,112,.04); }
   .tool-row.tool-error .tool-status, .tool-row.tool-error p { color: #bc8188; }
   .chat-error { flex: 0 0 auto; margin-bottom: 8px; padding: 8px 10px; border: 1px solid rgba(188,129,136,.16); border-radius: 7px; color: #c88d94; font-size: 10px; line-height: 1.5; background: rgba(188,129,136,.05); }
@@ -592,8 +634,8 @@
   textarea:disabled { cursor: default; }
   .composer-footer { display: flex; align-items: center; justify-content: space-between; }
   .composer-footer > span { display: flex; align-items: center; gap: 6px; color: #62626c; font-size: 9px; }
-  .composer-footer i { width: 5px; height: 5px; border-radius: 50%; background: #a8b95a; }
-  .send-message { width: 29px; height: 29px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; color: #24251d; background: var(--accent); cursor: pointer; }
+  .composer-footer i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent-soft); }
+  .send-message { width: 29px; height: 29px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; color: var(--accent-contrast); background: var(--accent); cursor: pointer; }
   .send-message:disabled { color: #6f6f78; background: #2b2b32; cursor: default; }
   .send-message svg { width: 15px; height: 15px; }
   .sending { width: 12px; height: 12px; border: 2px solid #6f6f78; border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }

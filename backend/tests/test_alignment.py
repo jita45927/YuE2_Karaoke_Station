@@ -18,7 +18,14 @@ from app.aligner_bridge import run_aligner
 from app.alignment_service import LyricsAlignmentService
 from app.archive import MusicArchive
 from app.job_service import GenerationJobService
-from app.lrc import aggregate_words, estimated_lines, instrumental_lines, serialize_lrc
+from app.lrc import (
+    aggregate_words,
+    detect_language,
+    estimated_lines,
+    instrumental_lines,
+    parse_lrc,
+    serialize_lrc,
+)
 from app.main import create_app
 from app.models import GenerationJob, GenerationRequest
 from app.settings_store import SettingsStore
@@ -85,6 +92,27 @@ class LrcTextTests(unittest.TestCase):
         self.assertEqual(serialize_lrc(estimated), "[00:00.00]【估算】甲\n[00:05.00]【估算】乙\n")
         self.assertTrue(all(line["estimated"] and line["confidence"] == 0 for line in estimated))
         self.assertEqual(serialize_lrc(instrumental_lines()), "[00:00.00]纯音乐，请欣赏\n")
+
+    def test_parse_lrc_round_trip_and_estimation_flag(self):
+        lines = parse_lrc("[00:01.00]第一行\n[00:05.50]【估算】第二行\n")
+        self.assertEqual([line["estimated"] for line in lines], [False, True])
+        self.assertEqual(
+            serialize_lrc(lines), "[00:01.00]第一行\n[00:05.50]【估算】第二行\n"
+        )
+
+    def test_parse_lrc_rejects_bad_format_and_backwards_time(self):
+        with self.assertRaisesRegex(ValueError, "合法"):
+            parse_lrc("没有时间戳")
+        with self.assertRaisesRegex(ValueError, "不早于"):
+            parse_lrc("[00:05.00]后\n[00:01.00]前")
+        with self.assertRaisesRegex(ValueError, "不能为空"):
+            parse_lrc("   ")
+
+    def test_detect_language_from_lyrics(self):
+        self.assertEqual(detect_language("霧の社 私はまだここにいる"), "ja")
+        self.assertEqual(detect_language("사랑해"), "ko")
+        self.assertEqual(detect_language("夜空亮"), "zh")
+        self.assertEqual(detect_language("hello world"), "en")
 
     def test_missing_python_environment_fails_without_downloading(self):
         with patch("app.aligner_bridge.find_aligner_python", return_value=None):
@@ -214,6 +242,41 @@ class AlignmentServiceTests(unittest.TestCase):
         self.assertTrue((target / "alignment.json").is_file())
         self.assertEqual(calls[0][1]["cache_dir"], self.data_dir / "cache")
         self.assertFalse(list(target.glob("*.tmp")))
+        service.close()
+
+    def test_alignment_uses_selected_model_directory(self):
+        self.create_song(lyrics="hello world")
+        model_dir = self.data_dir / "models" / "faster-whisper-medium"
+        model_dir.mkdir(parents=True)
+        (model_dir / "model.bin").write_bytes(b"x")
+        calls = []
+
+        def runner(*args, **kwargs):
+            calls.append(kwargs)
+            return payload([word(0, 1.0, "hello")])
+
+        alignment = LyricsAlignmentService(
+            self.data_dir,
+            runner=runner,
+            model_provider=lambda: "medium",
+        )
+        alignment.enqueue("song-1")
+        self.assertTrue(alignment.run_once())
+        self.assertEqual(calls[0]["model"], str(model_dir))
+        alignment.close()
+
+    def test_alignment_passes_language_detected_from_lyrics(self):
+        self.create_song(lyrics="霧の社\n私はまだここにいる")
+        calls = []
+
+        def runner(*args, **kwargs):
+            calls.append(kwargs)
+            return payload([word(0, 1.0, "霧"), word(1, 3.0, "私")])
+
+        service = self.service(runner)
+        service.enqueue("song-1")
+        self.assertTrue(service.run_once())
+        self.assertEqual(calls[0]["language"], "ja")
         service.close()
 
     def test_retry_requeues_failed_lyrics_without_touching_audio(self):

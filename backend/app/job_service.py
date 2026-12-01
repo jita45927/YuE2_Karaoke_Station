@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import tempfile
 import threading
 import uuid
@@ -150,6 +151,24 @@ class GenerationJobService:
                 raise
             self._condition.notify_all()
             return job.model_copy(deep=True)
+
+    def regenerate(self, song_id: str) -> GenerationJob:
+        """沿用该歌曲最近一次任务的参数，换新种子重新登记任务。"""
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.song_id == song_id]
+            if not jobs:
+                raise JobNotFoundError(song_id)
+            source = max(jobs, key=lambda job: job.created_at)
+            seed = secrets.randbelow(2147483648)
+            lm_seed = (
+                secrets.randbelow(2147483648) if source.request.lm_seed is not None else None
+            )
+            body = CreateGenerationJobRequest(
+                **source.request.model_dump(exclude={"seed", "lm_seed"}),
+                seed=seed,
+                lm_seed=lm_seed,
+            )
+            return self.create(body)
 
     def set_on_audio_ready(self, callback: Callable[[str], None] | None) -> None:
         self._on_audio_ready = callback

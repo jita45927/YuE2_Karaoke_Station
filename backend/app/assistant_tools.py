@@ -4,126 +4,25 @@ import json
 import re
 import secrets
 from collections.abc import Callable
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
 
-from app.job_service import GenerationJobService, JobConflictError, JobNotFoundError
+from app.alignment_service import LyricsAlignmentService
+from app.archive import MusicArchive, atomic_write_text
+from app.job_service import GenerationJobService, JobConflictError, JobNotFoundError, utc_now
 from app.library import SongLibrary
+from app.lrc import parse_lrc, serialize_lrc
 from app.models import CreateGenerationJobRequest, GenerationJob, Song
 from app.runninghub_client import RunningHubError
+from app.assistant_tool_schemas import TOOL_NAMES, TOOL_SCHEMAS
 
 
 class ToolError(RuntimeError):
     pass
 
-
-_GENERATION_PROPERTIES = {
-    "title": {"type": "string", "description": "简短歌名"},
-    "style": {
-        "type": "string",
-        "description": "英文风格标签：曲风、配器、人声、语言、情绪、BPM 与制作质感",
-    },
-    "lyrics": {
-        "type": "string",
-        "description": "完整中文歌词，分行并带 [Verse]/[Chorus] 等段落标记；纯器乐留空",
-    },
-    "duration_seconds": {
-        "type": "number",
-        "minimum": 15,
-        "maximum": 300,
-        "description": "RunningHub 最大时长（秒），不是实际成品时长承诺",
-    },
-    "cot": {"type": "string", "enum": ["full", "melody", "off"]},
-    "steps": {"type": "integer", "minimum": 4, "maximum": 64},
-    "cfg": {"type": "number", "minimum": 1.0, "maximum": 5.0},
-    "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
-    "abc": {"type": "string", "description": "可选 ABC 乐谱；通常留空由云端规划"},
-    "lm_seed": {"type": ["integer", "null"], "minimum": 0, "maximum": 2147483647},
-}
-
-TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "generate_music",
-            "description": (
-                "真正登记一次 RunningHub API 音乐生成任务。用户明确说生成、开始、来一版、"
-                "提交、生成吧，或直接说想要一首歌、帮我写/创作一首歌、随便来一首时调用，不必再次确认；"
-                "讨论方案、询问方法或否定生成时禁止调用。用户只要求写歌词草稿时必须先输出歌词，"
-                "等用户下一条说提交/开始生成/生成吧再调用。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": _GENERATION_PROPERTIES,
-                "required": ["title", "style"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_status",
-            "description": "读取真实生成任务状态；可按任务 ID 或歌名查询。回答进度、失败原因前必须先调用，并依据 diagnosis 说明失败环节与应对策略。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "job_id": {"type": "string", "description": "可选任务 ID"},
-                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首；留空则返回最近任务"},
-                },
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_generation",
-            "description": "取消指定或当前正在排队的 RunningHub 任务，结果以真实任务状态为准。",
-            "parameters": {
-                "type": "object",
-                "properties": {"job_id": {"type": "string", "description": "可选任务 ID"}},
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "play_song",
-            "description": "发送播放事件；song 可为歌名、歌曲 ID 或第 N 首，留空播放最新可播放歌曲。",
-            "parameters": {
-                "type": "object",
-                "properties": {"song": {"type": "string"}},
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "stop_playback",
-            "description": "发送停止播放事件。",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_song_info",
-            "description": "读取曲库真实歌名、状态、时长与歌词状态，不得猜测。",
-            "parameters": {
-                "type": "object",
-                "properties": {"song": {"type": "string", "description": "留空则返回曲库摘要"}},
-                "additionalProperties": False,
-            },
-        },
-    },
-]
-
-TOOL_NAMES = {item["function"]["name"] for item in TOOL_SCHEMAS}
 
 _NEGATIVE = re.compile(
     r"(?:先|暂时|暂不|不要|不用|不许|别|禁止|无需|不需要|先别|先不|还不能|没有要求)"
@@ -154,12 +53,27 @@ _LYRICS_ONLY = re.compile(
 )
 # 同一句话里出现这些执行词时，即使提到歌词也按生成处理
 _EXPLICIT_COMMAND = re.compile(r"生成|提交|开始|来一版|跑一版|出一版")
+# 重新计算歌词时间轴属于对齐操作，不是要新的歌词草稿
+_ALIGNMENT_INTENT = re.compile(
+    r"(?:重算|重新计算|重新算|重新对齐|重新对位|重新匹配)"
+    r".{0,12}(?:歌词|词|时间轴|lrc)"
+    r"|(?:重新|再次|再)(?:对齐|对位|计算|处理|匹配|跑)"
+    r".{0,12}(?:歌词|词|时间轴|lrc)"
+    r"|(?:歌词|词|时间轴|lrc)"
+    r".{0,12}(?:重新|重算|再次)"
+    r"(?:对齐|对位|计算|处理|匹配)"
+    r"|歌词对齐|对齐歌词|歌词对位"
+)
+# 明确提到 LRC / 歌词文件时是在编辑文件，不是要新的歌词草稿
+_LRC_EDIT_INTENT = re.compile(r"lrc|歌词文件")
 
 
 def is_lyrics_only_request(text: str) -> bool:
     """本轮只要歌词草稿，不能提交生成任务。"""
     normalized = " ".join(text.strip().lower().split())
-    if not normalized or not _LYRICS_ONLY.search(normalized):
+    if not normalized or _ALIGNMENT_INTENT.search(normalized) or _LRC_EDIT_INTENT.search(normalized):
+        return False
+    if not _LYRICS_ONLY.search(normalized):
         return False
     return not _EXPLICIT_COMMAND.search(normalized)
 
@@ -187,6 +101,8 @@ class ToolContext:
     generation_job: GenerationJob | None = None
     # 本轮只确认歌词时，即使模型尝试提交也拒绝
     lyrics_only: bool = False
+    alignment: LyricsAlignmentService | None = None
+    archive: MusicArchive | None = None
 
 
 def _dump(model) -> dict:
@@ -600,6 +516,106 @@ def _song_info(args: dict, ctx: ToolContext) -> dict:
     }
 
 
+def _retry_alignment(args: dict, ctx: ToolContext) -> dict:
+    if ctx.alignment is None:
+        raise ToolError("当前版本未启用歌词对齐服务，无法重新计算歌词")
+    song = _find_song(args.get("song"), _song_rows(ctx))
+    if song.status != "ready":
+        raise ToolError(f"《{song.title}》尚未生成完成，暂时无法重新对齐歌词")
+    if song.lyrics_status == "processing":
+        raise ToolError(f"《{song.title}》的歌词正在对齐中，请等待完成后再重试")
+    try:
+        queued = ctx.alignment.retry(song.id)
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"《{song.title}》重新对齐失败：{exc}") from exc
+    refreshed = ctx.library.get(song.id)
+    ctx.emit({"type": "song.updated", "song": _dump(refreshed)})
+    return {
+        "ok": True,
+        "queued": queued,
+        "song": _dump(refreshed),
+        "note": (
+            f"已重新排队对齐《{song.title}》的歌词，请等待本地对齐完成。"
+            "若完成后仍为估算，说明真实识别覆盖率不足，界面会提示“歌词对齐未达标”，"
+            "不要声称已真实对齐；可建议读取 LRC 手动调整或改用更大的对齐模型。"
+            if queued
+            else f"《{song.title}》的歌词已在对齐队列中，无需重复提交"
+        ),
+    }
+
+
+def _lrc_file(ctx: ToolContext, song: Song) -> Path:
+    if ctx.archive is None:
+        raise ToolError("当前版本未启用本地曲库写入能力")
+    if song.status != "ready":
+        raise ToolError(f"《{song.title}》尚未生成完成，暂时无法读取或修改歌词")
+    target = ctx.archive.song_dir(song.id)
+    manifest = ctx.archive.read_manifest(target)
+    audio_name = manifest.get("audio")
+    if (
+        not isinstance(audio_name, str)
+        or Path(audio_name).name != audio_name
+        or Path(audio_name).suffix.lower() != ".mp3"
+    ):
+        raise ToolError(f"《{song.title}》的歌曲清单中音频路径无效")
+    return target / Path(audio_name).with_suffix(".lrc")
+
+
+def _get_lrc(args: dict, ctx: ToolContext) -> dict:
+    song = _find_song(args.get("song"), _song_rows(ctx))
+    path = _lrc_file(ctx, song)
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    except OSError as exc:
+        raise ToolError(f"读取《{song.title}》歌词失败：{exc}") from exc
+    return {
+        "ok": True,
+        "song": _dump(song),
+        "lrc": text,
+        "line_count": len([line for line in text.splitlines() if line.strip()]),
+        "note": "lrc 为空表示还没有歌词文件；修改时保持 [mm:ss.xx] 时间戳格式",
+    }
+
+
+def _update_lrc(args: dict, ctx: ToolContext) -> dict:
+    text = args.get("lrc")
+    if not isinstance(text, str) or not text.strip():
+        raise ToolError("LRC 不能为空，未写入任何内容")
+    if len(text) > 50000:
+        raise ToolError("LRC 文本过长，未写入任何内容")
+    song = _find_song(args.get("song"), _song_rows(ctx))
+    path = _lrc_file(ctx, song)
+    try:
+        lines = parse_lrc(text)
+    except ValueError as exc:
+        raise ToolError(f"LRC 格式无效：{exc}") from exc
+    status = "estimated" if any(line["estimated"] for line in lines) else "ready"
+    try:
+        atomic_write_text(path, serialize_lrc(lines))
+        ctx.archive.record_lyrics(
+            song.id,
+            status,
+            updated_at=utc_now(),
+            lines=lines,
+            error=None,
+            lrc_name=path.name,
+        )
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"写入《{song.title}》歌词失败：{exc}") from exc
+    refreshed = ctx.library.get(song.id)
+    ctx.emit({"type": "song.updated", "song": _dump(refreshed)})
+    return {
+        "ok": True,
+        "song": _dump(refreshed),
+        "line_count": len(lines),
+        "status": status,
+        "note": (
+            f"已保存《{song.title}》的歌词文件（{len(lines)} 行，状态 {status}）"
+            "；状态仅供参考，不要声称做了语音识别对齐"
+        ),
+    }
+
+
 def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dict]:
     if name not in TOOL_NAMES:
         return False, {"ok": False, "error": f"未知工具：{name}"}
@@ -620,6 +636,12 @@ def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dic
             return True, _play(args, ctx)
         if name == "stop_playback":
             return True, _stop(ctx)
+        if name == "retry_lyrics_alignment":
+            return True, _retry_alignment(args, ctx)
+        if name == "get_song_lrc":
+            return True, _get_lrc(args, ctx)
+        if name == "update_song_lrc":
+            return True, _update_lrc(args, ctx)
         return True, _song_info(args, ctx)
     except ToolError as exc:
         return False, {"ok": False, "error": str(exc)}

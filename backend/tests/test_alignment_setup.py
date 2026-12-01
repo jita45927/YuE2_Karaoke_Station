@@ -16,6 +16,7 @@ from app.alignment_setup import (
     PYPI_URLS,
     PYTHON_URLS,
     TORCH_URLS,
+    WHISPER_MODELS,
     AlignmentSetupService,
     SetupError,
 )
@@ -175,7 +176,20 @@ class AlignmentSetupTests(unittest.TestCase):
         self.assertNotIn("HUGGING_FACE_HUB_TOKEN", official_env)
         whisper_command = run.call_args_list[1].args[0]
         self.assertIn("snapshot_download", whisper_command[2])
-        self.assertEqual(whisper_command[-1], str(self.service.model_dir))
+        self.assertEqual(whisper_command[-2], str(self.service.model_dir))
+        self.assertEqual(whisper_command[-1], WHISPER_MODELS["small"])
+
+    def test_prepare_model_downloads_only_selected_model(self):
+        with (
+            patch.object(self.service, "_prepare_python", return_value="python"),
+            patch.object(self.service, "_download_whisper_model") as download,
+            patch.object(self.service, "_validate_environment"),
+        ):
+            self.service.prepare_model("medium")
+            self.wait()
+        download.assert_called_once_with("python")
+        self.assertEqual(self.service.model_dir.name, "faster-whisper-medium")
+        self.assertEqual(self.service.snapshot()["status"], "ready")
 
     def test_download_progress_updates_state_message_and_percent(self):
         self.service._update("downloading_demucs", "正在准备 htdemucs 人声分离模型")

@@ -31,7 +31,8 @@
 
       if (!readAudioFrequencyData(frequencies)) frequencies.fill(0);
       context.clearRect(0, 0, width, height);
-      context.fillStyle = '#dfff5c';
+      context.fillStyle =
+        getComputedStyle(canvas).getPropertyValue('--accent').trim() || '#dfff5c';
       const slotWidth = width / barCount;
       const barWidth = Math.max(1, slotWidth * 0.55);
       for (let index = 0; index < barCount; index += 1) {

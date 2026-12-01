@@ -182,18 +182,18 @@
   .heading > div { gap: 9px; }
   strong { color: #e3e3e9; font-size: 12px; }
   .heading span, .hint { color: #777781; font-size: 10px; }
-  button { padding: 7px 11px; border: 1px solid rgba(232,255,101,.22); border-radius: 6px; color: #dff59a; background: rgba(232,255,101,.06); cursor: pointer; }
+  button { padding: 7px 11px; border: 1px solid rgba(var(--accent-rgb, 232, 255, 101), .22); border-radius: 6px; color: var(--accent-soft, #dff59a); background: rgba(var(--accent-rgb, 232, 255, 101), .06); cursor: pointer; }
   button:disabled, input:disabled { opacity: .45; cursor: default; }
   .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
   .settings-grid label { display: grid; gap: 6px; min-width: 0; }
   label > span { justify-content: space-between; }
   output { color: #777781; font-variant-numeric: tabular-nums; }
-  input[type="range"] { width: 100%; accent-color: #b8cf65; }
+  input[type="range"] { width: 100%; accent-color: var(--accent, #b8cf65); }
   .settings-grid .color-setting { display: flex; align-items: center; justify-content: space-between; }
   input[type="color"] { width: 40px; height: 25px; padding: 2px; border: 1px solid #3a3a43; border-radius: 5px; background: transparent; }
   .toggles { justify-content: space-between; gap: 12px; }
   .toggles label { display: flex; align-items: center; gap: 7px; }
-  input[type="checkbox"] { accent-color: #b8cf65; }
+  input[type="checkbox"] { accent-color: var(--accent, #b8cf65); }
   .unlock-button { border-color: rgba(255,255,255,.13); color: #c5c5ce; background: rgba(255,255,255,.04); }
   .hint, .error { margin: 0; line-height: 1.5; }
   .error { color: #d99595; }

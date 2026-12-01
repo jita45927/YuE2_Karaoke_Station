@@ -320,12 +320,12 @@
   }
   .current { position: relative; font-size: var(--lyrics-size); font-weight: 700; line-height: 1.3; letter-spacing: .04em; }
   .current.waiting { opacity: .55; }
-  /* 随唱扫色：黄绿色图层按已演唱比例从左到右裁切显示 */
+  /* 随唱扫色：强调色图层按已演唱比例从左到右裁切显示 */
   .current.karaoke::after {
     content: attr(data-text);
     position: absolute;
     inset: 0;
-    color: #e8ff65;
+    color: var(--accent, #e8ff65);
     clip-path: inset(0 calc(100% - var(--progress, 0%)) 0 0);
     pointer-events: none;
   }
@@ -333,7 +333,7 @@
   .empty { max-width: 100%; color: var(--lyrics-color); opacity: var(--lyrics-opacity); font-size: calc(var(--lyrics-size) * .58); line-height: 1.6; text-align: center; }
   .playback-state { position: absolute; right: 14px; bottom: 8px; color: rgba(255,255,255,.65); font-size: 10px; text-shadow: 0 1px 3px #000; }
   .lock-indicator { position: absolute; top: 7px; right: 12px; color: rgba(255,255,255,.55); font-size: 10px; text-shadow: 0 1px 3px #000; }
-  /* 上边框正中的黄绿色拖动圆点：光标靠近时窗口才临时接收鼠标事件 */
+  /* 上边框正中的强调色拖动圆点：光标靠近时窗口才临时接收鼠标事件 */
   .drag-handle {
     position: absolute;
     top: 2px;
@@ -343,8 +343,8 @@
     padding: 0;
     border: 0;
     border-radius: 50%;
-    background: #e8ff65;
-    box-shadow: 0 0 6px rgba(232, 255, 101, .8);
+    background: var(--accent, #e8ff65);
+    box-shadow: 0 0 6px rgba(var(--accent-rgb, 232, 255, 101), .8);
     transform: translateX(-50%);
     opacity: .9;
     cursor: grab;
@@ -352,8 +352,8 @@
   .drag-handle.dragging { cursor: grabbing; opacity: 1; }
   /* 播放中圆点呼吸闪烁 */
   @keyframes handle-breathe {
-    0%, 100% { opacity: .55; transform: translateX(-50%) scale(.86); box-shadow: 0 0 4px rgba(232, 255, 101, .45); }
-    50% { opacity: 1; transform: translateX(-50%) scale(1.15); box-shadow: 0 0 10px rgba(232, 255, 101, .95); }
+    0%, 100% { opacity: .55; transform: translateX(-50%) scale(.86); box-shadow: 0 0 4px rgba(var(--accent-rgb, 232, 255, 101), .45); }
+    50% { opacity: 1; transform: translateX(-50%) scale(1.15); box-shadow: 0 0 10px rgba(var(--accent-rgb, 232, 255, 101), .95); }
   }
   main[data-playing='true'] .drag-handle { animation: handle-breathe 1.8s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) { main { scroll-behavior: auto; } }

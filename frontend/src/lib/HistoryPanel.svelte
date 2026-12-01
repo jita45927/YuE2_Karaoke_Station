@@ -269,9 +269,9 @@
   .hp-item:hover { background: #1c1c22; color: #d0d0da; }
   .hp-item:focus-visible { outline: 2px solid var(--accent, #e8ff65); outline-offset: 2px; }
   .hp-item.active {
-    background: rgba(232, 255, 101, 0.08);
+    background: rgba(var(--accent-rgb, 232, 255, 101), 0.08);
     color: var(--accent, #e8ff65);
-    border: 1px solid rgba(232, 255, 101, 0.2);
+    border: 1px solid rgba(var(--accent-rgb, 232, 255, 101), 0.2);
   }
 
   .hp-item-title {
@@ -339,6 +339,6 @@
   .hp-new:hover {
     border-color: var(--accent, #e8ff65);
     color: var(--accent, #e8ff65);
-    background: rgba(232, 255, 101, 0.05);
+    background: rgba(var(--accent-rgb, 232, 255, 101), 0.05);
   }
 </style>

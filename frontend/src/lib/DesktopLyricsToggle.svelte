@@ -58,8 +58,8 @@
 <style>
   .lyrics-button.visible {
     color: var(--accent, #e8ff65);
-    border-color: rgba(232, 255, 101, 0.35);
-    background: rgba(232, 255, 101, 0.06);
+    border-color: rgba(var(--accent-rgb, 232, 255, 101), 0.35);
+    background: rgba(var(--accent-rgb, 232, 255, 101), 0.06);
   }
 
   .lyrics-button:disabled {

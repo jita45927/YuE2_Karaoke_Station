@@ -12,6 +12,7 @@
     llm_base_url: '',
     llm_model: '',
     has_llm_key: false,
+    alignment_model_size: 'small',
   };
 
   let settings = emptySettings;
@@ -66,6 +67,7 @@
       runninghub_workflow_id: settings.runninghub_workflow_id.trim(),
       llm_base_url: settings.llm_base_url.trim(),
       llm_model: settings.llm_model.trim(),
+      alignment_model_size: settings.alignment_model_size,
     };
     if (runninghubApiKey.trim()) payload.runninghub_api_key = runninghubApiKey.trim();
     if (llmApiKey.trim()) payload.llm_api_key = llmApiKey.trim();
@@ -206,6 +208,19 @@
           </label>
         </fieldset>
 
+        <fieldset disabled={loading || saving}>
+          <legend>歌词对齐模型</legend>
+          <label>
+            <span>识别模型 <small>默认 small</small></span>
+            <select aria-label="歌词对齐模型" bind:value={settings.alignment_model_size}>
+              <option value="small">small（约 0.5 GB，速度快）</option>
+              <option value="medium">medium（约 1.5 GB，识别更准）</option>
+              <option value="large-v3">large-v3（约 3 GB，最准但最慢）</option>
+            </select>
+          </label>
+          <p class="field-hint">保存后只下载所选模型，不会提前下载其他模型；切换模型后需等待下载完成才能重新对齐。</p>
+        </fieldset>
+
         {#if errorMessage}<p class="settings-message error" role="alert">{errorMessage}</p>{/if}
         {#if successMessage}<p class="settings-message success" role="status">{successMessage}</p>{/if}
         <div class="save-row">
@@ -233,21 +248,23 @@
   h3 { margin: 0; color: #dedde4; font-size: 14px; }
   fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 16px; margin: 0; padding: 15px; border: 1px solid rgba(255,255,255,.075); border-radius: 10px; }
   fieldset:first-of-type label:first-of-type { grid-column: 1 / -1; }
-  legend { padding: 0 7px; color: #b9c881; font-size: 11px; }
+  legend { padding: 0 7px; color: var(--accent-soft); font-size: 11px; }
   label { min-width: 0; display: grid; gap: 7px; color: #9999a3; font-size: 10px; }
   label > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   small { padding: 2px 6px; border-radius: 4px; color: #8b7277; background: rgba(180,100,110,.07); font-size: 8px; }
-  small.configured { color: #b8cf65; background: rgba(184,207,101,.07); }
+  small.configured { color: var(--accent-soft); background: rgba(var(--accent-rgb), .07); }
   input:not([type='range']):not([type='color']):not([type='checkbox']) { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
-  input:focus { border-color: rgba(232,255,101,.42); }
-  input:disabled { opacity: .55; }
+  input:focus, select:focus { border-color: rgba(var(--accent-rgb), .42); }
+  input:disabled, select:disabled { opacity: .55; }
+  select { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
+  .field-hint { grid-column: 1 / -1; margin: 0; color: #777781; font-size: 9px; line-height: 1.6; }
   .reload-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; color: #8e8e98; background: transparent; font-size: 9px; cursor: pointer; }
   .settings-message { margin: 0; padding: 9px 11px; border-radius: 7px; font-size: 10px; line-height: 1.6; }
   .settings-message.error { color: #d99595; background: rgba(200,90,90,.08); }
-  .settings-message.success { color: #b8cf65; background: rgba(184,207,101,.07); }
+  .settings-message.success { color: var(--accent-soft); background: rgba(var(--accent-rgb), .07); }
   .save-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .save-row > span { color: #666670; font-size: 9px; line-height: 1.6; }
-  .save-button { flex: 0 0 auto; padding: 9px 15px; border: 0; border-radius: 7px; color: #25261e; background: var(--accent); font-size: 10px; font-weight: 600; cursor: pointer; }
+  .save-button { flex: 0 0 auto; padding: 9px 15px; border: 0; border-radius: 7px; color: var(--accent-contrast); background: var(--accent); font-size: 10px; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .45; cursor: default; }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 620px) { fieldset { grid-template-columns: 1fr; } fieldset:first-of-type label:first-of-type { grid-column: auto; } }

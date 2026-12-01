@@ -15,6 +15,7 @@ from app.aligner_bridge import run_aligner, terminate_running_aligner
 from app.archive import MusicArchive, atomic_write_text
 from app.lrc import (
     aggregate_words,
+    detect_language,
     estimated_lines,
     has_singable_text,
     instrumental_lines,
@@ -38,6 +39,7 @@ class LyricsAlignmentService:
         minimum_coverage: float = 0.35,
         readiness_gate: Callable[[], bool] | None = None,
         device_provider: Callable[[], str] | None = None,
+        model_provider: Callable[[], str] | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.archive = MusicArchive(data_dir / "music")
@@ -45,6 +47,7 @@ class LyricsAlignmentService:
         self.minimum_coverage = minimum_coverage
         self.readiness_gate = readiness_gate
         self.device_provider = device_provider
+        self.model_provider = model_provider
         self._queue: deque[str] = deque()
         self._queued: set[str] = set()
         self._condition = threading.Condition(threading.RLock())
@@ -175,13 +178,19 @@ class LyricsAlignmentService:
             logger.info("无可唱文本，已保存纯音乐 LRC：%s", audio_name)
             return
 
-        model_path = self.data_dir / "models" / "faster-whisper-small"
+        model_size = self.model_provider() if self.model_provider is not None else "small"
+        model_path = self.data_dir / "models" / f"faster-whisper-{model_size}"
         model = str(model_path) if (model_path / "model.bin").is_file() else None
+        if model is None and self.model_provider is not None:
+            raise RuntimeError(
+                f"所选歌词对齐模型 faster-whisper-{model_size} 尚未准备完成，请等待下载后重试"
+            )
         device = self.device_provider() if self.device_provider is not None else "cpu"
         options = {
             "cache_dir": self.data_dir / "cache",
             "log_path": self.data_dir / "logs" / f"align-{song_id}.log",
             "model": model,
+            "language": detect_language(lyrics_text),
         }
         try:
             payload = self.runner(
