@@ -195,7 +195,9 @@
   }
 
   .player-spectrum-wrap.playing {
-    background: rgba(16, 20, 12, 0.55);
+    background:
+      linear-gradient(rgba(var(--accent-rgb), 0.045), rgba(var(--accent-rgb), 0.045)),
+      rgba(10, 10, 14, 0.6);
     border-color: rgba(var(--accent-rgb), 0.12);
   }
 

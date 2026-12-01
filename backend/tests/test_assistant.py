@@ -340,6 +340,16 @@ class AssistantApiTests(unittest.TestCase):
         self.assertFalse(is_lyrics_only_request("修改《归途》的 LRC 文件"))
         self.assertFalse(is_lyrics_only_request("把这首诗的歌词文件改一下"))
 
+    def test_lyrics_and_title_request_waits_for_confirmation(self):
+        text = "重新生成一首中文女声流行音乐，思念主题，帮我写歌词和歌名，押韵一些"
+        self.assertTrue(is_lyrics_only_request(text), text)
+        self.assertFalse(has_explicit_generation_intent(text), text)
+        self.assertTrue(is_lyrics_only_request("帮我写歌词和歌名，先看看"))
+        self.assertFalse(has_explicit_generation_intent("帮我写歌词和歌名，先看看"))
+        # 同一句里出现明确提交指令时仍然允许提交
+        self.assertFalse(is_lyrics_only_request("歌词和歌名可以，生成吧"))
+        self.assertTrue(has_explicit_generation_intent("歌词和歌名可以，生成吧"))
+
     def test_retry_lyrics_alignment_requeues_song_without_new_job(self):
         job = self.create_ready_song()
         self.archive.record_lyrics(

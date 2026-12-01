@@ -51,8 +51,12 @@ _LYRICS_ONLY = re.compile(
     r"|的歌词"
     r"|(?:歌词|词).{0,6}(?:先|看看|一下|发我|给我|写|改|润色|优化)"
 )
-# 同一句话里出现这些执行词时，即使提到歌词也按生成处理
-_EXPLICIT_COMMAND = re.compile(r"生成|提交|开始|来一版|跑一版|出一版")
+# 只有真正表示“现在就提交”的词才跳过歌词草稿；单独的“生成/写”只是创作动词，
+# 用户说“重新生成一首…帮我写歌词和歌名”时仍应先出草稿等待确认。
+_SUBMIT_COMMAND = re.compile(
+    r"提交|开始生成|直接生成|立即生成|马上生成|现在就?生成|生成吧|"
+    r"来一版|跑一版|出一版|重跑(?:一版|一次|一遍)?|^开始$|^生成$"
+)
 # 重新计算歌词时间轴属于对齐操作，不是要新的歌词草稿
 _ALIGNMENT_INTENT = re.compile(
     r"(?:重算|重新计算|重新算|重新对齐|重新对位|重新匹配)"
@@ -75,7 +79,7 @@ def is_lyrics_only_request(text: str) -> bool:
         return False
     if not _LYRICS_ONLY.search(normalized):
         return False
-    return not _EXPLICIT_COMMAND.search(normalized)
+    return not _SUBMIT_COMMAND.search(normalized)
 
 
 def has_explicit_generation_intent(text: str) -> bool:
@@ -86,7 +90,7 @@ def has_explicit_generation_intent(text: str) -> bool:
         return False
     if not _POSITIVE.search(normalized):
         return False
-    if _LYRICS_ONLY.search(normalized) and not _EXPLICIT_COMMAND.search(normalized):
+    if _LYRICS_ONLY.search(normalized) and not _SUBMIT_COMMAND.search(normalized):
         return False
     return True
 

@@ -514,9 +514,9 @@
     margin: 7px 2px 0;
     padding: 6px 10px;
     border-radius: 6px;
-    color: #a0b070;
+    color: var(--accent-soft);
     font-size: 10px;
-    background: rgba(160, 176, 112, 0.1);
+    background: rgba(var(--accent-rgb), 0.1);
   }
 
   .song-list {
