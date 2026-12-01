@@ -68,9 +68,18 @@
   let loading = true;
   let errorMessage = '';
   let messageList: HTMLDivElement;
+  // 用户向上翻看历史时不要被新内容强行拉回底部
+  let stickToBottom = true;
   let activeController: AbortController | null = null;
   let restoreController: AbortController | null = null;
   const streamGuard = createStreamGuard();
+
+  // 距底部不足 48px 视为仍在跟随最新消息，否则保持用户当前滚动位置
+  function handleMessageScroll(): void {
+    if (!messageList) return;
+    const distance = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight;
+    stickToBottom = distance < 48;
+  }
 
   function cancelActiveStream(): void {
     streamGuard.cancel();
@@ -295,6 +304,7 @@
       const stored = await fetchConversation(id, backendUrl, restoreController.signal);
       conversationId = stored.id;
       messages = hydrateMessages(stored.messages);
+      stickToBottom = true;
       onConversationChanged(stored.id);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -356,6 +366,7 @@
       currentAssistantId = '';
       messages = [];
       jobs = [];
+      stickToBottom = true;
       errorMessage = '';
       draft = '';
     }
@@ -374,6 +385,8 @@
     draft = '';
     errorMessage = '';
     messages = [...messages, localMessage('user', text, `user-${requestId()}`)];
+    // 主动发送新消息时恢复跟随最新内容
+    stickToBottom = true;
     busy = true;
     activeController = new AbortController();
     const turn = streamGuard.begin();
@@ -452,7 +465,7 @@
   });
 
   afterUpdate(() => {
-    if (messageList) messageList.scrollTop = messageList.scrollHeight;
+    if (messageList && stickToBottom) messageList.scrollTop = messageList.scrollHeight;
   });
 </script>
 
@@ -465,7 +478,13 @@
     <button type="button" class="new-chat" disabled={busy} on:click={newConversation}>新对话</button>
   </div>
 
-  <div class="chat-messages" bind:this={messageList} aria-label="助手对话" aria-live="polite">
+  <div
+    class="chat-messages"
+    bind:this={messageList}
+    aria-label="助手对话"
+    aria-live="polite"
+    on:scroll={handleMessageScroll}
+  >
     {#if loading}
       <div class="chat-empty"><p>正在读取本机会话…</p></div>
     {:else if messages.length === 0}
