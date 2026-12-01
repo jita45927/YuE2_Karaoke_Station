@@ -30,6 +30,12 @@
     return '';
   }
 
+  // 生成中与歌词处理中需要呼吸提示；当前播放/暂停等状态不闪烁，避免干扰
+  function statusPulsing(song: Song, current: boolean): boolean {
+    if (song.status === 'generating') return true;
+    return !current && song.lyrics_status === 'processing';
+  }
+
   async function handleDelete(songId: string, title: string): Promise<void> {
     if (!confirm(`确定删除《${title}》？此操作无法撤销。`)) return;
     actionBusy = true;
@@ -195,6 +201,7 @@
               class="song-status"
               class:failed={song.status === 'failed'}
               class:active={current && $playback.playing}
+              class:pulsing={statusPulsing(song, current)}
             >{statusLabel(song, current, $playback.playing)}</span>
           </button>
           <button
@@ -513,6 +520,20 @@
 
   .song-status.failed {
     color: #ad7379;
+  }
+
+  /* 生成中 / 歌词处理中：灰 ⇄ 黄呼吸，兼顾可感知性与视觉克制 */
+  .song-status.pulsing {
+    animation: status-breath 1.8s ease-in-out infinite;
+  }
+
+  @keyframes status-breath {
+    0%, 100% { color: #666670; opacity: 0.75; }
+    50% { color: var(--accent); opacity: 1; text-shadow: 0 0 6px rgba(232, 255, 101, 0.35); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .song-status.pulsing { animation: none; color: #b8cf65; opacity: 1; }
   }
 
   .library-warning {
