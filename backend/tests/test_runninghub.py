@@ -15,6 +15,7 @@ from app.runninghub_client import (
     RunningHubClient,
     RunningHubError,
     SubmitRateLimitError,
+    UnknownSubmissionError,
     UnsafeDownloadError,
     node_info_list,
     validate_download_url,
@@ -149,6 +150,25 @@ class RunningHubClientTests(unittest.TestCase):
         client = RunningHubClient(self.settings)
         with patch("app.runninghub_client.urllib.request.urlopen", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "Workflow ID"):
+                client.submit(generation_request())
+
+    def test_connection_refused_submit_fails_with_reason(self):
+        client = RunningHubClient(self.settings)
+        refused = urllib.error.URLError(
+            ConnectionRefusedError(10061, "由于目标计算机积极拒绝，无法连接。")
+        )
+        with patch("app.runninghub_client.urllib.request.urlopen", side_effect=refused):
+            with self.assertRaises(RunningHubError) as captured:
+                client.submit(generation_request())
+        self.assertNotIsInstance(captured.exception, UnknownSubmissionError)
+        self.assertIn("无法连接 RunningHub", str(captured.exception))
+        self.assertIn("任务未提交", str(captured.exception))
+
+    def test_timeout_submit_stays_unknown(self):
+        client = RunningHubClient(self.settings)
+        timeout = urllib.error.URLError(TimeoutError("timed out"))
+        with patch("app.runninghub_client.urllib.request.urlopen", side_effect=timeout):
+            with self.assertRaises(UnknownSubmissionError):
                 client.submit(generation_request())
 
     def test_cancel_rejection_reports_reason_without_exposing_key_in_url(self):

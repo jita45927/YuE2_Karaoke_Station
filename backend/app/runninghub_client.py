@@ -4,6 +4,8 @@ import http.client
 import json
 import logging
 import re
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -29,6 +31,14 @@ FILE_HOST_SUFFIXES = (
 ALLOWED_BINARY_TYPES = {"text/plain", "application/octet-stream"}
 
 logger = logging.getLogger(__name__)
+
+
+def _unsent_reason(exc: BaseException) -> str | None:
+    """连接尚未建立就失败时，可以确认请求没有到达 RunningHub，属于可安全重试的失败。"""
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError)):
+        return str(reason)
+    return None
 
 
 class RunningHubError(RuntimeError):
@@ -187,6 +197,12 @@ class RunningHubClient:
             raise RunningHubError(message) from exc
         except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
             if submitting:
+                unsent = _unsent_reason(exc)
+                if unsent is not None:
+                    logger.warning("RunningHub 提交未发出：%s", unsent)
+                    raise RunningHubError(
+                        f"提交失败：无法连接 RunningHub（{unsent}），任务未提交"
+                    ) from exc
                 logger.warning("RunningHub 提交结果未知", exc_info=True)
                 raise UnknownSubmissionError(
                     f"提交结果未知（{exc}），已停止自动重试，请核对云端任务"

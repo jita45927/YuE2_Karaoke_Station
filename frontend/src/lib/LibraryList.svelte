@@ -22,7 +22,7 @@
 
   function statusLabel(song: Song, current: boolean, playing: boolean): string {
     if (song.status === 'generating') return '生成中';
-    if (song.status === 'unknown') return '状态未知';
+    if (song.status === 'unknown') return '提交待核对';
     if (song.status === 'failed') return '生成失败';
     if (current) return playing ? '播放中' : '已暂停';
     if (song.lyrics_status === 'processing') return '歌词处理中';
