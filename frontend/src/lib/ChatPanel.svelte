@@ -106,9 +106,10 @@
       try {
         const refreshed = await fetchGenerationJobs(backendUrl, controller.signal);
         if (_panelActive && !controller.signal.aborted) {
-          jobs = refreshed
-            .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
-            .slice(0, 10);
+          // 保留全部任务，历史对话里的任务卡才能按最新状态显示
+          jobs = refreshed.sort(
+            (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at),
+          );
         }
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -172,19 +173,20 @@
     return typeof id === 'string' ? id : null;
   }
 
-  function toolJob(tool: ToolView): GenerationJob | undefined {
-    return tool.jobId ? jobs.find((job) => job.id === tool.jobId) : undefined;
+  // jobs 必须作为参数传入模板表达式，Svelte 才能跟踪到任务状态变化并重绘卡片
+  function toolJob(tool: ToolView, jobList: GenerationJob[]): GenerationJob | undefined {
+    return tool.jobId ? jobList.find((job) => job.id === tool.jobId) : undefined;
   }
 
-  function toolStatusLabel(tool: ToolView): string {
-    const job = toolJob(tool);
+  function toolStatusLabel(tool: ToolView, jobList: GenerationJob[]): string {
+    const job = toolJob(tool, jobList);
     if (job) return jobLabels[job.status];
     if (tool.status === 'complete') return tool.tool === 'generate_music' ? '已登记' : '已完成';
     return tool.status === 'running' ? '执行中' : '失败';
   }
 
-  function toolStatusDetail(tool: ToolView): string {
-    const job = toolJob(tool);
+  function toolStatusDetail(tool: ToolView, jobList: GenerationJob[]): string {
+    const job = toolJob(tool, jobList);
     return job ? job.error || job.status_message || jobLabels[job.status] : tool.detail;
   }
 
@@ -511,10 +513,10 @@
         {#if message.tools.length > 0}
           <div class="tool-list">
             {#each message.tools as tool (tool.id)}
-              <div class="tool-row" class:tool-error={tool.status === 'error' || toolJob(tool)?.status === 'failed'}>
-                <span class="tool-status">{toolStatusLabel(tool)}</span>
+              <div class="tool-row" class:tool-error={tool.status === 'error' || toolJob(tool, jobs)?.status === 'failed'}>
+                <span class="tool-status">{toolStatusLabel(tool, jobs)}</span>
                 <strong>{toolLabels[tool.tool]}</strong>
-                {#if toolStatusDetail(tool)}<p>{toolStatusDetail(tool)}</p>{/if}
+                {#if toolStatusDetail(tool, jobs)}<p>{toolStatusDetail(tool, jobs)}</p>{/if}
               </div>
             {/each}
           </div>
