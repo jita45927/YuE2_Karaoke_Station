@@ -26,4 +26,27 @@ function findFreePort(host = '127.0.0.1') {
   });
 }
 
-module.exports = { BACKEND_SERVICE_ID, findFreePort, isBackendHealthPayload };
+/** 轮询健康接口，只有本应用后端的身份校验通过才算就绪。 */
+async function waitForBackend(
+  url,
+  timeoutMs,
+  { intervalMs = 250, requestTimeoutMs = 1200, fetchImpl = fetch } = {},
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetchImpl(`${url}/api/health`, {
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      if (response.ok && isBackendHealthPayload(await response.json())) return true;
+    } catch {
+      // 后端尚未就绪、响应超时或不是本应用服务，继续等待
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)));
+  }
+  return false;
+}
+
+module.exports = { BACKEND_SERVICE_ID, findFreePort, isBackendHealthPayload, waitForBackend };

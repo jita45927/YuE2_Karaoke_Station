@@ -210,6 +210,27 @@ class JobServiceTests(unittest.TestCase):
         self.assertEqual(failed.status, "failed")
         self.assertIn("连接失败", failed.error)
 
+    def test_brief_network_outage_recovers_without_failing_job(self):
+        job = self.service.create(job_body())
+        self.service.run_once()
+        self.fake.queries.extend([RunningHubError("RunningHub 连接失败，请稍后重试")] * 15)
+        for _ in range(15):
+            self.service.run_once()
+            self.assertEqual(self.service.get(job.id).status, "running")
+        self.assertIn("自动重试", self.service.get(job.id).status_message)
+        self.fake.queries.append(
+            {
+                "status": "SUCCESS",
+                "results": [
+                    {"nodeId": "41", "outputType": "audio", "url": "https://cdn.myqcloud.com/a.mp3"}
+                ],
+            }
+        )
+        self.service.run_once()
+        succeeded = self.service.get(job.id)
+        self.assertEqual(succeeded.status, "succeeded", succeeded.error)
+        self.assertEqual(succeeded.query_failures, 0)
+
     def test_transient_query_error_recovers_and_resets_counter(self):
         job = self.service.create(job_body())
         self.service.run_once()

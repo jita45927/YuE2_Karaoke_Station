@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { DesktopLyricsController } = require('./desktopLyrics.cjs');
-const { findFreePort, isBackendHealthPayload } = require('./backendRuntime.cjs');
+const { findFreePort, waitForBackend } = require('./backendRuntime.cjs');
 const { terminateProcessTree } = require('./processTree.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 const { resolveUserDataPath } = require('./runtimePaths.cjs');
@@ -113,22 +113,6 @@ async function resolveBackendPort() {
   if (configured) return configured;
   if (!app.isPackaged) return '8765';
   return String(await findFreePort());
-}
-
-async function waitForBackend(url, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`${url}/api/health`, {
-        signal: AbortSignal.timeout(1200),
-      });
-      if (response.ok && isBackendHealthPayload(await response.json())) return true;
-    } catch {
-      // 后端尚未就绪或不是本应用服务，继续等待
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  return false;
 }
 
 function failStartup(message) {

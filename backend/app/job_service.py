@@ -22,7 +22,7 @@ from app.runninghub_client import (
 from app.settings_store import SettingsStore
 
 logger = logging.getLogger(__name__)
-MAX_QUERY_RETRIES = 5
+MAX_QUERY_RETRIES = 90  # 2 秒一次的轮询约 3 分钟，短暂断网不应让付费任务提前失败
 
 
 def utc_now() -> str:

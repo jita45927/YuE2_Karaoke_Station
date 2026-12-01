@@ -1,5 +1,7 @@
 import io
 import json
+import socket
+import ssl
 import sys
 import tempfile
 import unittest
@@ -163,6 +165,43 @@ class RunningHubClientTests(unittest.TestCase):
         self.assertNotIsInstance(captured.exception, UnknownSubmissionError)
         self.assertIn("无法连接 RunningHub", str(captured.exception))
         self.assertIn("任务未提交", str(captured.exception))
+
+    def test_dns_failure_submit_is_reported_as_not_submitted(self):
+        client = RunningHubClient(self.settings)
+        dns_error = urllib.error.URLError(
+            socket.gaierror(11001, "getaddrinfo failed")
+        )
+        with patch("app.runninghub_client.urllib.request.urlopen", side_effect=dns_error):
+            with self.assertRaises(RunningHubError) as captured:
+                client.submit(generation_request())
+        self.assertNotIsInstance(captured.exception, UnknownSubmissionError)
+        self.assertIn("任务未提交", str(captured.exception))
+
+    def test_tls_certificate_failure_submit_is_reported_as_not_submitted(self):
+        client = RunningHubClient(self.settings)
+        tls_error = urllib.error.URLError(
+            ssl.SSLCertVerificationError("certificate verify failed")
+        )
+        with patch("app.runninghub_client.urllib.request.urlopen", side_effect=tls_error):
+            with self.assertRaises(RunningHubError) as captured:
+                client.submit(generation_request())
+        self.assertNotIsInstance(captured.exception, UnknownSubmissionError)
+        self.assertIn("任务未提交", str(captured.exception))
+
+    def test_gateway_error_on_submit_fails_without_unknown_state(self):
+        client = RunningHubClient(self.settings)
+        gateway = urllib.error.HTTPError(
+            "https://www.runninghub.cn/openapi/v2/run/workflow/workflow",
+            502,
+            "bad gateway",
+            Message(),
+            io.BytesIO(b"upstream unavailable"),
+        )
+        with patch("app.runninghub_client.urllib.request.urlopen", side_effect=gateway):
+            with self.assertRaises(RunningHubError) as captured:
+                client.submit(generation_request())
+        self.assertNotIsInstance(captured.exception, UnknownSubmissionError)
+        self.assertIn("HTTP 502", str(captured.exception))
 
     def test_timeout_submit_stays_unknown(self):
         client = RunningHubClient(self.settings)
