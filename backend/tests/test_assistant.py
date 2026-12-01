@@ -51,6 +51,42 @@ def tool_call(name, arguments=None, call_id="call-tool"):
     }
 
 
+class _SseResponse:
+    def __init__(self, lines: list[bytes]) -> None:
+        self.headers = Message()
+        self.headers["Content-Type"] = "text/event-stream"
+        self._lines = lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+class LlmPayloadTests(unittest.TestCase):
+    def test_runninghub_llm_disables_reasoning(self):
+        opened: dict = {}
+
+        class Opener:
+            def open(self, request, timeout):
+                opened["payload"] = json.loads(request.data)
+                return _SseResponse([b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', b"data: [DONE]\n\n"])
+
+        client = OpenAICompatibleClient(opener=Opener())
+        settings = LlmSettings(
+            base_url="https://llm.runninghub.cn/v1",
+            model="deepseek/deepseek-v4.1-flash",
+            api_key="test-key",
+        )
+        list(client.stream(settings, [{"role": "user", "content": "Hi"}], []))
+        self.assertEqual(opened["payload"]["reasoning_effort"], "none")
+        self.assertEqual(opened["payload"]["model"], "deepseek/deepseek-v4.1-flash")
+
+
 class FakeLlm:
     def __init__(self, rounds):
         self.rounds = list(rounds)

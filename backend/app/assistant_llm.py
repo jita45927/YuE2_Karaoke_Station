@@ -114,8 +114,12 @@ class OpenAICompatibleClient:
             "tools": tools,
             "tool_choice": "auto",
         }
-        if "deepseek" in settings.base_url.lower():
+        base_lower = settings.base_url.lower()
+        if "deepseek" in base_lower:
             payload["thinking"] = {"type": "disabled"}
+        if "runninghub" in base_lower and "deepseek" in settings.model.lower():
+            # RunningHub 托管的 DeepSeek 用 reasoning_effort 控制思考模式，关闭后首字更快
+            payload["reasoning_effort"] = "none"
         request = urllib.request.Request(
             chat_url(settings.base_url),
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
