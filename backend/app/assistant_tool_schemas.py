@@ -35,6 +35,7 @@ TOOL_SCHEMAS = [
                 "讨论方案、询问方法或否定生成时禁止调用。用户要求写歌词、起歌名或押韵时，"
                 "即使句子里有“生成/重新生成”，也必须先输出歌词草稿并等待确认，"
                 "等下一条明确提交指令再调用。"
+                "曲库里已有歌曲要重做时改用 regenerate_song，不要用本工具重复同名歌名。"
             ),
             "parameters": {
                 "type": "object",
@@ -99,6 +100,26 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {"song": {"type": "string", "description": "留空则返回曲库摘要"}},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "regenerate_song",
+            "description": (
+                "重新生成曲库里已有的一首歌：沿用该歌曲最近一次任务的参数，换新种子重新提交 RunningHub。"
+                "系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变，绝不覆盖原名。"
+                "用户说重新生成/重跑/再出一版/再来一版某首已有歌曲时调用；song 可为歌名、歌曲 ID 或第 N 首。"
+                "只是讨论、修改歌词或对齐歌词时不要调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
+                },
+                "required": ["song"],
                 "additionalProperties": False,
             },
         },

@@ -71,6 +71,14 @@ class LyricsLine(BaseModel):
     confidence: float | None = None
 
 
+class LyricTimingUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    line_index: int = Field(ge=0)
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+
+
 class LyricsState(BaseModel):
     song_id: str
     status: Literal[

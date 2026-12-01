@@ -233,8 +233,9 @@
         syncConversationId={currentConversationId}
         serviceOnline={serviceState === 'online'}
         onConversationChanged={(id) => { currentConversationId = id; historyRevision += 1; }}
-        onAssistantEvent={(event) => {
-          handleAssistantEvent(event);
+        onAssistantEvent={async (event) => {
+          // 必须等待处理完成：generation.updated 会刷新曲库，若与播放事件并发会互相覆盖
+          await handleAssistantEvent(event);
           // 一轮回答落盘后刷新历史，更新标题与消息条数
           if (event.type === 'message.complete') historyRevision += 1;
         }}

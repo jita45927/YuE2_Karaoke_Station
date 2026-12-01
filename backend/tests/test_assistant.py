@@ -458,6 +458,36 @@ class AssistantApiTests(unittest.TestCase):
         playback = next(event for event in events if event["type"] == "playback")
         self.assertEqual(playback["event"], {"type": "stop"})
 
+    def test_regenerate_song_tool_creates_numbered_version(self):
+        original = self.jobs.create(job_body(request_id="original"))
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "regenerate_song",
+                        {"song": "my: song?"},
+                        "call-regenerate",
+                    )
+                ],
+            },
+            {"text": "已重新提交《my: song? (2)》，旧版本保留。", "calls": []},
+        ]
+        _, events = self.chat("把 my: song? 重新生成一版", request_id="regenerate-song")
+
+        jobs = self.jobs.list()
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(
+            sorted(job.request.title for job in jobs),
+            ["my: song?", "my: song? (2)"],
+        )
+        regenerated = next(job for job in jobs if job.song_id != original.song_id)
+        self.assertNotEqual(regenerated.request.seed, original.request.seed)
+        updated = [event for event in events if event["type"] == "generation.updated"]
+        self.assertTrue(updated)
+        self.assertEqual(updated[0]["job"]["request"]["title"], "my: song? (2)")
+        self.assertEqual(self.runninghub.submit_calls, 0)
+
     def test_natural_language_song_request_submits_once(self):
         self.llm.rounds = [
             {"text": "我会直接为你创作。", "calls": [generation_call()]},
@@ -520,6 +550,7 @@ class AssistantApiTests(unittest.TestCase):
             TOOL_NAMES,
             {
                 "generate_music",
+                "regenerate_song",
                 "get_status",
                 "cancel_generation",
                 "play_song",

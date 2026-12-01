@@ -100,12 +100,29 @@ class JobServiceTests(unittest.TestCase):
         self.assertNotEqual(regenerated.song_id, job.song_id)
         self.assertNotEqual(regenerated.request.seed, 99)
         self.assertNotEqual(regenerated.request.lm_seed, 99)
-        for field in ("title", "style", "lyrics", "duration_seconds", "cot", "steps", "cfg", "abc"):
+        for field in ("style", "lyrics", "duration_seconds", "cot", "steps", "cfg", "abc"):
             self.assertEqual(
                 getattr(regenerated.request, field), getattr(job.request, field), field
             )
+        self.assertEqual(regenerated.request.title, "my: song? (2)")
         self.assertIsNone(regenerated.request_id)
         self.assertEqual(self.fake.submit_calls, 0)
+
+    def test_regenerate_appends_version_number_to_title(self):
+        job = self.service.create(job_body())
+        first = self.service.regenerate(job.song_id)
+        second = self.service.regenerate(job.song_id)
+        self.assertEqual(first.request.title, "my: song? (2)")
+        self.assertEqual(second.request.title, "my: song? (3)")
+
+        # 从带编号的版本继续重生成，仍按基础歌名递增
+        third = self.service.regenerate(first.song_id)
+        self.assertEqual(third.request.title, "my: song? (4)")
+
+        # 换一个基础歌名的版本互不影响
+        other = self.service.create(job_body(title="another", request_id="request-2"))
+        renamed = self.service.regenerate(other.song_id)
+        self.assertEqual(renamed.request.title, "another (2)")
 
     def test_regenerate_unknown_song_raises(self):
         with self.assertRaises(JobNotFoundError):

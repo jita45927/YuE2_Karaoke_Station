@@ -2,8 +2,9 @@
   import { tick } from 'svelte';
   import { findLyricLineIndex } from './lrc';
   import { alignmentSetup } from './alignmentSetupStore.ts';
-  import { retrySongLyrics } from './playerApi';
-  import type { LyricsState, LyricsStatus } from './types';
+  import { retrySongLyrics, updateLyricTiming } from './playerApi';
+  import { reloadLyrics } from './playerStore.ts';
+  import type { LyricsLine, LyricsState, LyricsStatus } from './types';
 
   export let songId: string | null = null;
   export let currentTime = 0;
@@ -25,17 +26,29 @@
   let viewport: HTMLElement;
   let retrying = false;
   let retryError = '';
+  let displayLines: LyricsLine[] = [];
+  let sourceLines: LyricsLine[] | null = null;
+  let saveError = '';
+  let saving = false;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingSaves = new Map<string, { index: number; edge: 'start' | 'end'; seconds: number }>();
 
   $: details = state?.song_id === songId ? state : null;
   $: lines = details?.lines ?? [];
+  // 本地副本用于点击后立即反馈；服务器重新读取后再覆盖
+  $: if (lines !== sourceLines) {
+    sourceLines = lines;
+    displayLines = lines.map((line) => ({ ...line }));
+  }
   $: viewStatus = details?.status ?? status;
-  $: currentIndex = findLyricLineIndex(lines, currentTime);
+  $: currentIndex = findLyricLineIndex(displayLines, currentTime);
   $: lowConfidence = new Set(details?.low_confidence_line_indexes ?? []);
   $: scrollKey = `${currentIndex}|${refreshToken}`;
   $: if (viewport && scrollKey) void scrollToLine(currentIndex);
   $: downloadingModel =
     $alignmentSetup?.status === 'running' &&
     ($alignmentSetup.phase === 'downloading_demucs' || $alignmentSetup.phase === 'downloading_whisper');
+  $: waitingForModel = downloadingModel && (viewStatus === 'pending' || viewStatus === 'processing');
   $: downloadPercent = $alignmentSetup?.percent ?? null;
 
   async function scrollToLine(index: number) {
@@ -43,6 +56,72 @@
     await tick();
     const active = viewport?.querySelector(`[data-line-index="${index}"]`);
     active?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  function formatTime(seconds: number): string {
+    const safe = Math.max(0, seconds);
+    const minutes = Math.floor(safe / 60);
+    const rest = safe - minutes * 60;
+    return `${minutes}:${rest.toFixed(1).padStart(4, '0')}`;
+  }
+
+  /** 结束时间由下一行开始时间决定，末行没有可调整的结束时间。 */
+  function endSeconds(index: number): number | null {
+    return index + 1 < displayLines.length ? displayLines[index + 1].start_seconds : null;
+  }
+
+  function endLabel(index: number): string {
+    const end = endSeconds(index);
+    return end === null ? '—' : formatTime(end);
+  }
+
+  function nudge(index: number, edge: 'start' | 'end', direction: number, event: MouseEvent): void {
+    if (!songId) return;
+    const current = edge === 'start' ? displayLines[index].start_seconds : endSeconds(index);
+    if (current === null) return;
+    const step = event.shiftKey ? 1 : 0.1;
+    const lower =
+      edge === 'start'
+        ? index > 0 ? displayLines[index - 1].start_seconds + 0.01 : 0
+        : displayLines[index].start_seconds + 0.01;
+    const upper =
+      edge === 'start'
+        ? index + 1 < displayLines.length ? displayLines[index + 1].start_seconds - 0.01 : Infinity
+        : index + 2 < displayLines.length ? displayLines[index + 2].start_seconds - 0.01 : Infinity;
+    const target = Math.round(Math.min(upper, Math.max(lower, current + direction * step)) * 100) / 100;
+    if (Math.abs(target - current) < 0.005) return;
+
+    displayLines = displayLines.map((line, lineIndex) => {
+      if (edge === 'start' && lineIndex === index) return { ...line, start_seconds: target };
+      if (edge === 'end' && lineIndex === index + 1) return { ...line, start_seconds: target };
+      return line;
+    });
+    saveError = '';
+    pendingSaves.set(`${index}:${edge}`, { index, edge, seconds: target });
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void flushSaves();
+    }, 250);
+  }
+
+  async function flushSaves(): Promise<void> {
+    const activeSong = songId;
+    if (!activeSong || pendingSaves.size === 0) return;
+    const batch = [...pendingSaves.values()];
+    pendingSaves.clear();
+    saving = true;
+    try {
+      for (const item of batch) {
+        await updateLyricTiming(activeSong, item.index, item.edge, item.seconds);
+      }
+      if (!pendingSaves.size && songId === activeSong) await reloadLyrics();
+    } catch (error) {
+      saveError = error instanceof Error ? error.message : '歌词时间保存失败';
+      if (!pendingSaves.size && songId === activeSong) await reloadLyrics();
+    } finally {
+      saving = false;
+    }
   }
 
   async function retry(): Promise<void> {
@@ -62,7 +141,10 @@
 <section class="lyrics-panel" aria-label="同步歌词">
   <header>
     <span>歌词</span>
-    <span class:ready={viewStatus === 'ready'} class="state">{labels[viewStatus]}</span>
+    <div class="header-right">
+      {#if saving}<span class="saving">保存中…</span>{/if}
+      <span class:ready={viewStatus === 'ready'} class="state">{labels[viewStatus]}</span>
+    </div>
   </header>
 
   {#if details?.stats && Number.isFinite(details.stats.coverage)}
@@ -79,25 +161,89 @@
   {:else if details?.error}
     <p class="notice">{details.error}</p>
   {/if}
+  {#if saveError}
+    <p class="timing-error">{saveError}</p>
+  {/if}
+
+  {#if displayLines.length > 0 && viewStatus !== 'instrumental'}
+    <p class="timing-hint">悬停歌词行可微调开始/结束时间，按住 Shift 点击一次调整 1 秒</p>
+  {/if}
+
+  {#if waitingForModel && displayLines.length > 0}
+    <div class="download-inline" role="status" aria-live="polite">
+      <span>{$alignmentSetup?.message || '正在下载所选歌词识别模型'}，完成后会自动用该模型重新对齐</span>
+      {#if downloadPercent !== null}
+        <div
+          class="download-bar"
+          role="progressbar"
+          aria-label={$alignmentSetup?.message || '正在下载所选歌词识别模型'}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(downloadPercent)}
+        >
+          <span style:width={`${Math.min(100, Math.max(0, downloadPercent))}%`}></span>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <div class="lyrics-viewport" bind:this={viewport} aria-live="polite">
     {#if !songId}
       <p class="empty">选择歌曲后，歌词会在这里显示</p>
     {:else if lines.length > 0}
       <ol>
-        {#each lines as line, index (`${index}-${line.start_seconds}-${line.text}`)}
-          <li>
+        {#each displayLines as line, index (index)}
+          <li class:row-active={index === currentIndex}>
             <button
               type="button"
+              class="lyric-main"
               data-line-index={index}
               class:active={index === currentIndex}
               class:low-confidence={lowConfidence.has(index)}
               aria-current={index === currentIndex ? 'true' : undefined}
               on:click={() => onSeek?.(line.start_seconds)}
             >
-              <span>{line.text || '♪'}</span>
+              <span class="lyric-text">{line.text || '♪'}</span>
               {#if lowConfidence.has(index)}<small>低置信</small>{/if}
             </button>
+            {#if viewStatus !== 'instrumental'}
+              <div class="timing-tools" role="group" aria-label={`调整第 ${index + 1} 行歌词时间`}>
+                <div class="timing-row">
+                  <span class="timing-label">始</span>
+                  <button
+                    type="button"
+                    aria-label="本行开始时间提前"
+                    title="开始时间提前，Shift+点击一次 1 秒"
+                    on:click|stopPropagation={(event) => nudge(index, 'start', -1, event)}
+                  >‹</button>
+                  <span class="timing-value" title="本行开始时间">{formatTime(line.start_seconds)}</span>
+                  <button
+                    type="button"
+                    aria-label="本行开始时间延后"
+                    title="开始时间延后，Shift+点击一次 1 秒"
+                    on:click|stopPropagation={(event) => nudge(index, 'start', 1, event)}
+                  >›</button>
+                </div>
+                <div class="timing-row">
+                  <span class="timing-label" title="结束时间等于下一行的开始时间">止</span>
+                  <button
+                    type="button"
+                    aria-label="本行结束时间提前"
+                    title="结束时间提前，Shift+点击一次 1 秒"
+                    disabled={endSeconds(index) === null}
+                    on:click|stopPropagation={(event) => nudge(index, 'end', -1, event)}
+                  >‹</button>
+                  <span class="timing-value" title="本行结束时间">{endLabel(index)}</span>
+                  <button
+                    type="button"
+                    aria-label="本行结束时间延后"
+                    title="结束时间延后，Shift+点击一次 1 秒"
+                    disabled={endSeconds(index) === null}
+                    on:click|stopPropagation={(event) => nudge(index, 'end', 1, event)}
+                  >›</button>
+                </div>
+              </div>
+            {/if}
           </li>
         {/each}
       </ol>
@@ -142,25 +288,39 @@
 <style>
   .lyrics-panel { min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; color: #b8b8c2; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 0 3px 11px; border-bottom: 1px solid rgba(255,255,255,.075); color: #858590; font-size: 11px; }
+  .header-right { display: flex; align-items: center; gap: 6px; }
   .state { color: #6f6f79; font-size: 9px; }
+  .saving { color: #6f6f79; font-size: 9px; }
   .state.ready { color: var(--accent-soft); }
   .coverage { padding: 9px 4px 0; color: #62626c; font-size: 9px; }
+  .timing-hint { margin: 8px 3px 0; color: #62626c; font-size: 9px; line-height: 1.6; }
   .notice { margin: 10px 3px 0; padding: 8px 10px; border-radius: 7px; color: #b7a36d; background: rgba(196,152,87,.08); font-size: 10px; line-height: 1.6; }
   .notice.error { color: #d99595; background: rgba(200,90,90,.08); }
   .lyrics-viewport { flex: 1; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #34343d transparent; }
   ol { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 18px 4px 45%; list-style: none; }
-  li { margin: 0; }
-  button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 0; border-radius: 7px; color: #777781; background: transparent; text-align: left; font-size: 12px; line-height: 1.65; cursor: pointer; transition: color .18s, background .18s; }
-  button:hover { color: #c9c9d1; background: rgba(255,255,255,.025); }
-  button.active { color: var(--accent); background: rgba(var(--accent-rgb), .055); }
-  button.low-confidence:not(.active) { color: #9b8969; }
+  li { position: relative; margin: 0; }
+  .lyric-main { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border: 0; border-radius: 7px; color: #777781; background: transparent; text-align: left; font-size: 12px; line-height: 1.65; cursor: pointer; transition: color .18s, background .18s; }
+  .lyric-main:hover { color: #c9c9d1; background: rgba(255,255,255,.025); }
+  .lyric-main.active { color: var(--accent); background: rgba(var(--accent-rgb), .055); }
+  .lyric-main.low-confidence:not(.active) { color: #9b8969; }
   small { flex: 0 0 auto; color: #9b795c; font-size: 8px; }
+  .timing-tools { position: absolute; right: 6px; top: 50%; z-index: 2; display: grid; gap: 2px; padding: 3px 4px; border: 1px solid rgba(255,255,255,.09); border-radius: 6px; background: rgba(20,20,25,.94); box-shadow: 0 4px 14px rgba(0,0,0,.35); opacity: 0; pointer-events: none; transform: translateY(-50%); transition: opacity .14s; }
+  li:hover .timing-tools, li:focus-within .timing-tools { opacity: 1; pointer-events: auto; }
+  .timing-row { display: flex; align-items: center; gap: 4px; }
+  .timing-label { width: 10px; color: #6f6f79; font-size: 9px; }
+  .timing-value { min-width: 42px; color: #b8b8c2; font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; }
+  .timing-tools button { width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: #c9c9d1; background: rgba(255,255,255,.06); font-size: 12px; line-height: 1; cursor: pointer; }
+  .timing-tools button:hover:not(:disabled) { color: var(--accent); background: rgba(var(--accent-rgb), .18); }
+  .timing-tools button:disabled { opacity: .35; cursor: default; }
+  .timing-error { margin: 8px 3px 0; color: #d99595; font-size: 9px; }
   .empty { margin: 0; min-height: 180px; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; color: #55555f; text-align: center; font-size: 11px; line-height: 1.8; }
   .processing { flex-direction: column; gap: 12px; }
   .processing p { margin: 0; }
   .processing .hint { color: #6d6d78; font-size: 10px; }
   .download-bar { width: min(240px, 70%); height: 4px; overflow: hidden; border-radius: 2px; background: #2b2b33; }
   .download-bar span { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width .3s ease; }
+  .download-inline { display: flex; flex-direction: column; gap: 6px; margin: 8px 3px 0; color: #b7a36d; font-size: 10px; line-height: 1.6; }
+  .download-inline .download-bar { width: 100%; }
   .retry-row { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-bottom: 18px; }
   .retry-row button { padding: 5px 12px; border: 1px solid #4a4a55; border-radius: 6px; color: #b8b8c2; font-size: 10px; background: transparent; cursor: pointer; }
   .retry-row button:hover:not(:disabled) { color: var(--accent); border-color: rgba(var(--accent-rgb), .35); }
@@ -168,5 +328,5 @@
   .retry-error { color: #bc8188; font-size: 9px; }
   .spinner { width: 20px; height: 20px; border: 2px solid #34343d; border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { button { transition: none; } .spinner { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .lyric-main, .timing-tools { transition: none; } .spinner { animation: none; } }
 </style>

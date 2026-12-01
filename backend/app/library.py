@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import math
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from app.archive import MusicArchive
+from app.archive import MusicArchive, atomic_write_text
 from app.job_service import GenerationJobService, JobNotFoundError
+from app.lrc import parse_lrc, serialize_lrc
 from app.models import GenerationJob, LyricsState, Song
 
 _SONG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -18,6 +21,22 @@ def validate_song_id(song_id: str) -> str:
     if not _SONG_ID.fullmatch(song_id):
         raise HTTPException(status_code=400, detail="非法歌曲 id")
     return song_id
+
+
+def _timing_value(value: float, label: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise HTTPException(status_code=400, detail=f"{label}必须是有效的非负秒数")
+    return number
+
+
+def _validate_timing_order(lines: list[dict]) -> None:
+    previous = -1.0
+    for line in lines:
+        start = float(line["start_seconds"])
+        if start < previous:
+            raise HTTPException(status_code=400, detail="调整后歌词时间顺序不合法")
+        previous = start
 
 
 class SongLibrary:
@@ -283,6 +302,77 @@ class SongLibrary:
                 },
             )
         return FileResponse(lrc_path, media_type="text/plain; charset=utf-8")
+
+    def update_lyric_timing(
+        self,
+        song_id: str,
+        line_index: int,
+        *,
+        start_seconds: float | None = None,
+        end_seconds: float | None = None,
+    ) -> LyricsState:
+        """调整 LRC 某一行的开始时间或结束时间（结束即下一行的开始）。"""
+        song = self.get(song_id)
+        manifest = self._manifest(song_id) or {}
+        path = self._audio_path(song_id, manifest)
+        lrc_path = path.with_suffix(".lrc") if path is not None else None
+        if song.status != "ready" or lrc_path is None or not lrc_path.is_file():
+            raise HTTPException(status_code=404, detail="该歌曲没有可编辑的 LRC 歌词")
+        try:
+            lines = parse_lrc(lrc_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"歌词文件无法解析：{exc}") from exc
+        if line_index >= len(lines):
+            raise HTTPException(status_code=400, detail="歌词行号超出范围")
+
+        current = float(lines[line_index]["start_seconds"])
+        if start_seconds is not None:
+            value = _timing_value(start_seconds, "开始时间")
+            lower = float(lines[line_index - 1]["start_seconds"]) if line_index > 0 else 0.0
+            upper = (
+                float(lines[line_index + 1]["start_seconds"])
+                if line_index + 1 < len(lines)
+                else math.inf
+            )
+            if not lower <= value <= upper:
+                raise HTTPException(status_code=400, detail="开始时间必须位于上一行与下一行之间")
+            lines[line_index]["start_seconds"] = round(value, 3)
+            current = value
+        if end_seconds is not None:
+            if line_index + 1 >= len(lines):
+                raise HTTPException(status_code=400, detail="最后一行没有可调整的结束时间")
+            value = _timing_value(end_seconds, "结束时间")
+            upper = (
+                float(lines[line_index + 2]["start_seconds"])
+                if line_index + 2 < len(lines)
+                else math.inf
+            )
+            if not current < value <= upper:
+                raise HTTPException(
+                    status_code=400,
+                    detail="结束时间必须在当前行开始之后，且不晚于下一行的结束时间",
+                )
+            lines[line_index + 1]["start_seconds"] = round(value, 3)
+        _validate_timing_order(lines)
+
+        atomic_write_text(lrc_path, serialize_lrc(lines))
+        updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        status = str(manifest.get("lyrics_status") or "pending")
+        if status not in {"ready", "estimated", "instrumental"}:
+            status = "ready"
+        details = manifest.get("lyrics") if isinstance(manifest.get("lyrics"), dict) else {}
+        self.archive.record_lyrics(
+            song_id,
+            status,
+            updated_at=updated_at,
+            lines=lines,
+            stats=details.get("stats"),
+            backend=details.get("backend"),
+            low_confidence_line_indexes=details.get("low_confidence_line_indexes"),
+            error=details.get("error"),
+            lrc_name=lrc_path.name,
+        )
+        return self.lyrics_state(song_id)
 
     def delete(self, song_id: str) -> None:
         """删除一首歌：先取消并移除关联任务（阻断在途提交/归档），再删本地音频目录。"""

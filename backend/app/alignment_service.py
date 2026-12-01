@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 AlignerRunner = Callable[..., dict[str, Any]]
 
 
+class ModelNotReadyError(RuntimeError):
+    """所选模型尚未下载完成；歌曲保持排队，等模型就绪后再用指定模型重算。"""
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -98,8 +102,13 @@ class LyricsAlignmentService:
         song_id = self._next()
         if song_id is None:
             return False
+        retry_when_ready = False
         try:
             self.process(song_id)
+        except ModelNotReadyError as exc:
+            # 不能改成 failed，否则会退回旧 LRC；保持排队等指定模型下载完成
+            retry_when_ready = True
+            logger.info("歌词对齐等待模型就绪：%s（%s）", song_id, exc)
         except Exception as exc:  # 单首失败不能杀死队列，原因写入对应清单
             logger.exception("歌词对齐失败：%s", song_id)
             try:
@@ -113,6 +122,8 @@ class LyricsAlignmentService:
                 logger.exception("无法保存歌词失败状态：%s", song_id)
         finally:
             self._finish(song_id)
+        if retry_when_ready:
+            self.enqueue(song_id)
         return True
 
     def _paths(self, song_id: str) -> tuple[Path, dict, Path, str]:
@@ -182,6 +193,11 @@ class LyricsAlignmentService:
         model_path = self.data_dir / "models" / f"faster-whisper-{model_size}"
         model = str(model_path) if (model_path / "model.bin").is_file() else None
         if model is None and self.model_provider is not None:
+            # 指定模型优先：绝不回退到之前的模型，等待下载完成后用所选模型计算
+            if self.readiness_gate is not None:
+                raise ModelNotReadyError(
+                    f"正在等待所选歌词对齐模型 faster-whisper-{model_size} 下载完成"
+                )
             raise RuntimeError(
                 f"所选歌词对齐模型 faster-whisper-{model_size} 尚未准备完成，请等待下载后重试"
             )

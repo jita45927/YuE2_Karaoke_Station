@@ -52,6 +52,27 @@ export async function retrySongLyrics(songId: string): Promise<void> {
   if (!response.ok) throw await responseError(response, '歌词重试失败，请稍后再试');
 }
 
+export async function updateLyricTiming(
+  songId: string,
+  lineIndex: number,
+  edge: 'start' | 'end',
+  seconds: number,
+): Promise<void> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/timing`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        edge === 'start'
+          ? { line_index: lineIndex, start_seconds: seconds }
+          : { line_index: lineIndex, end_seconds: seconds },
+      ),
+    },
+  );
+  if (!response.ok) throw await responseError(response, '歌词时间调整失败');
+}
+
 export async function regenerateSong(songId: string): Promise<GenerationJob> {
   const response = await fetch(
     `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/regenerate`,

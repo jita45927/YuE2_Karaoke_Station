@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +36,13 @@ HF_ENDPOINTS = (
 )
 WHISPER_REQUIRED_FILES = ("config.json", "model.bin", "tokenizer.json")
 WHISPER_MODELS = {
+    "small": "Systran/faster-whisper-small",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v3": "Systran/faster-whisper-large-v3",
+}
+# 国内 ModelScope 镜像优先；HF 镜像与官方站仅作回退
+MODELSCOPE_ENDPOINT = "https://modelscope.cn/api/v1/models"
+MODELSCOPE_MODELS = {
     "small": "Systran/faster-whisper-small",
     "medium": "Systran/faster-whisper-medium",
     "large-v3": "Systran/faster-whisper-large-v3",
@@ -91,6 +100,8 @@ class AlignmentSetupService:
         self.runtime_dir = self.data_dir / "runtime"
         self._model_size_provider = model_size_provider
         self._model_size = model_size_provider() if model_size_provider else "small"
+        # 准备过程中用户又切换了模型时先登记，由当前 worker 完成后继续下载
+        self._pending_model: str | None = None
         self.log_path = self.data_dir / "logs" / "alignment-setup.log"
         self._lock = threading.RLock()
         self._process_lock = threading.Lock()
@@ -172,18 +183,32 @@ class AlignmentSetupService:
     def model_dir(self) -> Path:
         return self.data_dir / "models" / f"faster-whisper-{self._model_size}"
 
-    def _whisper_ready(self) -> bool:
-        return all((self.model_dir / name).is_file() for name in WHISPER_REQUIRED_FILES) and any(
-            (self.model_dir / name).is_file()
-            for name in ("vocabulary.txt", "vocabulary.json")
+    def _whisper_ready(self, size: str | None = None) -> bool:
+        directory = self.data_dir / "models" / f"faster-whisper-{size or self._model_size}"
+        return all((directory / name).is_file() for name in WHISPER_REQUIRED_FILES) and any(
+            (directory / name).is_file() for name in ("vocabulary.txt", "vocabulary.json")
         )
+
+    def selected_model_ready(self) -> bool:
+        """当前设置选中的模型是否完整落盘；切换模型后对齐队列据此等待下载。"""
+        with self._lock:
+            size = (
+                self._model_size_provider()
+                if self._model_size_provider is not None
+                else self._model_size
+            )
+            return self._whisper_ready(size)
 
     def prepare_model(self, size: str) -> dict[str, Any]:
         """切换到指定模型并只下载该模型；未选中的模型不会提前下载。"""
         if size not in WHISPER_MODELS:
             return dict(self._state)
         with self._lock:
-            if self._closed or self._state["status"] == "running":
+            if self._closed:
+                return dict(self._state)
+            if self._state["status"] == "running":
+                # 当前 worker 正在准备别的模型，登记后由它完成后继续下载所选模型
+                self._pending_model = size
                 return dict(self._state)
             if size == self._model_size and self._whisper_ready():
                 return dict(self._state)
@@ -214,19 +239,29 @@ class AlignmentSetupService:
 
     def _worker(self, model_only: bool = False) -> None:
         try:
-            if self._model_size_provider is not None:
-                self._model_size = self._model_size_provider()
-            interpreter = self._prepare_python()
-            if model_only:
-                self._download_whisper_model(interpreter)
-            else:
-                self._prepare_models(interpreter)
-            self._validate_environment(interpreter)
-            os.environ["KARAOKE_ALIGNER_PYTHON"] = interpreter
-            find_aligner_python.cache_clear()
-            clear_cuda_cache()
-            self._write_log(f"歌词对齐环境已就绪：{interpreter}")
-            self._update("ready", "歌词对齐环境已就绪")
+            while True:
+                with self._lock:
+                    pending = self._pending_model
+                    self._pending_model = None
+                if pending is not None:
+                    model_only = True
+                if self._model_size_provider is not None:
+                    self._model_size = self._model_size_provider()
+                interpreter = self._prepare_python()
+                if model_only:
+                    self._download_whisper_model(interpreter)
+                else:
+                    self._prepare_models(interpreter)
+                self._validate_environment(interpreter)
+                os.environ["KARAOKE_ALIGNER_PYTHON"] = interpreter
+                find_aligner_python.cache_clear()
+                clear_cuda_cache()
+                self._write_log(f"歌词对齐环境已就绪：{interpreter}")
+                self._update("ready", "歌词对齐环境已就绪")
+                # 就绪瞬间又收到模型切换请求时继续准备，不能报告就绪后放着不管
+                with self._lock:
+                    if self._pending_model is None:
+                        break
         except SetupStopped:
             self._write_log("歌词对齐环境准备已停止")
         except Exception as exc:
@@ -397,9 +432,14 @@ class AlignmentSetupService:
         environment = os.environ.copy()
         environment["TORCH_HOME"] = str(self.data_dir / "cache" / "torch")
         environment["HF_HOME"] = str(self.data_dir / "cache" / "hf")
-        environment.setdefault("HF_ENDPOINT", HF_ENDPOINTS[0])
+        # 国内镜像优先，允许通过 KARAOKE_HF_ENDPOINT 显式覆盖
+        environment["HF_ENDPOINT"] = (
+            os.getenv("KARAOKE_HF_ENDPOINT", "").strip() or HF_ENDPOINTS[0]
+        )
         environment["HF_HUB_ETAG_TIMEOUT"] = "15"
         environment["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
+        # Xet CDN 在部分国内网络不可达，禁用后走普通 HTTP 下载
+        environment["HF_HUB_DISABLE_XET"] = "1"
         self._run(
             [interpreter, str(WORKER_SCRIPT), "--prepare-models"],
             env=environment,
@@ -409,19 +449,93 @@ class AlignmentSetupService:
         if not self._whisper_ready():
             self._download_whisper_model(interpreter)
 
+    def _download_modelscope_model(self, repo_id: str) -> None:
+        """从国内 ModelScope 拉取模型文件；按官方接口列文件后逐个下载并校验大小。"""
+        api = f"{MODELSCOPE_ENDPOINT}/{repo_id}/repo/files?Revision=master&Root="
+        with urllib.request.urlopen(api, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        data = payload.get("Data") if isinstance(payload, dict) else None
+        raw_files = data.get("Files") if isinstance(data, dict) else None
+        blobs = [
+            item
+            for item in raw_files or []
+            if isinstance(item, dict) and item.get("Type") == "blob" and item.get("Name")
+        ]
+        if not blobs:
+            raise SetupError("ModelScope 未返回可下载的模型文件")
+        total = sum(int(item.get("Size") or 0) for item in blobs) or None
+        self.model_dir.mkdir(parents=True, exist_ok=True)
+        downloaded = 0
+        for item in blobs:
+            if self._stop.is_set():
+                raise SetupStopped()
+            name = str(item["Name"])
+            if Path(name).name != name:
+                continue
+            expected = int(item.get("Size") or 0)
+            target = self.model_dir / name
+            if target.is_file() and target.stat().st_size == expected:
+                downloaded += expected
+                continue
+            url = (
+                f"{MODELSCOPE_ENDPOINT}/{repo_id}/repo"
+                f"?Revision=master&FilePath={urllib.parse.quote(name)}"
+            )
+            temporary = target.with_name(target.name + ".part")
+            temporary.unlink(missing_ok=True)
+            try:
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    with temporary.open("wb") as output:
+                        while True:
+                            if self._stop.is_set():
+                                raise SetupStopped()
+                            chunk = response.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            output.write(chunk)
+                            downloaded += len(chunk)
+                            if total:
+                                with self._lock:
+                                    percent = min(100.0, downloaded * 100.0 / total)
+                                    self._state["percent"] = percent
+                                    self._state["message"] = (
+                                        f"正在下载 faster-whisper-{self._model_size}"
+                                        f" 歌词识别模型（{percent:.0f}%）"
+                                    )
+                                    self._state["updated_at"] = _utc_now()
+                if expected and temporary.stat().st_size != expected:
+                    raise SetupError(f"ModelScope 文件大小不匹配：{name}")
+                os.replace(temporary, target)
+            except Exception:
+                temporary.unlink(missing_ok=True)
+                raise
+
     def _download_whisper_model(self, interpreter: str) -> None:
-        repo_id = WHISPER_MODELS[self._model_size]
         self._update(
             "downloading_whisper", f"正在准备 faster-whisper-{self._model_size} 模型"
         )
         if self._whisper_ready():
             return
         self.model_dir.parent.mkdir(parents=True, exist_ok=True)
+        modelscope_repo = MODELSCOPE_MODELS.get(self._model_size)
+        if modelscope_repo:
+            try:
+                self._download_modelscope_model(modelscope_repo)
+                if self._whisper_ready():
+                    self._write_log(f"已从 ModelScope 下载模型：{modelscope_repo}")
+                    return
+                self._write_log("ModelScope 文件不完整，改走 HuggingFace 镜像")
+            except SetupStopped:
+                raise
+            except Exception as exc:
+                self._write_log(f"ModelScope 下载失败，改走 HuggingFace 镜像：{exc}")
+        repo_id = WHISPER_MODELS[self._model_size]
         last_error: Exception | None = None
         for endpoint in HF_ENDPOINTS:
             environment = os.environ.copy()
             environment["HF_ENDPOINT"] = endpoint
             environment["HF_HOME"] = str(self.data_dir / "cache" / "hf")
+            environment["HF_HUB_DISABLE_XET"] = "1"
             environment.pop("HF_TOKEN", None)
             environment.pop("HUGGING_FACE_HUB_TOKEN", None)
             try:
@@ -508,7 +622,7 @@ class AlignmentSetupService:
             if phase == "downloading_demucs":
                 message = "正在下载 htdemucs 人声分离模型"
             elif phase == "downloading_whisper":
-                message = "正在下载 faster-whisper-small 歌词识别模型"
+                message = f"正在下载 faster-whisper-{self._model_size} 歌词识别模型"
             else:
                 return
             percent = min(100.0, max(0.0, float(match.group(1))))

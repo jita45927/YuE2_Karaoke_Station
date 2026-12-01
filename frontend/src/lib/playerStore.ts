@@ -109,6 +109,10 @@ let audioElement: HTMLAudioElement | null = null;
 let removeAudioListeners: (() => void) | null = null;
 let playRequest = 0;
 let desiredPlaying = false;
+// 切歌过程中（含加载音频）为 true，避免曲库轮询的旧快照把播放状态清掉
+let selectionInFlight = false;
+// 当前 audio 元素实际装入的歌曲，用于识别旧歌曲的 ended 事件
+let loadedSongId: string | null = null;
 let lyricsRequest = 0;
 let lyricsAbortController: AbortController | null = null;
 let lyricsAttemptedUrl: string | null = null;
@@ -138,6 +142,8 @@ function sortLibrary(library: Song[]): Song[] {
 function clearSelection(): void {
   playRequest += 1;
   desiredPlaying = false;
+  selectionInFlight = false;
+  loadedSongId = null;
   lyricsRequest += 1;
   lyricsAbortController?.abort();
   lyricsAttemptedUrl = null;
@@ -154,6 +160,13 @@ function clearSelection(): void {
     duration_seconds: 0,
   }));
   lyricsStore.set(emptyLyrics());
+}
+
+const FINAL_LYRICS_STATUS: LyricsStatus[] = ['ready', 'estimated', 'instrumental'];
+
+/** 从 pending/processing 变为最终状态，说明重新对齐刚完成，LRC 内容可能已经变化。 */
+function alignmentJustFinished(previous: LyricsStatus | undefined, next: LyricsStatus): boolean {
+  return previous !== undefined && previous !== next && FINAL_LYRICS_STATUS.includes(next);
 }
 
 function detectAlignmentDowngrades(library: Song[]): void {
@@ -183,19 +196,28 @@ function detectAlignmentDowngrades(library: Song[]): void {
 }
 
 export function load(library: Song[]): void {
+  const currentId = get(playbackStore).song_id;
+  // detectAlignmentDowngrades 会刷新状态快照，先留下上一轮状态，用来判断重新对齐是否刚完成
+  const previousStatus = currentId ? knownLyricsStatus.get(currentId) : undefined;
   detectAlignmentDowngrades(library);
   const sorted = sortLibrary(library);
   songStore.set(sorted);
-  const currentId = get(playbackStore).song_id;
   if (!currentId) return;
 
   const current = sorted.find((song) => song.id === currentId);
   if (!current || !isPlayableSong(current)) {
+    // 切歌途中曲库快照可能暂时缺目标歌曲，不能因此清掉正在加载的播放
+    if (selectionInFlight) return;
     clearSelection();
     return;
   }
   if (current.lyrics_url) {
-    if (current.lyrics_url !== lyricsAttemptedUrl) void loadLyricsForSong(current);
+    if (current.lyrics_url !== lyricsAttemptedUrl) {
+      void loadLyricsForSong(current);
+    } else if (alignmentJustFinished(previousStatus, current.lyrics_status)) {
+      // 重新对齐完成后 LRC 的 URL 不变，必须主动重读，否则界面一直显示旧时间轴
+      void reloadLyrics();
+    }
   } else {
     const currentLyrics = get(lyricsStore);
     if (
@@ -237,6 +259,28 @@ export async function refreshLibrary(): Promise<Song[]> {
     }
   })();
   return refreshPromise;
+}
+
+/** 手动调时或重新对齐完成后，静默重新读取当前歌曲的 LRC，避免列表闪烁。 */
+export async function reloadLyrics(): Promise<void> {
+  const songId = get(playbackStore).song_id;
+  if (!songId) return;
+  const song = get(songStore).find((candidate) => candidate.id === songId);
+  if (!song?.lyrics_url) return;
+  try {
+    const response = await fetchSongLyrics(song);
+    if (!response.ok) return;
+    const lines = parseLrc(await response.text(), song);
+    if (get(playbackStore).song_id !== songId) return;
+    lyricsStore.update((state) => ({
+      ...state,
+      status: song.lyrics_status,
+      lines,
+      updated_at: song.updated_at,
+    }));
+  } catch {
+    // 保留当前歌词，面板会显示本次保存的提示
+  }
 }
 
 export function applySongUpdate(song: Song): void {
@@ -363,7 +407,8 @@ function syncAudioTime(): void {
 async function selectSongById(songId: string, shouldPlay: boolean): Promise<boolean> {
   void unlockAudioGraph();
   let song = get(songStore).find((candidate) => candidate.id === songId);
-  if (!song) {
+  // 曲库轮询可能落后于后端：状态刚变成可播放时先刷新再判断，不能直接判失败
+  if (!song || !isPlayableSong(song)) {
     await refreshLibrary();
     song = get(songStore).find((candidate) => candidate.id === songId);
   }
@@ -383,6 +428,7 @@ async function selectSongById(songId: string, shouldPlay: boolean): Promise<bool
 
   const request = ++playRequest;
   desiredPlaying = shouldPlay;
+  selectionInFlight = true;
   playerError.set(null);
   audioElement?.pause();
   playbackStore.update((state) => ({
@@ -395,6 +441,7 @@ async function selectSongById(songId: string, shouldPlay: boolean): Promise<bool
   void loadLyricsForSong(song, true);
 
   if (!audioElement) {
+    selectionInFlight = false;
     desiredPlaying = false;
     if (shouldPlay) playerError.set('播放器尚未就绪，请重试');
     return false;
@@ -403,12 +450,13 @@ async function selectSongById(songId: string, shouldPlay: boolean): Promise<bool
   try {
     audioElement.src = await resolvePlayerResourceUrl(song.audio_url!);
     if (request !== playRequest) return false;
+    loadedSongId = song.id;
     audioElement.currentTime = 0;
     audioElement.volume = get(playbackStore).volume;
     audioElement.muted = get(playbackStore).muted;
     audioElement.load();
     if (!shouldPlay) return true;
-    await audioElement.play();
+    await playWithRetry(audioElement, request);
     if (request !== playRequest) return false;
     playbackStore.update((state) => ({ ...state, playing: true }));
     return true;
@@ -418,6 +466,22 @@ async function selectSongById(songId: string, shouldPlay: boolean): Promise<bool
     playbackStore.update((state) => ({ ...state, playing: false }));
     playerError.set(error instanceof Error && error.name !== 'AbortError' ? error.message : '音频播放失败，请重试');
     return false;
+  } finally {
+    if (request === playRequest) selectionInFlight = false;
+  }
+}
+
+// 切歌时旧播放被暂停可能让 play() 以 AbortError 结束，稍等再重试一次即可恢复
+async function playWithRetry(element: HTMLAudioElement, request: number): Promise<void> {
+  try {
+    await element.play();
+  } catch (error) {
+    const transient = error instanceof DOMException &&
+      (error.name === 'AbortError' || error.name === 'NotAllowedError');
+    if (!transient || request !== playRequest) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    if (request !== playRequest) return;
+    await element.play();
   }
 }
 
@@ -644,6 +708,9 @@ export async function handleAssistantEvent(event: AssistantSseEvent | PlaybackEv
 
 function handleEnded(): void {
   if (!audioElement) return;
+  const songId = get(playbackStore).song_id;
+  // 已经切到别的歌曲时，旧音频的 ended 不能把播放抢走
+  if (!songId || songId !== loadedSongId) return;
   playRequest += 1;
   desiredPlaying = false;
   playbackStore.update((state) => ({

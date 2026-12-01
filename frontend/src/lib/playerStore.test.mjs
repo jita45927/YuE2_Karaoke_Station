@@ -124,25 +124,103 @@ test('助手歌曲事件更新统一曲库，播放事件驱动真实 audio 状�
 test('生成中和失败项目不会进入播放状态', async () => {
   const audio = new FakeAudio();
   const unbind = bindAudio(audio);
-  load([
+  const librarySongs = [
     song('generating', { status: 'generating', audio_url: null }),
     song('failed', { status: 'failed', audio_url: null, error: 'failed' }),
     song('unknown', { status: 'unknown', audio_url: null, error: '提交结果未知' }),
-  ]);
+  ];
+  const originalFetch = globalThis.fetch;
+  // 播放前会强制刷新一次，返回与本地一致的快照
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify(librarySongs), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  load(librarySongs);
 
-  assert.equal(await playSongById('generating'), false);
-  assert.equal(getActualPlaybackState().song_id, null);
-  assert.equal(getActualPlaybackState().playing, false);
-  assert.match(get(playerError), /生成中/);
+  try {
+    assert.equal(await playSongById('generating'), false);
+    assert.equal(getActualPlaybackState().song_id, null);
+    assert.equal(getActualPlaybackState().playing, false);
+    assert.match(get(playerError), /生成中/);
 
-  assert.equal(await playSongById('failed'), false);
-  assert.equal(getActualPlaybackState().song_id, null);
-  assert.match(get(playerError), /失败/);
+    assert.equal(await playSongById('failed'), false);
+    assert.equal(getActualPlaybackState().song_id, null);
+    assert.match(get(playerError), /失败/);
 
-  assert.equal(await playSongById('unknown'), false);
-  assert.match(get(playerError), /未知/);
-  unbind();
-  load([]);
+    assert.equal(await playSongById('unknown'), false);
+    assert.match(get(playerError), /未知/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    unbind();
+    load([]);
+  }
+});
+
+test('有歌曲在播时助手播放新歌会正确切歌', async () => {
+  const audio = new FakeAudio();
+  const unbind = bindAudio(audio);
+  try {
+    load([song('first'), song('second')]);
+    assert.equal(await playSongById('first'), true);
+    assert.equal(getActualPlaybackState().playing, true);
+
+    await handleAssistantEvent({
+      type: 'playback',
+      event: { type: 'play', song_id: 'second' },
+    });
+    assert.equal(getActualPlaybackState().song_id, 'second');
+    assert.equal(getActualPlaybackState().playing, true);
+    assert.equal(audio.paused, false);
+    assert.match(audio.src, /\/api\/songs\/second\/audio$/);
+  } finally {
+    unbind();
+    load([]);
+  }
+});
+
+test('切歌过程中曲库刷新缺少目标歌曲不会打断播放', async () => {
+  const audio = new FakeAudio();
+  const unbind = bindAudio(audio);
+  try {
+    load([song('first'), song('second')]);
+    assert.equal(await playSongById('first'), true);
+
+    const switching = playSongById('second');
+    // 模拟轮询先返回了不含新歌的旧快照
+    load([song('first')]);
+
+    assert.equal(await switching, true);
+    assert.equal(getActualPlaybackState().song_id, 'second');
+    assert.equal(getActualPlaybackState().playing, true);
+    assert.equal(audio.paused, false);
+    assert.equal(get(playerError), null);
+  } finally {
+    unbind();
+    load([]);
+  }
+});
+
+test('曲库状态落后时播放会先刷新再播放', async () => {
+  const audio = new FakeAudio();
+  const unbind = bindAudio(audio);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify([song('late')]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  try {
+    load([song('late', { status: 'generating', audio_url: null })]);
+    assert.equal(await playSongById('late'), true);
+    assert.equal(getActualPlaybackState().song_id, 'late');
+    assert.equal(getActualPlaybackState().playing, true);
+    assert.equal(audio.paused, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    unbind();
+    load([]);
+  }
 });
 
 test('顺序模式自然结束自动切歌，末尾停止且不伪报播放', async () => {
@@ -184,6 +262,61 @@ test('刷新移除当前歌曲时清理选择、位置和歌词所属歌曲', as
   assert.equal(getActualPlaybackState().position_seconds, 0);
   assert.equal(audio.src, '');
   unbind();
+});
+
+test('重新对齐完成后自动重读当前歌曲 LRC', async () => {
+  const audio = new FakeAudio();
+  const unbind = bindAudio(audio);
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /\/api\/songs\/realign\/lyrics$/);
+    calls += 1;
+    const text = calls === 1 ? '[00:01.00]第一行\n' : '[00:03.00]第一行\n';
+    return new Response(text, {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  };
+  const lyricsSong = (lyricsStatus) =>
+    song('realign', {
+      lyrics_status: lyricsStatus,
+      lyrics_url: '/api/songs/realign/lyrics',
+    });
+
+  try {
+    load([lyricsSong('ready')]);
+    await playSongById('realign');
+    await flushAsyncWork();
+    await flushAsyncWork();
+    assert.deepEqual(
+      get(lyricsState).lines.map((line) => line.start_seconds),
+      [1],
+    );
+
+    // 排队期间 URL 不变，界面保留旧时间轴，不清空也不重读
+    load([lyricsSong('pending')]);
+    assert.equal(calls, 1);
+    assert.deepEqual(
+      get(lyricsState).lines.map((line) => line.start_seconds),
+      [1],
+    );
+
+    // 完成后 LRC 已改写但 URL 不变，必须自动重读
+    load([lyricsSong('ready')]);
+    await flushAsyncWork();
+    await flushAsyncWork();
+    assert.equal(calls, 2);
+    assert.deepEqual(
+      get(lyricsState).lines.map((line) => line.start_seconds),
+      [3],
+    );
+    assert.equal(get(lyricsState).status, 'ready');
+  } finally {
+    globalThis.fetch = originalFetch;
+    unbind();
+    load([]);
+  }
 });
 
 test('点击歌曲同时载入 LRC，刷新时同步无 URL 的歌词处理状态', async () => {

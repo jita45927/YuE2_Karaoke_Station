@@ -96,12 +96,12 @@
 
   async function handleRegenerate(song: Song): Promise<void> {
     closeMenu();
-    if (!confirm(`用相同参数、换新种子重新生成《${song.title}》？这会提交一次新的 RunningHub 任务，可能产生费用。`)) return;
+    if (!confirm(`用相同参数、换新种子重新生成《${song.title}》？新版本会自动在歌名后加编号，旧版本保留。这会提交一次新的 RunningHub 任务，可能产生费用。`)) return;
     actionBusy = true;
     try {
-      await regenerateSong(song.id);
+      const job = await regenerateSong(song.id);
       await refreshLibrary();
-      notify(`已重新提交《${song.title}》，新版本生成中`);
+      notify(`已重新提交《${job.request.title}》，旧版本保留，新版本生成中`);
     } catch (err) {
       notify(err instanceof Error ? err.message : '重新生成失败');
     } finally {

@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -36,6 +37,26 @@ class FakeResponse:
 
     def read(self, _size):
         return self.chunks.pop(0) if self.chunks else b""
+
+
+class FakeBodyResponse:
+    """支持无参 read()（JSON 列表）和按块 read(size)（文件内容）的假响应。"""
+
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            chunk, self.body = self.body, b""
+            return chunk
+        chunk, self.body = self.body[:size], self.body[size:]
+        return chunk
 
 
 class AlignmentSetupTests(unittest.TestCase):
@@ -163,6 +184,11 @@ class AlignmentSetupTests(unittest.TestCase):
     def test_models_use_torch_cache_and_hf_mirror_fallback(self):
         with (
             patch.dict(os.environ, {"HF_TOKEN": "mirror-secret", "HUGGING_FACE_HUB_TOKEN": "hub-secret"}),
+            patch.object(
+                self.service,
+                "_download_modelscope_model",
+                side_effect=SetupError("modelscope unavailable"),
+            ),
             patch.object(self.service, "_run", side_effect=[0, SetupError("failed"), 0]) as run,
         ):
             self.service._prepare_models("python")
@@ -190,6 +216,66 @@ class AlignmentSetupTests(unittest.TestCase):
         download.assert_called_once_with("python")
         self.assertEqual(self.service.model_dir.name, "faster-whisper-medium")
         self.assertEqual(self.service.snapshot()["status"], "ready")
+
+    def test_modelscope_downloads_all_files_without_hf(self):
+        files = {
+            "config.json": b'{"model": "small"}',
+            "model.bin": b"x" * 2048,
+            "tokenizer.json": b"{}",
+            "vocabulary.txt": b"a\nb\n",
+        }
+        listing = {
+            "Data": {
+                "Files": [
+                    {"Name": name, "Type": "blob", "Size": len(body)}
+                    for name, body in files.items()
+                ]
+            }
+        }
+        responses = [FakeBodyResponse(json.dumps(listing).encode("utf-8"))]
+        responses.extend(FakeBodyResponse(body) for body in files.values())
+        with patch("app.alignment_setup.urllib.request.urlopen", side_effect=responses):
+            self.service._download_modelscope_model("Systran/faster-whisper-small")
+        for name, body in files.items():
+            self.assertEqual((self.service.model_dir / name).read_bytes(), body)
+        self.assertTrue(self.service._whisper_ready())
+
+    def test_model_switched_during_preparation_is_downloaded_before_ready(self):
+        entered = threading.Event()
+        release = threading.Event()
+        downloads = []
+        selected = {"size": "small"}
+
+        def prepare_python():
+            entered.set()
+            release.wait(timeout=2)
+            return "python"
+
+        def download(_interpreter):
+            downloads.append(selected["size"])
+
+        service = AlignmentSetupService(
+            self.data_dir, model_size_provider=lambda: selected["size"]
+        )
+        try:
+            with (
+                patch.object(service, "_prepare_python", side_effect=prepare_python),
+                patch.object(service, "_prepare_models"),
+                patch.object(service, "_download_whisper_model", side_effect=download),
+                patch.object(service, "_validate_environment"),
+            ):
+                service.start()
+                self.assertTrue(entered.wait(timeout=1))
+                # 准备过程中切换模型，必须登记并在报告就绪前下载新模型
+                selected["size"] = "medium"
+                service.prepare_model("medium")
+                release.set()
+                service._thread.join(timeout=2)
+            self.assertEqual(downloads[-1], "medium")
+            self.assertEqual(service.model_dir.name, "faster-whisper-medium")
+            self.assertEqual(service.snapshot()["status"], "ready")
+        finally:
+            service.close()
 
     def test_download_progress_updates_state_message_and_percent(self):
         self.service._update("downloading_demucs", "正在准备 htdemucs 人声分离模型")

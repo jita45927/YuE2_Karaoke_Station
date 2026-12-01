@@ -123,10 +123,15 @@ def _hf_snapshot_ready() -> bool:
     except Exception:
         return False
     try:
-        return all(
-            isinstance(try_to_load_from_cache(DEMUCS_HF_REPO, name), str)
-            for name in DEMUCS_HF_FILES
-        )
+        for name in DEMUCS_HF_FILES:
+            cached = try_to_load_from_cache(DEMUCS_HF_REPO, name)
+            if not isinstance(cached, str) or not Path(cached).is_file():
+                return False
+            size = Path(cached).stat().st_size
+            # 权重文件必须足够大；yaml 配置文件本身只有几十字节
+            if size <= 0 or (name.endswith((".safetensors", ".bin", ".th")) and size < 1024 * 1024):
+                return False
+        return True
     except Exception:
         return False
 
@@ -204,7 +209,12 @@ def ensure_demucs_model() -> Path:
         log(f"人声分离模型已缓存：{checkpoint}")
         return checkpoint
     log("首次使用需准备 htdemucs 人声分离模型")
-    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    # 国内镜像优先：忽略外部环境里指向官方的 HF_ENDPOINT，除非用户显式覆盖
+    os.environ["HF_ENDPOINT"] = (
+        os.getenv("KARAOKE_HF_ENDPOINT", "").strip() or "https://hf-mirror.com"
+    )
+    # Xet CDN 在部分国内网络不可达，禁用后走普通 HTTP 下载
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
     try:
         from huggingface_hub import snapshot_download
 

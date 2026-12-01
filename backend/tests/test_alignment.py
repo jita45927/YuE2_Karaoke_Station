@@ -265,6 +265,39 @@ class AlignmentServiceTests(unittest.TestCase):
         self.assertEqual(calls[0]["model"], str(model_dir))
         alignment.close()
 
+    def test_missing_selected_model_waits_instead_of_falling_back(self):
+        self.create_song(lyrics="hello world")
+        gate = {"ready": False}
+        calls = []
+
+        def runner(*args, **kwargs):
+            calls.append(kwargs)
+            return payload([word(0, 1.0, "hello")])
+
+        alignment = LyricsAlignmentService(
+            self.data_dir,
+            runner=runner,
+            readiness_gate=lambda: gate["ready"],
+            model_provider=lambda: "medium",
+        )
+        alignment.enqueue("song-1")
+
+        # 环境已就绪但指定模型还没下载：不能失败，也不能回退旧模型，保持排队
+        gate["ready"] = True
+        self.assertTrue(alignment.run_once())
+        self.assertEqual(calls, [])
+        self.assertEqual(self.manifest()["lyrics_status"], "processing")
+        self.assertEqual(len(alignment._queue), 1)
+
+        # 指定模型下载完成后再跑，必须使用新模型目录
+        model_dir = self.data_dir / "models" / "faster-whisper-medium"
+        model_dir.mkdir(parents=True)
+        (model_dir / "model.bin").write_bytes(b"x")
+        self.assertTrue(alignment.run_once())
+        self.assertEqual(calls[0]["model"], str(model_dir))
+        self.assertEqual(self.manifest()["lyrics_status"], "ready")
+        alignment.close()
+
     def test_alignment_passes_language_detected_from_lyrics(self):
         self.create_song(lyrics="霧の社\n私はまだここにいる")
         calls = []

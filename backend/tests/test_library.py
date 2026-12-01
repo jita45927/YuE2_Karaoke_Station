@@ -103,6 +103,39 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual(song["lyrics_status"], "ready")
         self.assertEqual(song["lyrics_url"], f"/api/songs/{job.song_id}/lyrics")
 
+    def test_manual_lyric_timing_moves_start_and_next_line_start(self):
+        job = self.create_ready_job()
+        lrc = self.data_dir / "music" / job.song_id / "my song.lrc"
+        lrc.write_text(
+            "[00:01.00]line one\n[00:05.00]line two\n[00:09.00]line three\n",
+            encoding="utf-8",
+        )
+        url = f"/api/songs/{job.song_id}/lyrics/timing"
+
+        started = self.client.patch(url, json={"line_index": 0, "start_seconds": 0.5})
+        self.assertEqual(started.status_code, 200, started.text)
+        ended = self.client.patch(url, json={"line_index": 0, "end_seconds": 3.0})
+        self.assertEqual(ended.status_code, 200, ended.text)
+
+        text = lrc.read_text(encoding="utf-8")
+        self.assertIn("[00:00.50]line one", text)
+        self.assertIn("[00:03.00]line two", text)
+        self.assertIn("[00:09.00]line three", text)
+        state = ended.json()
+        self.assertEqual(state["status"], "ready")
+        self.assertEqual(state["lines"][0]["start_seconds"], 0.5)
+        self.assertEqual(state["lines"][1]["start_seconds"], 3.0)
+        self.assertEqual(self.client.get("/api/songs").json()[0]["lyrics_status"], "ready")
+
+        overlap = self.client.patch(url, json={"line_index": 0, "start_seconds": 4})
+        self.assertEqual(overlap.status_code, 400)
+        self.assertIn("上一行与下一行", overlap.json()["detail"])
+        last_line = self.client.patch(url, json={"line_index": 2, "end_seconds": 10})
+        self.assertEqual(last_line.status_code, 400)
+        self.assertIn("最后一行", last_line.json()["detail"])
+        missing = self.client.patch(url, json={"line_index": 9, "start_seconds": 1})
+        self.assertEqual(missing.status_code, 400)
+
     def test_path_traversal_and_manifest_audio_escape_are_blocked(self):
         job = self.create_ready_job()
         for song_id in ("../settings", "..\\settings", ".hidden", "a/b"):

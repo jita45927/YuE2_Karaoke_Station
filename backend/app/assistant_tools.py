@@ -520,6 +520,33 @@ def _song_info(args: dict, ctx: ToolContext) -> dict:
     }
 
 
+def _regenerate(args: dict, ctx: ToolContext) -> dict:
+    if getattr(ctx, "lyrics_only", False):
+        raise ToolError("本轮只确认歌词，未提交重新生成任务")
+    if not ctx.explicit_generation:
+        raise ToolError("本轮用户没有明确的重新生成指令，未提交任何付费任务")
+    song = _find_song(args.get("song"), _song_rows(ctx))
+    try:
+        job = ctx.jobs.regenerate(song.id)
+    except JobNotFoundError as exc:
+        raise ToolError(
+            f"《{song.title}》没有生成任务记录，无法沿用原参数重新生成；可以按新歌重新提交"
+        ) from exc
+    except Exception as exc:
+        raise ToolError(f"重新生成失败：{getattr(exc, 'detail', exc)}") from exc
+    ctx.generation_job = job
+    _emit_job(ctx, job)
+    return {
+        "ok": True,
+        "job": _dump(job),
+        "title": job.request.title,
+        "note": (
+            f"已用新歌名《{job.request.title}》重新提交，旧歌曲保持不变；"
+            "新版本生成完成后会作为独立歌曲出现在曲库，不要和旧版本混为一首"
+        ),
+    }
+
+
 def _retry_alignment(args: dict, ctx: ToolContext) -> dict:
     if ctx.alignment is None:
         raise ToolError("当前版本未启用歌词对齐服务，无法重新计算歌词")
@@ -632,6 +659,8 @@ def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dic
     try:
         if name == "generate_music":
             return True, _generate(args, ctx)
+        if name == "regenerate_song":
+            return True, _regenerate(args, ctx)
         if name == "get_status":
             return True, _get_status(args, ctx)
         if name == "cancel_generation":

@@ -63,8 +63,8 @@
       return;
     }
 
+    // 工作流 ID 固定展示，不回写，避免旧值覆盖后台配置
     const payload: UpdateSettingsRequest = {
-      runninghub_workflow_id: settings.runninghub_workflow_id.trim(),
       llm_base_url: settings.llm_base_url.trim(),
       llm_model: settings.llm_model.trim(),
       alignment_model_size: settings.alignment_model_size,
@@ -171,8 +171,13 @@
         <fieldset disabled={loading || saving}>
           <legend>RunningHub</legend>
           <label>
-            <span>Workflow ID</span>
-            <input aria-label="RunningHub Workflow ID" bind:value={settings.runninghub_workflow_id} maxlength="128" required />
+            <span>Workflow ID <small class="fixed-note">固定，不可修改</small></span>
+            <input
+              aria-label="RunningHub Workflow ID"
+              value={settings.runninghub_workflow_id}
+              readonly
+              title="工作流 ID 已固定，不能在界面修改"
+            />
           </label>
           <label>
             <span>API Key <small class:configured={settings.has_runninghub_key}>{settings.has_runninghub_key ? '已配置' : '未配置'}</small></span>
@@ -253,9 +258,11 @@
   label > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   small { padding: 2px 6px; border-radius: 4px; color: #8b7277; background: rgba(180,100,110,.07); font-size: 8px; }
   small.configured { color: var(--accent-soft); background: rgba(var(--accent-rgb), .07); }
+  small.fixed-note { color: #8b8b95; background: rgba(255,255,255,.05); }
   input:not([type='range']):not([type='color']):not([type='checkbox']) { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
   input:focus, select:focus { border-color: rgba(var(--accent-rgb), .42); }
   input:disabled, select:disabled { opacity: .55; }
+  input[readonly] { color: #a9a9b3; background: #191920; cursor: default; }
   select { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
   .field-hint { grid-column: 1 / -1; margin: 0; color: #777781; font-size: 9px; line-height: 1.6; }
   .reload-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; color: #8e8e98; background: transparent; font-size: 9px; cursor: pointer; }

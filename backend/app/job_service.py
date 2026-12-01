@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -24,6 +25,29 @@ from app.settings_store import SettingsStore
 
 logger = logging.getLogger(__name__)
 MAX_QUERY_RETRIES = 90  # 2 秒一次的轮询约 3 分钟，短暂断网不应让付费任务提前失败
+
+# 重新生成时追加的版本编号，如《星痕 (2)》《星痕（3）》
+_TITLE_VERSION = re.compile(r"\s*[（(](\d+)[)）]\s*$")
+
+
+def title_base(title: str) -> str:
+    """去掉结尾的版本编号，得到基础歌名。"""
+    return _TITLE_VERSION.sub("", title).strip() or title.strip()
+
+
+def next_version_title(title: str, existing_titles: list[str]) -> str:
+    """按现有歌名计算下一个版本编号；原版视为第 1 版。"""
+    base = title_base(title)
+    highest = 1
+    for candidate in existing_titles:
+        text = candidate.strip()
+        match = _TITLE_VERSION.search(text)
+        if match is None or text[: match.start()].strip() != base:
+            continue
+        highest = max(highest, int(match.group(1)))
+    suffix = f" ({highest + 1})"
+    trimmed = base[: max(1, 120 - len(suffix))].rstrip()
+    return f"{trimmed}{suffix}"
 
 
 def utc_now() -> str:
@@ -153,18 +177,23 @@ class GenerationJobService:
             return job.model_copy(deep=True)
 
     def regenerate(self, song_id: str) -> GenerationJob:
-        """沿用该歌曲最近一次任务的参数，换新种子重新登记任务。"""
+        """沿用该歌曲最近一次任务的参数，换新种子重新登记，并给歌名追加版本编号。"""
         with self._lock:
             jobs = [job for job in self._jobs.values() if job.song_id == song_id]
             if not jobs:
                 raise JobNotFoundError(song_id)
             source = max(jobs, key=lambda job: job.created_at)
+            title = next_version_title(
+                source.request.title,
+                [job.request.title for job in self._jobs.values()],
+            )
             seed = secrets.randbelow(2147483648)
             lm_seed = (
                 secrets.randbelow(2147483648) if source.request.lm_seed is not None else None
             )
             body = CreateGenerationJobRequest(
-                **source.request.model_dump(exclude={"seed", "lm_seed"}),
+                **source.request.model_dump(exclude={"seed", "lm_seed", "title"}),
+                title=title,
                 seed=seed,
                 lm_seed=lm_seed,
             )

@@ -35,7 +35,13 @@ from app.assistant_service import (
 )
 from app.job_service import GenerationJobService, JobConflictError, JobNotFoundError
 from app.library import SongLibrary
-from app.models import CreateGenerationJobRequest, GenerationJob, LyricsState, Song
+from app.models import (
+    CreateGenerationJobRequest,
+    GenerationJob,
+    LyricTimingUpdate,
+    LyricsState,
+    Song,
+)
 from app.runninghub_client import RunningHubClient, RunningHubError
 from app.settings_store import ServiceSettings, SettingsStore, SettingsUpdate
 
@@ -80,9 +86,13 @@ def create_app(
             return "cpu"
         return "cuda" if cuda_available() else "cpu"
 
+    def alignment_ready() -> bool:
+        """环境就绪且所选识别模型已完整下载；切换模型后自动等待下载完成。"""
+        return setup.is_ready() and setup.selected_model_ready()
+
     alignment = alignment_service or LyricsAlignmentService(
         data_dir,
-        readiness_gate=setup.is_ready if auto_setup else None,
+        readiness_gate=alignment_ready if auto_setup else None,
         device_provider=alignment_device,
         model_provider=store.alignment_model,
     )
@@ -222,7 +232,7 @@ def create_app(
 
     @application.post("/api/songs/{song_id}/regenerate", response_model=GenerationJob)
     def regenerate_song(song_id: str) -> GenerationJob:
-        """同参数换新种子重新生成；仅支持由生成任务产出的歌曲。"""
+        """同参数换新种子重新生成，新版本歌名自动追加编号；仅支持由生成任务产出的歌曲。"""
         try:
             return jobs.regenerate(song_id)
         except JobNotFoundError as exc:
@@ -391,6 +401,17 @@ def create_app(
     @application.get("/api/songs/{song_id}/lyrics")
     def get_song_lyrics(song_id: str):
         return library.lyrics(song_id)
+
+    @application.patch("/api/songs/{song_id}/lyrics/timing", response_model=LyricsState)
+    def update_song_lyric_timing(song_id: str, payload: LyricTimingUpdate) -> LyricsState:
+        if payload.start_seconds is None and payload.end_seconds is None:
+            raise HTTPException(status_code=400, detail="至少需要提供开始或结束时间")
+        return library.update_lyric_timing(
+            song_id,
+            payload.line_index,
+            start_seconds=payload.start_seconds,
+            end_seconds=payload.end_seconds,
+        )
 
     @application.post("/api/songs/{song_id}/lyrics/retry")
     def retry_song_lyrics(song_id: str) -> dict:
