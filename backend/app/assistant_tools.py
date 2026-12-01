@@ -66,10 +66,13 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_status",
-            "description": "读取真实生成任务状态；回答进度、失败原因前必须先调用。",
+            "description": "读取真实生成任务状态；可按任务 ID 或歌名查询。回答进度、失败原因前必须先调用，并依据 diagnosis 说明失败环节与应对策略。",
             "parameters": {
                 "type": "object",
-                "properties": {"job_id": {"type": "string", "description": "可选任务 ID"}},
+                "properties": {
+                    "job_id": {"type": "string", "description": "可选任务 ID"},
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首；留空则返回最近任务"},
+                },
                 "additionalProperties": False,
             },
         },
@@ -138,6 +141,8 @@ _POSITIVE = re.compile(
     r"(?:帮我|给我|为我|替我)(?:(?:写|创作|做)(?:一首|首歌|一版)|一首|首歌)|"
     r"(?:写|创作|做)(?:一首|首歌|一版)|"
     r"我(?:只是|只|就|现在)?(?:想要|要)(?:一首|首歌|一版)|"
+    r"(?:重新|再次|再)(?:提交|生成|跑|来|做|写|出)(?:一版|一次|一遍|一首)?|"
+    r"重跑(?:一版|一次|一遍)?|"
     r"^开始$|^生成$|^提交$|提交吧|^开始[，。！？!?,；;]|^生成[，。！？!?,；;])"
 )
 # 只要求歌词草稿：此时只输出歌词，不提交生成任务
@@ -389,21 +394,98 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
     }
 
 
+# 失败信息 → 出错环节与可执行建议；按顺序匹配，越具体越靠前
+_FAILURE_HINTS: list[tuple[str, str, list[str]]] = [
+    ("提交失败", "提交", ["核对 RunningHub API Key、工作流 ID 与账户额度", "确认网络可访问 RunningHub 后重新提交"]),
+    ("缺少云端任务号", "提交", ["云端没有返回任务号，需要重新提交"]),
+    ("云端查询失败", "查询", ["检查网络与 RunningHub 服务状态", "确认云端任务号有效后再重试"]),
+    ("云端查询连续失败", "查询", ["检查网络与 RunningHub 服务状态", "稍后重新提交，避免连续重试"]),
+    ("没有节点 41", "结果解析", ["检查 RunningHub 工作流是否输出节点 41 的音频", "修正工作流后重新生成"]),
+    ("下载或归档失败", "下载", ["检查磁盘剩余空间与数据目录写权限", "网络恢复后重新提交"]),
+    ("生成失败", "云端生成", ["按错误信息调整参数或检查额度后重新提交"]),
+]
+
+
+def _song_titles(ctx: ToolContext) -> dict[str, str]:
+    try:
+        return {song.id: song.title for song in ctx.library.list()}
+    except Exception:
+        return {}
+
+
+def _diagnose_job(job) -> dict:
+    message = str(job.status_message or "")
+    reason = str(job.error or message or "未知原因")
+    if job.status == "succeeded":
+        return {"stage": "完成", "reason": "", "retryable": False, "next_actions": ["可以播放或下载成品"]}
+    if job.status == "cancelled":
+        return {"stage": "已取消", "reason": message, "retryable": True, "next_actions": ["如需成品可重新提交"]}
+    if job.status in {"queued", "submitting", "running"}:
+        stage = {"queued": "排队", "submitting": "提交", "running": "云端生成"}[job.status]
+        return {"stage": stage, "reason": message, "retryable": False, "next_actions": ["等待处理，不要重复提交"]}
+    if job.status == "unknown":
+        return {
+            "stage": "提交",
+            "reason": str(job.error or message or "提交结果未知"),
+            "retryable": True,
+            "next_actions": [
+                "先到 RunningHub 控制台核对是否有对应任务",
+                "确认云端没有在生成后再重新提交，避免重复扣费",
+            ],
+        }
+    for marker, stage, actions in _FAILURE_HINTS:
+        if marker in message:
+            return {"stage": stage, "reason": reason, "retryable": True, "next_actions": actions}
+    return {"stage": "未知", "reason": reason, "retryable": True, "next_actions": ["按错误信息处理后重新提交"]}
+
+
+def _job_status_view(job, titles: dict[str, str]) -> dict:
+    view = _dump(job)
+    view["song_title"] = titles.get(job.song_id, "")
+    view["diagnosis"] = _diagnose_job(job)
+    return view
+
+
+def _job_brief(job) -> dict:
+    diagnosis = _diagnose_job(job)
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "progress": job.progress,
+        "status_message": job.status_message,
+        "error": job.error,
+        "stage": diagnosis["stage"],
+        "retryable": diagnosis["retryable"],
+        "next_actions": diagnosis["next_actions"],
+        "updated_at": job.updated_at,
+    }
+
+
 def _get_status(args: dict, ctx: ToolContext) -> dict:
     job_id = args.get("job_id")
+    song_query = str(args.get("song") or "").strip()
     if job_id:
         try:
             jobs = [ctx.jobs.get(str(job_id))]
         except JobNotFoundError as exc:
             raise ToolError("生成任务不存在") from exc
+    elif song_query:
+        song = _find_song(song_query, _song_rows(ctx))
+        jobs = [job for job in ctx.jobs.list() if job.song_id == song.id][:3]
+        if not jobs:
+            raise ToolError(f"《{song.title}》没有生成任务记录，可以重新提交")
     else:
         jobs = ctx.jobs.list()[:10]
+    titles = _song_titles(ctx)
     for job in jobs:
         ctx.emit({"type": "generation.updated", "job": _dump(job)})
     return {
         "ok": True,
-        "jobs": [_dump(job) for job in jobs],
-        "note": "按返回的真实状态回答，不要补进度或承诺完成时间" if jobs else "当前没有生成任务",
+        "jobs": [_job_status_view(job, titles) for job in jobs],
+        "note": (
+            "先看 diagnosis.stage 说明失败环节，再按 next_actions 给出应对；"
+            "按真实状态回答，不要补进度或承诺完成时间"
+        ) if jobs else "当前没有生成任务",
     }
 
 
@@ -483,19 +565,34 @@ def _stop(ctx: ToolContext) -> dict:
     return {"ok": True, "playback": event, "note": "已发送停止播放事件"}
 
 
+def _latest_jobs_by_song(ctx: ToolContext) -> dict[str, dict]:
+    latest: dict[str, dict] = {}
+    for job in ctx.jobs.list():
+        latest.setdefault(job.song_id, _job_brief(job))
+    return latest
+
+
 def _song_info(args: dict, ctx: ToolContext) -> dict:
     songs = _song_rows(ctx)
     if not songs:
         return {"ok": True, "count": 0, "songs": [], "note": "曲库为空"}
+    latest_jobs = _latest_jobs_by_song(ctx)
     if not str(args.get("song") or "").strip():
         return {
             "ok": True,
             "count": len(songs),
-            "songs": [_dump(song) for song in songs[:20]],
-            "note": "第 1 首是最新的，只回答用户问到的真实字段",
+            "songs": [
+                {**_dump(song), "generation": latest_jobs.get(song.id)}
+                for song in songs[:20]
+            ],
+            "note": "第 1 首是最新的，只回答用户问到的真实字段；generation 是该歌最近一次任务状态",
         }
     song = _find_song(args.get("song"), songs)
-    return {"ok": True, "song": _dump(song), "note": "只按真实字段回答"}
+    return {
+        "ok": True,
+        "song": {**_dump(song), "generation": latest_jobs.get(song.id)},
+        "note": "只按真实字段回答；失败原因与应对见 generation",
+    }
 
 
 def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dict]:

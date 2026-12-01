@@ -165,6 +165,17 @@ class AssistantApiTests(unittest.TestCase):
         ]
         self.assertTrue(any("只要求歌词草稿" in note for note in system_notes))
 
+    def test_resubmission_command_submits_again(self):
+        self.llm.rounds = [
+            {"text": "沿用上一版参数重新提交。", "calls": [generation_call("call-resubmit", title="星痕")]},
+            {"text": "任务已登记，等待云端处理。", "calls": []},
+        ]
+        _, events = self.chat("把星痕再次提交一次", request_id="resubmit-once")
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self.jobs.run_once()
+        self.assertEqual(self.runninghub.submit_calls, 1)
+
     def test_explicit_generation_duplicate_tool_calls_submit_only_once(self):
         self.llm.rounds = [
             {
@@ -220,6 +231,23 @@ class AssistantApiTests(unittest.TestCase):
         self.assertIn("模拟额度不足", "".join(event.get("delta", "") for event in events))
         self.assertEqual(self.runninghub.submit_calls, 1)
 
+    def test_status_by_song_reports_failure_stage_and_recovery(self):
+        self.runninghub.submit_error = RunningHubError("模拟额度不足")
+        self.jobs.create(job_body(title="星痕", request_id="failed-song"))
+        self.jobs.run_once()
+        self.llm.rounds = [
+            {"text": "", "calls": [tool_call("get_status", {"song": "星痕"})]},
+            {"text": "《星痕》提交失败：模拟额度不足。", "calls": []},
+        ]
+        _, events = self.chat("星痕为什么失败", request_id="status-by-song")
+        output = next(event for event in events if event["type"] == "tool.complete")["output"]
+        job = output["jobs"][0]
+        self.assertEqual(job["song_title"], "星痕")
+        self.assertEqual(job["diagnosis"]["stage"], "提交")
+        self.assertTrue(job["diagnosis"]["retryable"])
+        self.assertTrue(job["diagnosis"]["next_actions"])
+        self.assertIn("模拟额度不足", job["diagnosis"]["reason"])
+
     def create_ready_song(self):
         self.runninghub.queries.append(
             {
@@ -274,6 +302,9 @@ class AssistantApiTests(unittest.TestCase):
             "写段歌词看看",
             "帮我写首歌的歌词",
             "歌词先发我看看",
+            "不要重新提交",
+            "先别重新生成",
+            "再写一段歌词",
         ):
             with self.subTest(text=text):
                 self.assertFalse(has_explicit_generation_intent(text))
@@ -291,6 +322,10 @@ class AssistantApiTests(unittest.TestCase):
             "给我创作一首歌",
             "给我一首3分钟左右的日语治愈系女声歌曲",
             "随便来一首",
+            "把星痕再次提交一次",
+            "重新提交一版",
+            "重新生成",
+            "重跑一版",
         ):
             with self.subTest(text=text):
                 self.assertTrue(has_explicit_generation_intent(text))
