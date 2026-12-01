@@ -22,6 +22,7 @@
 
   function statusLabel(song: Song, current: boolean, playing: boolean): string {
     if (song.status === 'generating') return '生成中';
+    if (song.status === 'unknown') return '状态未知';
     if (song.status === 'failed') return '生成失败';
     if (current) return playing ? '播放中' : '已暂停';
     if (song.lyrics_status === 'processing') return '歌词处理中';
@@ -200,8 +201,10 @@
             <span
               class="song-status"
               class:failed={song.status === 'failed'}
+              class:unknown={song.status === 'unknown'}
               class:active={current && $playback.playing}
               class:pulsing={statusPulsing(song, current)}
+              title={song.status === 'unknown' ? (song.error ?? '提交结果未知，请核对云端任务') : undefined}
             >{statusLabel(song, current, $playback.playing)}</span>
           </button>
           <button
@@ -520,6 +523,11 @@
 
   .song-status.failed {
     color: #ad7379;
+  }
+
+  .song-status.unknown {
+    color: #c9a15f;
+    cursor: help;
   }
 
   /* 生成中 / 歌词处理中：灰 ⇄ 黄呼吸，兼顾可感知性与视觉克制 */

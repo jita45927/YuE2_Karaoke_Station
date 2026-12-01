@@ -326,7 +326,12 @@ async function selectSongById(songId: string, shouldPlay: boolean): Promise<bool
     return false;
   }
   if (!isPlayableSong(song)) {
-    playerError.set(song.status === 'generating' ? '歌曲仍在生成中，完成后即可播放' : '歌曲生成失败，无法播放');
+    const notPlayableMessage = song.status === 'generating'
+      ? '歌曲仍在生成中，完成后即可播放'
+      : song.status === 'unknown'
+        ? '任务提交结果未知，请先核对 RunningHub 云端任务'
+        : '歌曲生成失败，无法播放';
+    playerError.set(notPlayableMessage);
     return false;
   }
 

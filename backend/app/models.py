@@ -51,7 +51,7 @@ class GenerationJob(BaseModel):
 class Song(BaseModel):
     id: str
     title: str
-    status: Literal["generating", "ready", "failed"]
+    status: Literal["generating", "ready", "failed", "unknown"]
     lyrics_status: Literal[
         "missing", "pending", "processing", "ready", "estimated", "instrumental", "failed"
     ]

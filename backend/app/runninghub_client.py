@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import re
 import threading
 import time
@@ -26,6 +27,8 @@ FILE_HOST_SUFFIXES = (
     ".volces.com",
 )
 ALLOWED_BINARY_TYPES = {"text/plain", "application/octet-stream"}
+
+logger = logging.getLogger(__name__)
 
 
 class RunningHubError(RuntimeError):
@@ -184,11 +187,17 @@ class RunningHubClient:
             raise RunningHubError(message) from exc
         except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
             if submitting:
-                raise UnknownSubmissionError("提交结果未知，已停止自动重试，请核对云端任务") from exc
+                logger.warning("RunningHub 提交结果未知", exc_info=True)
+                raise UnknownSubmissionError(
+                    f"提交结果未知（{exc}），已停止自动重试，请核对云端任务"
+                ) from exc
             raise RunningHubError("RunningHub 连接失败，请稍后重试") from exc
         except RunningHubError as exc:
             if submitting:
-                raise UnknownSubmissionError("提交响应无法确认，已停止自动重试，请核对云端任务") from exc
+                logger.warning("RunningHub 提交响应无法确认", exc_info=True)
+                raise UnknownSubmissionError(
+                    f"提交响应无法确认（{exc}），已停止自动重试，请核对云端任务"
+                ) from exc
             raise
 
     def submit(self, request: GenerationRequest) -> dict:

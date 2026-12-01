@@ -113,7 +113,18 @@ class SongLibrary:
                 updated_at=job.updated_at,
                 error="歌曲清单不存在或无效",
             )
-        active = job.status in {"queued", "submitting", "running", "unknown"}
+        if job.status == "unknown":
+            # 提交结果未知既不是“生成中”也不是“失败”，单独暴露给界面避免误导
+            return Song(
+                id=job.song_id,
+                title=job.request.title,
+                status="unknown",
+                lyrics_status="missing",
+                created_at=job.created_at,
+                updated_at=job.updated_at,
+                error=job.error or job.status_message or "提交结果未知，请核对云端任务",
+            )
+        active = job.status in {"queued", "submitting", "running"}
         return Song(
             id=job.song_id,
             title=job.request.title,
@@ -158,6 +169,8 @@ class SongLibrary:
         if song.status != "ready":
             if song.status == "failed":
                 raise HTTPException(status_code=409, detail="歌曲生成失败，无法播放")
+            if song.status == "unknown":
+                raise HTTPException(status_code=409, detail="任务提交结果未知，请先核对云端任务")
             raise HTTPException(status_code=409, detail="歌曲尚未生成完成")
         manifest = self._manifest(song_id)
         path = self._audio_path(song_id, manifest or {})

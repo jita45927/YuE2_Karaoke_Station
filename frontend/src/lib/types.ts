@@ -1,6 +1,6 @@
 export type ISODateTime = string;
 
-export type SongStatus = 'generating' | 'ready' | 'failed';
+export type SongStatus = 'generating' | 'ready' | 'failed' | 'unknown';
 export type LyricsStatus =
   | 'missing'
   | 'pending'

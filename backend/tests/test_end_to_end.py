@@ -206,6 +206,9 @@ class MockGenerationEndToEndTests(unittest.TestCase):
         self.jobs.run_once()
         self.assertEqual(self.jobs.get(job_id).status, "unknown")
         self.assertEqual(self.runninghub.submit_calls, 1)
+        song = self.client.get(f"/api/songs/{self.jobs.get(job_id).song_id}").json()
+        self.assertEqual(song["status"], "unknown")
+        self.assertIn("提交结果未知", song["error"])
 
         restarted = GenerationJobService(
             self.data_dir,

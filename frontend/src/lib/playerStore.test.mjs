@@ -127,6 +127,7 @@ test('生成中和失败项目不会进入播放状态', async () => {
   load([
     song('generating', { status: 'generating', audio_url: null }),
     song('failed', { status: 'failed', audio_url: null, error: 'failed' }),
+    song('unknown', { status: 'unknown', audio_url: null, error: '提交结果未知' }),
   ]);
 
   assert.equal(await playSongById('generating'), false);
@@ -137,6 +138,9 @@ test('生成中和失败项目不会进入播放状态', async () => {
   assert.equal(await playSongById('failed'), false);
   assert.equal(getActualPlaybackState().song_id, null);
   assert.match(get(playerError), /失败/);
+
+  assert.equal(await playSongById('unknown'), false);
+  assert.match(get(playerError), /未知/);
   unbind();
   load([]);
 });
