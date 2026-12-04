@@ -101,7 +101,7 @@ class LrcTextTests(unittest.TestCase):
                 word(3, 2.9, confidence=0.3),
             ],
         )
-        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行"])
+        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行", "第三行"])
 
     def test_low_confidence_line_in_middle_is_kept(self):
         lines = aggregate_words(
@@ -110,25 +110,25 @@ class LrcTextTests(unittest.TestCase):
         )
         self.assertEqual([line["text"] for line in lines], ["第一行", "第二行", "第三行"])
 
-    def test_all_low_confidence_falls_back_to_estimation(self):
+    def test_interpolated_tail_lines_are_kept(self):
         lines = aggregate_words(
             "第一行\n第二行",
-            [word(0, 1.0, confidence=0.3), word(1, 2.0, confidence=0.3)],
+            [word(0, 1.0, confidence=0.45), word(1, 2.0, confidence=0.45)],
         )
-        self.assertEqual(lines, [])
+        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行"])
 
-    def test_single_false_hit_in_tail_is_removed(self):
+    def test_single_false_hit_in_tail_is_kept(self):
         words = [word(0, 1.0), word(1, 2.0), word(2, 3.0), word(3, 4.0)]
         words.extend(word(3, 4.1 + offset * 0.01, confidence=0.45) for offset in range(9))
         lines = aggregate_words("第一行\n第二行\n第三行\n第四行", words)
-        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行", "第三行"])
+        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行", "第三行", "第四行"])
 
-    def test_line_start_uses_first_real_word(self):
+    def test_line_start_uses_first_interpolated_unit(self):
         lines = aggregate_words(
             "第一行",
             [word(0, 1.0, confidence=0.45), word(0, 2.0, confidence=0.9)],
         )
-        self.assertEqual(lines[0]["start_seconds"], 2.0)
+        self.assertEqual(lines[0]["start_seconds"], 1.0)
 
     def test_estimated_and_instrumental_are_explicit(self):
         estimated = estimated_lines("甲\n乙", 10)
@@ -161,6 +161,13 @@ class LrcTextTests(unittest.TestCase):
         with patch("app.aligner_bridge.find_aligner_python", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "Python 3.11"):
                 run_aligner("missing.mp3", "词", "vocals.wav", cache_dir="cache", log_path="align.log")
+
+    def test_isolated_single_char_matches_are_ignored(self):
+        matches = [(0, 0), (1, 1), (3, 7), (5, 8), (6, 9)]
+        self.assertEqual(
+            align_worker._anchored_matches(matches),
+            [(0, 0), (1, 1), (5, 8), (6, 9)],
+        )
 
     def test_worker_character_dp_handles_chinese_and_english_words(self):
         lyrics = "[Verse]\n夜空亮\nline one"

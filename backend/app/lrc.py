@@ -9,7 +9,6 @@ from typing import Any, Iterable
 
 _SECTION_TAG = re.compile(r"^\[[^\]]+\]$")
 MIN_TIMING_GAP = 0.5
-MIN_LINE_MATCH_RATIO = 0.35
 
 
 def repair_timing_order(lines: list[dict[str, Any]]) -> bool:
@@ -114,7 +113,11 @@ def _word_confidence(word: dict[str, Any]) -> float | None:
 
 
 def aggregate_words(lyrics_text: str, words: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """每行只取真实命中词的开始位置；尾部整行没有可靠命中就停止，不虚构结束时间。"""
+    """每行取第一个对齐单元的开始时间。
+
+    未命中单元由对齐器在人声区间内插值（0.45）；只有已没有可唱时间、只能用 0.3 兜底
+    间隔的尾部行才视为未唱出并裁掉，避免把识别失败的段落实删。
+    """
     by_line: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for word in words:
         try:
@@ -129,31 +132,13 @@ def aggregate_words(lyrics_text: str, words: Iterable[dict[str, Any]]) -> list[d
             continue
         by_line[line_index].append(word)
 
-    source = list(lyric_lines(lyrics_text))
-    if not source:
-        return []
-
-    # 最后一行必须有足够比例的真实命中；它之后的行都是未唱出的尾部
-    last_supported = -1
-    for position, (line_index, _) in enumerate(source):
-        grouped = by_line.get(line_index, [])
-        if not grouped:
-            continue
-        hits = sum(1 for word in grouped if (_word_confidence(word) or 0.0) >= 0.85)
-        if hits / len(grouped) >= MIN_LINE_MATCH_RATIO:
-            last_supported = position
-    if last_supported < 0:
-        return []
-
     result: list[dict[str, Any]] = []
     last_start = -1.0
-    for line_index, text in source[: last_supported + 1]:
+    for line_index, text in lyric_lines(lyrics_text):
         grouped = by_line.get(line_index, [])
         if not grouped:
             continue
-        real_words = [word for word in grouped if (_word_confidence(word) or 0.0) >= 0.85]
-        candidates = real_words or grouped
-        start = min(float(word["start"]) for word in candidates)
+        start = min(float(word["start"]) for word in grouped)
         # 词级识别偶尔会把后一句标到前一句之前，这里只向后修正
         if start < last_start:
             start = round(last_start + MIN_TIMING_GAP, 3)
@@ -172,8 +157,15 @@ def aggregate_words(lyrics_text: str, words: Iterable[dict[str, Any]]) -> list[d
                 "confidence": round(sum(confidences) / len(confidences), 4)
                 if confidences
                 else None,
+                "_fallback": bool(confidences) and max(confidences) <= 0.3 + 1e-9,
             }
         )
+
+    # 尾部连续只能兜底的区间 = 音频已经结束、这些行没有唱出
+    while result and result[-1]["_fallback"]:
+        result.pop()
+    for line in result:
+        line.pop("_fallback", None)
     return result
 
 

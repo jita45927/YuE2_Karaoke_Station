@@ -330,6 +330,33 @@ def _enable_torch_cuda_dlls() -> None:
         pass
 
 
+TRANSCRIBE_CLIP_SECONDS = 30.0
+TRANSCRIBE_CLIP_OVERLAP_SECONDS = 2.0
+TRANSCRIBE_CLIP_MIN_SECONDS = 45.0
+
+
+def _wav_duration(path: Path) -> float:
+    import wave
+
+    try:
+        with wave.open(str(path)) as handle:
+            rate = handle.getframerate()
+            return handle.getnframes() / rate if rate else 0.0
+    except (OSError, wave.Error):
+        return 0.0
+
+
+def _clip_ranges(duration: float) -> list[tuple[float, float]]:
+    """把长音频切成有重叠的识别窗口，避免单次解码在后段陷入重复幻觉。"""
+    step = TRANSCRIBE_CLIP_SECONDS - TRANSCRIBE_CLIP_OVERLAP_SECONDS
+    ranges: list[tuple[float, float]] = []
+    start = 0.0
+    while start < duration:
+        ranges.append((round(start, 3), round(min(start + TRANSCRIBE_CLIP_SECONDS, duration), 3)))
+        start += step
+    return ranges
+
+
 def transcribe(
     vocals: Path,
     model_size: str,
@@ -338,13 +365,20 @@ def transcribe(
     language: Optional[str],
     initial_prompt: Optional[str] = None,
 ) -> tuple[list[tuple[str, float, float]], dict[str, Any]]:
-    """faster-whisper 词级识别；一个词含多个中文单元时均分该词时间。"""
+    """faster-whisper 词级识别；一个词含多个中文单元时均分该词时间。
+
+    长音频按 30 秒窗口（2 秒重叠）分窗识别，时间戳仍是整首歌的绝对时间。
+    """
     if device == "cuda":
         _enable_torch_cuda_dlls()
     from faster_whisper import WhisperModel
 
     log(f"加载 faster-whisper 模型 {model_size}（{device}/{compute_type}）")
     model = WhisperModel(model_size, device=device, compute_type=compute_type)
+    duration = _wav_duration(vocals)
+    ranges = _clip_ranges(duration) if duration > TRANSCRIBE_CLIP_MIN_SECONDS else []
+    if len(ranges) > 1:
+        log(f"分窗识别：{len(ranges)} 个窗口（{TRANSCRIBE_CLIP_SECONDS:.0f}s/窗，重叠 {TRANSCRIBE_CLIP_OVERLAP_SECONDS:.0f}s）")
     segments, info = model.transcribe(
         str(vocals),
         language=language,
@@ -354,6 +388,7 @@ def transcribe(
         condition_on_previous_text=False,
         initial_prompt=initial_prompt or None,
         beam_size=5,
+        clip_timestamps=",".join(f"{begin},{end}" for begin, end in ranges) if ranges else None,
     )
     recognized: list[tuple[str, float, float]] = []
     texts: list[str] = []
@@ -365,6 +400,9 @@ def transcribe(
                 continue
             start = max(0.0, float(word.start))
             end = max(start, float(word.end))
+            # 重叠区由后一个窗口负责，避免同一句被识别两次
+            if any(end_ - TRANSCRIBE_CLIP_OVERLAP_SECONDS <= start < end_ for _, end_ in ranges[:-1]):
+                continue
             step = (end - start) / len(word_units)
             for index, unit in enumerate(word_units):
                 unit_start = start + index * step
@@ -527,6 +565,22 @@ def _lcs_char_matches(left: str, right: str) -> list[tuple[int, int]]:
     return matches
 
 
+def _anchored_matches(matches: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """只保留连续至少两个字符的匹配；孤立单字大多是误配，会把整句时间拖偏。"""
+    anchored: list[tuple[int, int]] = []
+    run: list[tuple[int, int]] = []
+    for pair in matches:
+        if run and pair[0] == run[-1][0] + 1 and pair[1] == run[-1][1] + 1:
+            run.append(pair)
+            continue
+        if len(run) >= 2:
+            anchored.extend(run)
+        run = [pair]
+    if len(run) >= 2:
+        anchored.extend(run)
+    return anchored
+
+
 def align_to_lyrics(
     lyric_units: Sequence[tuple[int, str, str]],
     asr_chars: Sequence[tuple[str, float, float]],
@@ -548,7 +602,9 @@ def align_to_lyrics(
         asr_index for asr_index, (unit, _, _) in enumerate(asr_chars) for _ in unit
     ]
     spans: list[tuple[float, float, float] | None] = [None] * len(lyric_units)
-    for lyric_char_index, asr_char_index in _lcs_char_matches(lyric_text, asr_text):
+    for lyric_char_index, asr_char_index in _anchored_matches(
+        _lcs_char_matches(lyric_text, asr_text)
+    ):
         unit_index = lyric_owners[lyric_char_index]
         _, start, end = asr_chars[asr_owners[asr_char_index]]
         previous = spans[unit_index]
