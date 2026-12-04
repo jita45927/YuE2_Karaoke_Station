@@ -192,6 +192,23 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response, sse_events(response)
 
+    @staticmethod
+    def _proposals(events):
+        """收集一轮对话里所有 tool.complete 携带的生成提案（去重前的原始提案）。"""
+        return [
+            event["output"]["proposal"]
+            for event in events
+            if event["type"] == "tool.complete"
+            and isinstance(event.get("output"), dict)
+            and event["output"].get("proposal")
+        ]
+
+    def _submit_proposal(self, proposal):
+        """模拟用户点击「开始生成」按钮：调用提交端点真正登记任务。"""
+        response = self.client.post("/api/assistant/generate", json={"proposal": proposal})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
     def test_discussion_cannot_generate_and_conversation_is_persistent(self):
         self.llm.rounds = [
             {"text": "可以先把副歌写得更克制。", "calls": [generation_call()]},
@@ -235,8 +252,10 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "任务已登记，等待云端处理。", "calls": []},
         ]
         _, events = self.chat("把星痕再次提交一次", request_id="resubmit-once")
-        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(len(self.jobs.list()), 0)
         self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self._submit_proposal(self._proposals(events)[0])
+        self.assertEqual(len(self.jobs.list()), 1)
         self.jobs.run_once()
         self.assertEqual(self.runninghub.submit_calls, 1)
 
@@ -250,14 +269,16 @@ class AssistantApiTests(unittest.TestCase):
         self.assertIn("只确认歌词", error["error"])
         self.assertIn("未提交", "".join(event.get("delta", "") for event in events))
 
-        # 用户明确确认后才允许登记任务
+        # 用户明确确认后，助手出提案；用户点击「开始生成」才登记任务
         self.llm.rounds = [
             {"text": "", "calls": [generation_call("call-after-confirm")]},
             {"text": "任务已登记。", "calls": []},
         ]
         _, events = self.chat("提交", request_id="lyrics-confirm")
-        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(len(self.jobs.list()), 0)
         self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self._submit_proposal(self._proposals(events)[0])
+        self.assertEqual(len(self.jobs.list()), 1)
 
     def test_lyrics_first_with_submit_command_still_waits_for_confirm(self):
         # 用户同一句既说“先出歌词”又带“生成吧”：本轮仍只出草稿，绝不提交
@@ -269,14 +290,16 @@ class AssistantApiTests(unittest.TestCase):
         error = next(event for event in events if event["type"] == "tool.error")
         self.assertIn("只确认歌词", error["error"])
 
-        # 下一轮用户单独确认后才允许登记
+        # 下一轮用户单独确认后，助手出提案；点击「开始生成」才登记
         self.llm.rounds = [
             {"text": "", "calls": [generation_call("call-after-confirm")]},
             {"text": "任务已登记。", "calls": []},
         ]
         _, events = self.chat("生成", request_id="lyrics-first-confirm")
-        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(len(self.jobs.list()), 0)
         self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self._submit_proposal(self._proposals(events)[0])
+        self.assertEqual(len(self.jobs.list()), 1)
 
     def test_explicit_generation_duplicate_tool_calls_submit_only_once(self):
         self.llm.rounds = [
@@ -290,15 +313,23 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "任务已登记，等待云端处理。", "calls": []},
         ]
         _, events = self.chat("开始生成一首《夜路》", request_id="explicit-once")
+        # 助手只出提案、不建任务；同轮两次不同参数调用各出一份提案，都不扣费
+        self.assertEqual(self.jobs.list(), [])
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        completed_tools = [event for event in events if event["type"] == "tool.complete"]
+        self.assertEqual(len(completed_tools), 2)
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 2)
+        self.assertEqual(proposals[0]["summary"]["title"], "夜路")
+        self.assertEqual(proposals[1]["summary"]["title"], "不应重复")
+        self.assertEqual(len([event for event in events if event["type"] == "generation.updated"]), 0)
+
+        # 用户点击「开始生成」后才登记一次任务
+        job = self._submit_proposal(self._proposals(events)[0])
         jobs = self.jobs.list()
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0].request.title, "夜路")
-        self.assertTrue(jobs[0].request_id.startswith("chat-"))
-        completed_tools = [event for event in events if event["type"] == "tool.complete"]
-        self.assertEqual(len(completed_tools), 2)
-        self.assertTrue(completed_tools[1]["output"]["deduplicated"])
-        self.assertEqual(len([event for event in events if event["type"] == "generation.updated"]), 1)
-
+        self.assertEqual(job["request"]["title"], "夜路")
         self.jobs.run_once()
         self.assertEqual(self.runninghub.submit_calls, 1)
         self.jobs.run_once()
@@ -532,17 +563,28 @@ class AssistantApiTests(unittest.TestCase):
         ]
         _, events = self.chat("把 my: song? 重新生成一版", request_id="regenerate-song")
 
+        # 助手只出重做提案、不登记；提案指向原歌曲，参数齐全
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["type"], "regenerate")
+        self.assertEqual(proposals[0]["song_id"], original.song_id)
+        self.assertEqual(
+            len([event for event in events if event["type"] == "generation.updated"]), 0
+        )
+
+        # 用户点击「开始生成」后才登记新版本
+        job = self._submit_proposal(proposals[0])
         jobs = self.jobs.list()
         self.assertEqual(len(jobs), 2)
         self.assertEqual(
-            sorted(job.request.title for job in jobs),
+            sorted(j.request.title for j in jobs),
             ["my: song?", "my: song? (2)"],
         )
-        regenerated = next(job for job in jobs if job.song_id != original.song_id)
+        regenerated = next(j for j in jobs if j.song_id != original.song_id)
         self.assertNotEqual(regenerated.request.seed, original.request.seed)
-        updated = [event for event in events if event["type"] == "generation.updated"]
-        self.assertTrue(updated)
-        self.assertEqual(updated[0]["job"]["request"]["title"], "my: song? (2)")
+        self.assertEqual(job["request"]["title"], "my: song? (2)")
         self.assertEqual(self.runninghub.submit_calls, 0)
 
     def test_regenerate_song_uses_confirmed_lyrics_and_fixed_duration(self):
@@ -574,17 +616,26 @@ class AssistantApiTests(unittest.TestCase):
         ]
         _, events = self.chat("把 my: song? 重新生成一版", request_id="regenerate-confirmed")
 
+        # 提案已带确认的新歌词 + 固定时长（无论模型传多少都固定 300 秒）
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertEqual(proposal["params"]["lyrics"], new_lyrics)
+        self.assertIn("128 BPM", proposal["params"]["style"])
+        self.assertEqual(proposal["params"]["duration_seconds"], 300)
+        self.assertEqual(proposal["summary"]["duration_seconds"], 300)
+        self.assertEqual(proposal["summary"]["bpm"], 128.0)
+        self.assertEqual(len(self.jobs.list()), 1)
+
+        # 点击提交后登记，实际任务参数与提案一致
+        self._submit_proposal(proposal)
         jobs = self.jobs.list()
         self.assertEqual(len(jobs), 2)
-        regenerated = next(job for job in jobs if job.song_id != original.song_id)
+        regenerated = next(j for j in jobs if j.song_id != original.song_id)
         self.assertEqual(regenerated.request.lyrics, new_lyrics)
         self.assertIn("128 BPM", regenerated.request.style)
-        # 完整优先：无论模型传多少，统一固定为 5 分钟上限
         self.assertEqual(regenerated.request.duration_seconds, 300)
         self.assertEqual(regenerated.request.title, "my: song? (2)")
-        completed = next(event for event in events if event["type"] == "tool.complete")
-        self.assertEqual(completed["output"]["applied"]["duration_seconds"], 300)
-        self.assertEqual(completed["output"]["applied"]["bpm"], 128.0)
 
     def _seed_song_lrc(self, song_id, body_lines):
         """直接给某首已完成歌曲写一份 LRC 文件，作为歌词来源。"""
@@ -634,9 +685,16 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "已按最新歌词登记。", "calls": []},
         ]
         _, events = self.chat("开始生成，用《归途》的歌词", request_id="gen-stale")
-        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
-        self.assertEqual(len(new_jobs), 1)
-        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), source_body)
+        # 助手只出提案、不登记；提案歌词已被自审校正为磁盘最新 LRC
+        self.assertEqual(
+            [j for j in self.jobs.list() if j.song_id != source.song_id], []
+        )
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertEqual(_body_lines(proposal["params"]["lyrics"]), source_body)
+        self.assertIn("[Verse]", proposal["params"]["lyrics"])
+        self.assertNotIn("旧的第一行", proposal["params"]["lyrics"])
         completed = next(e for e in events if e["type"] == "tool.complete")
         audit = completed["output"]["audit"]
         self.assertTrue(audit["checked"])
@@ -645,7 +703,11 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(audit["source_song"], "归途")
         self.assertEqual(audit["source_line_count"], 3)
         self.assertEqual(audit["submitted_line_count"], 3)
-        # 正文被替换为最新 LRC，段落标记保留
+        # 用户点击提交：再次自审后登记，歌词仍是最新 LRC（段落标记保留）
+        self._submit_proposal(proposal)
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), source_body)
         self.assertIn("[Verse]", new_jobs[0].request.lyrics)
         self.assertNotIn("旧的第一行", new_jobs[0].request.lyrics)
 
@@ -677,12 +739,65 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "已登记。", "calls": []},
         ]
         _, events = self.chat("开始生成，用《归途》的歌词", request_id="gen-match")
-        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
-        self.assertEqual(len(new_jobs), 1)
-        self.assertEqual(new_jobs[0].request.lyrics, matched)
+        # 助手只出提案、不登记；歌词与最新 LRC 一致，自审判定通过不改写
+        self.assertEqual(
+            [j for j in self.jobs.list() if j.song_id != source.song_id], []
+        )
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertEqual(proposal["params"]["lyrics"], matched)
         audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
         self.assertTrue(audit["body_matched"])
         self.assertFalse(audit["lyrics_corrected"])
+        # 点击提交后登记，歌词保持不变
+        self._submit_proposal(proposal)
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        self.assertEqual(new_jobs[0].request.lyrics, matched)
+
+    def test_click_submits_exactly_the_reviewed_params_without_reaudit(self):
+        # 点击「开始生成」= 直接按已展示参数提交：即使出提案后源歌曲 LRC 又变了，
+        # 提交的仍是用户看到的那版歌词，不会在点击时被静默改写。
+        source = self.create_ready_song()
+        shown_body = ["展示时第一行", "展示时第二行"]
+        self._seed_song_lrc(source.song_id, shown_body)
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "夜路",
+                            "style": "dream pop, 84 bpm",
+                            "lyrics": "[Verse]\n旧歌词",
+                            "lyrics_from_song": "归途",
+                            "cot": "full",
+                            "steps": 32,
+                            "cfg": 1.0,
+                            "seed": 9,
+                        },
+                        "call-wysiwyg",
+                    )
+                ],
+            },
+            {"text": "参数已就绪。", "calls": []},
+        ]
+        _, events = self.chat("开始生成，用《归途》的歌词", request_id="wysiwyg")
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertEqual(_body_lines(proposal["params"]["lyrics"]), shown_body)
+
+        # 用户看提案期间，源歌曲 LRC 被改成另一版
+        self._seed_song_lrc(source.song_id, ["点击后新第一行", "点击后新第二行"])
+
+        self._submit_proposal(proposal)
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        # 提交的是展示时的歌词，而不是点击时磁盘上的最新 LRC
+        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), shown_body)
 
     def test_generate_auto_detects_source_song_and_corrects(self):
         source = self.create_ready_song()
@@ -727,13 +842,23 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "已登记。", "calls": []},
         ]
         _, events = self.chat("生成", request_id="detect-turn-2", conversation_id=conversation_id)
-        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
-        self.assertEqual(len(new_jobs), 1)
-        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), source_body)
+        # 助手只出提案、不登记；提案从对话上下文自动识别来源歌并校正为最新 LRC
+        self.assertEqual(
+            [j for j in self.jobs.list() if j.song_id != source.song_id], []
+        )
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertEqual(_body_lines(proposal["params"]["lyrics"]), source_body)
         audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
         self.assertTrue(audit["checked"])
         self.assertTrue(audit["lyrics_corrected"])
         self.assertEqual(audit["source_song_id"], source.song_id)
+        # 点击提交：提案已带校正后歌词，登记的任务歌词一致
+        self._submit_proposal(proposal)
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), source_body)
 
     def test_regenerate_uses_lyrics_from_song_lrc(self):
         source = self.create_ready_song()  # 《归途》原任务歌词为默认两行
@@ -753,14 +878,23 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "已重新提交。", "calls": []},
         ]
         _, events = self.chat("跑吧，重新生成归途，用它现在最新的歌词", request_id="regen-src")
+        # 助手只出重做提案、不登记；提案歌词已被自审校正为最新 LRC
+        self.assertEqual(len(self.jobs.list()), 1)
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertEqual(_body_lines(proposal["params"]["lyrics"]), source_body)
+        self.assertEqual(proposal["params"]["duration_seconds"], 300)
+        audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
+        self.assertTrue(audit["checked"])
+        self.assertTrue(audit["lyrics_corrected"])
+        # 点击提交：再次自审后登记，歌词仍是最新 LRC
+        self._submit_proposal(proposal)
         jobs = self.jobs.list()
         self.assertEqual(len(jobs), 2)
         regenerated = next(j for j in jobs if j.song_id != source.song_id)
         self.assertEqual(_body_lines(regenerated.request.lyrics), source_body)
         self.assertEqual(regenerated.request.duration_seconds, 300)
-        audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
-        self.assertTrue(audit["checked"])
-        self.assertTrue(audit["lyrics_corrected"])
 
     def test_generate_lyrics_from_song_missing_blocks_submission(self):
         self.create_ready_song()
@@ -798,8 +932,10 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "任务已登记，等待云端处理。", "calls": []},
         ]
         _, events = self.chat("我只是想要一首歌，曲风歌词什么的随便", request_id="natural-song-request")
-        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(len(self.jobs.list()), 0)
         self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self._submit_proposal(self._proposals(events)[0])
+        self.assertEqual(len(self.jobs.list()), 1)
         self.jobs.run_once()
         self.assertEqual(self.runninghub.submit_calls, 1)
 
@@ -906,14 +1042,92 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "任务已登记。", "calls": []},
         ]
         _, events = self.chat("跑吧", request_id="confirm-run", conversation_id=conversation_id)
-        jobs = self.jobs.list()
-        self.assertEqual(len(jobs), 1)
+        # 助手只出提案、不登记；提案带「开始生成」按钮语义
+        self.assertEqual(len(self.jobs.list()), 0)
         self.assertFalse([event for event in events if event["type"] == "tool.error"])
         completed = next(event for event in events if event["type"] == "tool.complete")
-        self.assertEqual(completed["output"]["job"]["id"], jobs[0].id)
-        self.assertEqual(completed["output"]["job"]["status"], "queued")
-        self.assertEqual(completed["output"]["state"], "queued")
-        self.assertEqual(completed["output"]["summary"].count("夜路"), 1)
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["type"], "generate")
+        self.assertEqual(completed["output"]["state"], "confirmation_required")
+        self.assertEqual(proposals[0]["summary"]["title"], "夜路")
+        # 用户点击「开始生成」后才登记任务
+        job = self._submit_proposal(proposals[0])
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(job["id"], self.jobs.list()[0].id)
+        self.assertEqual(job["status"], "queued")
+
+    def test_submit_proposal_endpoint_validates_at_boundary_and_rejects_invalid(self):
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-submit-unit")]},
+            {"text": "参数已就绪。", "calls": []},
+        ]
+        _, events = self.chat("开始生成一首《夜路》", request_id="submit-unit")
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(len(self.jobs.list()), 0)
+
+        # 合法提交：重新校验后建任务，时长固定 300 秒
+        job = self._submit_proposal(proposals[0])
+        self.assertEqual(job["status"], "queued")
+        self.assertEqual(job["request"]["duration_seconds"], 300)
+        self.assertEqual(len(self.jobs.list()), 1)
+
+        # 缺少 params → 400，不新增任务
+        missing = self.client.post(
+            "/api/assistant/generate", json={"proposal": {"type": "generate"}}
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(len(self.jobs.list()), 1)
+
+        # 参数非法（steps 越界）→ 400，不新增任务
+        bad_params = dict(proposals[0])
+        bad_params["params"] = {**bad_params["params"], "steps": 999}
+        invalid = self.client.post(
+            "/api/assistant/generate", json={"proposal": bad_params}
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(len(self.jobs.list()), 1)
+
+        # 未知提案类型 → 400
+        unknown = self.client.post(
+            "/api/assistant/generate",
+            json={"proposal": {"type": "bogus", "params": {}}},
+        )
+        self.assertEqual(unknown.status_code, 400)
+        self.assertEqual(len(self.jobs.list()), 1)
+
+    def test_submit_proposal_clears_persisted_proposal_to_prevent_double_submit(self):
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-persist")]},
+            {"text": "参数已就绪。", "calls": []},
+        ]
+        response, events = self.chat("开始生成一首《夜路》", request_id="persist-submit")
+        conversation_id = response.headers["x-conversation-id"]
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+
+        # 未提交时，持久化记录里仍保留提案、没有任务号
+        stored = self.client.get(f"/api/assistant/conversations/{conversation_id}").json()
+        tool = stored["messages"][-1]["tools"][0]
+        self.assertIsNotNone(tool.get("proposal"))
+        self.assertIsNone(tool.get("job_id"))
+
+        # 带上 conversation_id + tool_call_id 提交后，提案被清除、任务被登记
+        submit = self.client.post(
+            "/api/assistant/generate",
+            json={
+                "proposal": proposals[0],
+                "conversation_id": conversation_id,
+                "tool_call_id": "call-persist",
+            },
+        )
+        self.assertEqual(submit.status_code, 200, submit.text)
+        stored = self.client.get(f"/api/assistant/conversations/{conversation_id}").json()
+        tool = stored["messages"][-1]["tools"][0]
+        self.assertIsNone(tool.get("proposal"))
+        self.assertEqual(tool.get("job_id"), submit.json()["id"])
+        self.assertEqual(tool.get("state"), "queued")
 
     def test_unconfirmed_short_affirmative_does_not_submit(self):
         for index, text in enumerate(("好", "可以")):
@@ -943,17 +1157,19 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "任务已登记。", "calls": []},
         ]
         _, events = self.chat("开始生成一首《夜路》", request_id="same-round-dedupe")
-        jobs = self.jobs.list()
-        self.assertEqual(len(jobs), 1)
+        # 助手只出提案、不建任务；同轮相同调用被缓存去重，不会产生多个任务
+        self.assertEqual(len(self.jobs.list()), 0)
         completed = [event for event in events if event["type"] == "tool.complete"]
         self.assertEqual(len(completed), 2)
-        self.assertEqual(completed[0]["output"]["job"]["id"], jobs[0].id)
-        self.assertEqual(completed[1]["output"]["job"]["id"], jobs[0].id)
         self.assertFalse(completed[0]["output"].get("deduplicated"))
         self.assertTrue(completed[1]["output"]["deduplicated"])
+        self.assertEqual(len(self._proposals(events)), 2)
         self.assertEqual(
-            len([event for event in events if event["type"] == "generation.updated"]), 1
+            len([event for event in events if event["type"] == "generation.updated"]), 0
         )
+        # 点击其中一份提案只登记一个任务
+        self._submit_proposal(self._proposals(events)[0])
+        self.assertEqual(len(self.jobs.list()), 1)
 
     def test_fabricated_task_number_gets_correction_and_is_persisted(self):
         self.llm.rounds = [

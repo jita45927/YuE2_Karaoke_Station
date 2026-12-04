@@ -6,6 +6,7 @@ import type {
   AssistantConversationSummary,
   AssistantSseEvent,
   GenerationJob,
+  GenerationProposal,
 } from './types.ts';
 
 async function baseUrl(override?: string): Promise<string> {
@@ -30,6 +31,23 @@ export async function fetchGenerationJobs(
   const response = await backendFetch(`${await baseUrl(override)}/api/generation/jobs`, { signal });
   if (!response.ok) throw await responseError(response, '任务状态读取失败');
   return (await response.json()) as GenerationJob[];
+}
+
+export async function submitGenerationProposal(
+  proposal: GenerationProposal,
+  options?: { override?: string; conversationId?: string | null; toolCallId?: string | null },
+): Promise<GenerationJob> {
+  const response = await backendFetch(`${await baseUrl(options?.override)}/api/assistant/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      proposal,
+      conversation_id: options?.conversationId ?? null,
+      tool_call_id: options?.toolCallId ?? null,
+    }),
+  });
+  if (!response.ok) throw await responseError(response, '生成任务提交失败');
+  return (await response.json()) as GenerationJob;
 }
 
 export async function fetchConversationSummaries(

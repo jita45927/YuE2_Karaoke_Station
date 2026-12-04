@@ -117,7 +117,7 @@ def _derive_summary(name: str, result: dict, ok: bool, state: str) -> str:
 
 def _derive_hint(name: str, result: dict, ok: bool, state: str) -> str:
     if state == "confirmation_required":
-        return "先向用户说明尚未提交，并给出确认词“跑吧 / 提交 / 开始生成”"
+        return "先向用户说明尚未提交，请其核对参数后点击「开始生成」按钮（也可回复确认词）"
     if not ok:
         return "如实说明失败原因，按提示修正后再说，不要原样立即重试"
     if name in {"generate_music", "regenerate_song"}:
@@ -506,28 +506,14 @@ def _audit_lyrics_payload(
     return audit, corrected
 
 
-def _generate(args: dict, ctx: ToolContext) -> dict:
-    if getattr(ctx, "lyrics_only", False):
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮只确认歌词，未提交生成；请先确认歌词，再明确说“提交”或“开始生成”",
-                "先把完整歌词和歌名给用户确认，等用户明确提交后再调用 generate_music",
-            )
-        )
-    if not ctx.explicit_generation:
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务",
-                "继续讨论方案；需要提交时请用户明确回复“提交”或“跑吧”",
-            )
-        )
-    if ctx.generation_job is not None:
-        return {
-            "ok": True,
-            "deduplicated": True,
-            "job": _dump(ctx.generation_job),
-            "note": "本轮明确指令已登记过任务，未重复提交",
-        }
+def _build_generation_payload(
+    args: dict, ctx: ToolContext
+) -> tuple[CreateGenerationJobRequest, dict]:
+    """校验生成参数并跑歌词来源自审，返回 (已校验请求体, 自审报告)。
+
+    本函数只准备数据，**不创建任何生成任务**，只在助手出「提案」（弹出按钮前）时调用。
+    用户点击「开始生成」时不再重跑本逻辑，而是直接按已展示的参数登记任务。
+    """
     if not isinstance(args.get("style"), str) or not args["style"].strip():
         raise ToolError("生成参数无效：style 必须是非空英文风格描述")
     payload = dict(args)
@@ -545,7 +531,7 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
     payload["duration_seconds"] = 300.0
 
     # 生成前自审：若用户要求沿用某首歌的歌词，强制核对其磁盘上最新 LRC，
-    # 传入歌词过旧/未修改时自动改用最新 LRC 歌词，再继续后续校验。
+    # 传入歌词过旧/未修改时自动改用最新 LRC 歌词。会从 payload 弹出 lyrics_from_song。
     audit, payload["lyrics"] = _audit_lyrics_payload(
         payload, ctx, str(payload.get("lyrics") or "")
     )
@@ -578,24 +564,65 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
             "请改为 cot=full 后重试。"
         )
 
-    payload["request_id"] = ctx.generation_request_id
+    payload.setdefault("request_id", ctx.generation_request_id)
     try:
         body = CreateGenerationJobRequest.model_validate(payload)
     except ValidationError as exc:
         raise ToolError(_validation_message(exc)) from exc
-    try:
-        job = ctx.jobs.create(body)
-    except Exception as exc:
-        raise ToolError(f"生成任务登记失败：{getattr(exc, 'detail', exc)}") from exc
-    ctx.generation_job = job
-    _emit_job(ctx, job)
-    base_note = "任务已登记并等待 RunningHub 提交；不要承诺已经生成完成，也不要重复提交"
+    return body, audit
+
+
+def _generate(args: dict, ctx: ToolContext) -> dict:
+    if getattr(ctx, "lyrics_only", False):
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮只确认歌词，未提交生成；请先确认歌词，再明确说“提交”或“开始生成”",
+                "先把完整歌词和歌名给用户确认，等用户明确提交后再调用 generate_music",
+            )
+        )
+    # 仍要求用户本轮有明确生成意图才出提案按钮：纯讨论（尤其“先不要开始”）不出按钮，
+    # 避免打扰。但本工具只返回提案、不建任务——真正登记发生在用户点击按钮之后。
+    if not ctx.explicit_generation:
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务",
+                "继续讨论方案；需要提交时请用户明确回复“提交”或“跑吧”",
+            )
+        )
+    body, audit = _build_generation_payload(args, ctx)
+    lyrics_str = str(body.lyrics or "")
+    body_lines = sum(
+        1 for line in lyrics_str.splitlines() if line.strip() and not line.strip().startswith("[")
+    )
+    params = body.model_dump(exclude={"request_id"})
+    # 保留 lyrics_from_song 作为提案来源标记；点击提交时会剥离，不再重新自审。
+    lyrics_from_song = args.get("lyrics_from_song")
+    if lyrics_from_song is not None:
+        params["lyrics_from_song"] = lyrics_from_song
+    summary = {
+        "title": body.title,
+        "style": body.style,
+        "lyrics_lines": body_lines,
+        "duration_seconds": body.duration_seconds,
+        "bpm": _guess_bpm_from_style(body.style),
+        "seed": body.seed,
+    }
+    base_note = (
+        "参数已就绪并通过自审，但尚未提交；请点击界面上的「开始生成」按钮确认后才会登记任务。"
+        "如需调整歌名、风格或歌词，直接告诉我，我会更新提案。"
+    )
     note = f"{audit['note']}；{base_note}" if audit.get("note") else base_note
     return {
         "ok": True,
-        "deduplicated": False,
-        "job": _dump(job),
+        "state": "confirmation_required",
         "audit": audit,
+        "proposal": {
+            "type": "generate",
+            "params": params,
+            "summary": summary,
+            "audit": audit,
+        },
+        "confirm_words": ["开始生成"],
         "note": note,
     }
 
@@ -801,21 +828,14 @@ def _song_info(args: dict, ctx: ToolContext) -> dict:
     }
 
 
-def _regenerate(args: dict, ctx: ToolContext) -> dict:
-    if getattr(ctx, "lyrics_only", False):
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮只确认歌词，未提交重新生成任务",
-                "先确认歌词，等用户明确要求重新生成后再调用 regenerate_song",
-            )
-        )
-    if not ctx.explicit_generation:
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮用户没有明确的重新生成指令，未提交任何付费任务",
-                "继续讨论；需要重做时请用户明确回复“提交”“跑吧”或“重新生成一版”",
-            )
-        )
+def _build_regenerate_overrides(
+    args: dict, ctx: ToolContext
+) -> tuple[Song, dict[str, Any], dict]:
+    """校验重做参数并跑歌词来源自审，返回 (源歌曲, overrides, 自审报告)。
+
+    只准备数据、不登记任务，只在助手出「提案」（弹出按钮前）时调用；用户点击提交时
+    直接按已展示的 overrides 登记，不再重跑本逻辑。
+    """
     song = _find_song(args.get("song"), _song_rows(ctx))
     overrides: dict[str, Any] = {}
     if args.get("style") is not None:
@@ -833,36 +853,64 @@ def _regenerate(args: dict, ctx: ToolContext) -> dict:
         overrides["lyrics"] = args["lyrics"]
     # 完整优先：固定用 RunningHub 上限 5 分钟（300 秒），歌词唱完会自然收尾
     overrides["duration_seconds"] = 300.0
+    return song, overrides, audit
 
-    try:
-        job = ctx.jobs.regenerate(song.id, overrides)
-    except JobNotFoundError as exc:
-        raise ToolError(
-            f"《{song.title}》没有生成任务记录，无法沿用原参数重新生成；可以按新歌重新提交"
-        ) from exc
-    except Exception as exc:
-        raise ToolError(f"重新生成失败：{getattr(exc, 'detail', exc)}") from exc
-    ctx.generation_job = job
-    _emit_job(ctx, job)
-    body_lines = sum(
-        1 for line in job.request.lyrics.splitlines() if line.strip() and not line.strip().startswith("[")
+
+def _regenerate(args: dict, ctx: ToolContext) -> dict:
+    if getattr(ctx, "lyrics_only", False):
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮只确认歌词，未提交重新生成任务",
+                "先确认歌词，等用户明确要求重新生成后再调用 regenerate_song",
+            )
+        )
+    # 仍要求明确生成意图才出提案按钮；本工具只返回提案、不登记任务。
+    if not ctx.explicit_generation:
+        raise ToolPermissionError(
+            _permission_result(
+                "本轮用户没有明确的重新生成指令，未提交任何付费任务",
+                "继续讨论；需要重做时请用户明确回复“提交”“跑吧”或“重新生成一版”",
+            )
+        )
+    # 本工具不再登记任务：只返回重做提案，由用户点击「开始生成」后才真正提交。
+    song, overrides, audit = _build_regenerate_overrides(args, ctx)
+    lyrics_lines = sum(
+        1 for line in str(overrides.get("lyrics") or "").splitlines()
+        if line.strip() and not line.strip().startswith("[")
     )
+    params = dict(overrides)
+    # 保留 lyrics_from_song 作为提案来源标记；点击提交时会剥离，不再重新自审。
+    lyrics_from_song = args.get("lyrics_from_song")
+    if lyrics_from_song is not None:
+        params["lyrics_from_song"] = lyrics_from_song
+    params["song"] = song.id
+    source_style = str(getattr(song, "style", "") or "")
+    summary = {
+        "title": song.title,
+        "song_id": song.id,
+        "style": overrides.get("style") or source_style,
+        "lyrics_lines": lyrics_lines,
+        "duration_seconds": overrides.get("duration_seconds"),
+        "bpm": _guess_bpm_from_style(str(overrides.get("style") or source_style)),
+    }
     base_note = (
-        f"已用新歌名《{job.request.title}》重新提交（{body_lines} 行歌词，"
-        f"{job.request.duration_seconds} 秒，BPM {_guess_bpm_from_style(job.request.style) or '未标注'}），"
-        "旧歌曲保持不变；新版本生成完成后会作为独立歌曲出现在曲库，不要和旧版本混为一首"
+        f"重做《{song.title}》的参数已就绪并通过自审，但尚未提交；"
+        "请点击界面上的「开始生成」按钮确认后才会登记任务。"
+        "新版本会作为独立歌曲出现在曲库，旧版本保持不变。"
     )
     note = f"{audit['note']}；{base_note}" if audit.get("note") else base_note
     return {
         "ok": True,
-        "job": _dump(job),
-        "title": job.request.title,
+        "state": "confirmation_required",
         "audit": audit,
-        "applied": {
-            "lyrics_lines": body_lines,
-            "duration_seconds": job.request.duration_seconds,
-            "bpm": _guess_bpm_from_style(job.request.style),
+        "proposal": {
+            "type": "regenerate",
+            "song_id": song.id,
+            "params": params,
+            "summary": summary,
+            "audit": audit,
         },
+        "confirm_words": ["开始生成"],
         "note": note,
     }
 

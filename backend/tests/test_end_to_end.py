@@ -119,11 +119,23 @@ class MockGenerationEndToEndTests(unittest.TestCase):
             {"text": "已登记，等待云端结果。", "calls": []},
         ]
         _, generated_events = self.chat("开始生成一首《夜路》", "generate-once")
+        # 助手只出提案、不登记；点击「开始生成」后才建任务
+        self.assertEqual(len(self.jobs.list()), 0)
+        proposals = [
+            event["output"]["proposal"]
+            for event in generated_events
+            if event["type"] == "tool.complete"
+            and isinstance(event.get("output"), dict)
+            and isinstance(event["output"].get("proposal"), dict)
+        ]
+        self.assertEqual(len(proposals), 2)
+        submit = self.client.post("/api/assistant/generate", json={"proposal": proposals[0]})
+        self.assertEqual(submit.status_code, 200, submit.text)
         self.assertEqual(len(self.jobs.list()), 1)
         job = self.jobs.list()[0]
         self.assertEqual(
             len([event for event in generated_events if event["type"] == "generation.updated"]),
-            1,
+            0,
         )
         songs = self.client.get("/api/songs").json()
         self.assertEqual(songs[0]["status"], "generating")

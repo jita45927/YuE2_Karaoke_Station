@@ -67,6 +67,24 @@ export interface GenerationJob {
   updated_at: ISODateTime;
 }
 
+export interface GenerationProposalSummary {
+  title?: string;
+  style?: string;
+  lyrics_lines?: number;
+  duration_seconds?: number;
+  bpm?: number;
+  seed?: number;
+  song_id?: string;
+}
+
+/** 助手 prepare 阶段产出的生成提案：参数已校验、自审通过，但尚未登记任务。 */
+export interface GenerationProposal {
+  type: 'generate' | 'regenerate';
+  params: Record<string, unknown>;
+  summary: GenerationProposalSummary;
+  audit?: Record<string, unknown>;
+}
+
 export interface LyricsLine {
   start_seconds: number;
   text: string;
@@ -179,6 +197,8 @@ export interface AssistantToolRecord {
   status: 'complete' | 'error';
   detail: string;
   job_id: string | null;
+  state?: string;
+  proposal?: GenerationProposal | null;
 }
 
 export interface AssistantConversationMessage {

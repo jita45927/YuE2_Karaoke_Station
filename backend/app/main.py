@@ -23,6 +23,12 @@ class ExportPayload(BaseModel):
     target_path: str
 
 
+class AssistantProposalRequest(BaseModel):
+    proposal: dict
+    conversation_id: str | None = None
+    tool_call_id: str | None = None
+
+
 from app.aligner_bridge import cuda_available
 from app.alignment_service import LyricsAlignmentService
 from app.alignment_setup import AlignmentSetupService
@@ -480,6 +486,26 @@ def create_app(
                 "X-Conversation-Id": prepared.conversation_id,
             },
         )
+
+    @application.post("/api/assistant/generate", response_model=GenerationJob)
+    def submit_assistant_proposal(body: AssistantProposalRequest) -> GenerationJob:
+        """用户在对话里点击「开始生成」后，按提案参数真正登记生成任务。
+
+        与 generate_music 工具共用同一套参数校验 + 歌词来源自审；此处不再经过大模型，
+        只有用户的按钮点击能触发。
+        """
+        try:
+            return assistant.submit_generation_proposal(
+                body.proposal,
+                conversation_id=body.conversation_id,
+                tool_call_id=body.tool_call_id,
+            )
+        except AssistantError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except JobNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail="源歌曲没有可重用的生成记录，无法重新生成"
+            ) from exc
 
     return application
 

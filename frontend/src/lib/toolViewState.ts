@@ -36,6 +36,7 @@ export interface ToolDisplayState {
   jobStatus: string;
   jobStatusLabel: string;
   jobTitle: string;
+  hasProposal: boolean;
 }
 
 export const JOB_STATUS_LABELS: Record<string, string> = {
@@ -197,6 +198,8 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
 
   const showJob = Boolean(jobId) && tone !== 'pending';
   const showHint = (tone === 'failure' || tone === 'pending') && hint && hint !== detail ? hint : '';
+  const hasProposal =
+    tone === 'pending' && body?.proposal !== undefined && body?.proposal !== null;
 
   return {
     tone,
@@ -209,5 +212,6 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
     jobStatus: showJob ? jobStatus : '',
     jobStatusLabel: showJob ? jobStatusLabel(jobStatus) : '',
     jobTitle: showJob ? jobTitle : '',
+    hasProposal,
   };
 }

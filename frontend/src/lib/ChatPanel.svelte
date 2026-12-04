@@ -5,6 +5,7 @@
     fetchConversationSummaries,
     fetchGenerationJobs,
     streamAssistantChat,
+    submitGenerationProposal,
   } from './assistantApi.ts';
   import { createStreamGuard } from './streamGuard.ts';
   import { describeToolState, type ToolDisplayState } from './toolViewState.ts';
@@ -15,6 +16,7 @@
     AssistantSseEvent,
     AssistantToolName,
     GenerationJob,
+    GenerationProposal,
   } from './types.ts';
 
   export let backendUrl = '';
@@ -31,6 +33,11 @@
     jobId: string | null;
     output?: unknown;
     errorDetail?: string;
+    state?: string;
+    proposal?: GenerationProposal | null;
+    submitted?: boolean;
+    submitting?: boolean;
+    superseded?: boolean;
   }
 
   interface MessageView {
@@ -169,6 +176,19 @@
     return typeof id === 'string' ? id : null;
   }
 
+  function outputState(output: unknown): string | undefined {
+    if (!output || typeof output !== 'object') return undefined;
+    const state = (output as Record<string, unknown>).state;
+    return typeof state === 'string' ? state : undefined;
+  }
+
+  function outputProposal(output: unknown): GenerationProposal | null {
+    if (!output || typeof output !== 'object') return null;
+    const proposal = (output as Record<string, unknown>).proposal;
+    if (!proposal || typeof proposal !== 'object') return null;
+    return proposal as GenerationProposal;
+  }
+
   // jobs 必须作为参数传入模板表达式，Svelte 才能跟踪到任务状态变化并重绘卡片
   function toolViewState(tool: ToolView, jobList: GenerationJob[]): ToolDisplayState {
     const liveJob = tool.jobId ? jobList.find((job) => job.id === tool.jobId) ?? null : null;
@@ -223,6 +243,8 @@
                   detail: outputDetail(event.output),
                   jobId: outputJobId(event.output),
                   output: event.output,
+                  state: outputState(event.output),
+                  proposal: outputProposal(event.output),
                   errorDetail: undefined,
                 }
               : tool,
@@ -242,6 +264,7 @@
                   detail: event.error,
                   errorDetail: event.error,
                   output: event.output,
+                  state: outputState(event.output),
                   jobId: outputJobId(event.output),
                 }
               : tool,
@@ -293,6 +316,9 @@
               status: t.status,
               detail: t.detail,
               jobId: t.job_id,
+              state: t.state,
+              proposal: t.proposal ?? null,
+              submitted: Boolean(t.job_id && t.proposal == null),
             }))
         : [],
     }));
@@ -398,11 +424,82 @@
     return `turn-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
+  /** 用户发起新一轮对话时，把尚未点击的旧提案标记为失效，避免误点旧参数。 */
+  function supersedePendingProposals(): void {
+    messages = messages.map((message) => ({
+      ...message,
+      tools: message.tools.map((tool) =>
+        tool.proposal && !tool.submitted ? { ...tool, superseded: true } : tool,
+      ),
+    }));
+  }
+
+  /** 用户点击「开始生成」：调用提交端点真正登记任务，并回写本地工具卡片状态。 */
+  async function submitProposal(toolId: string): Promise<void> {
+    const message = messages.find((item) => item.tools.some((tool) => tool.id === toolId));
+    const tool = message?.tools.find((item) => item.id === toolId);
+    if (!message || !tool?.proposal || tool.submitted || tool.submitting || tool.superseded) return;
+    updateAssistant(message.id, (item) => ({
+      ...item,
+      tools: item.tools.map((t) => (t.id === toolId ? { ...t, submitting: true } : t)),
+    }));
+    try {
+      const job = await submitGenerationProposal(tool.proposal, {
+        override: backendUrl,
+        conversationId: conversationId,
+        toolCallId: toolId,
+      });
+      updateAssistant(message.id, (item) => ({
+        ...item,
+        tools: item.tools.map((t) =>
+          t.id === toolId
+            ? {
+                ...t,
+                submitted: true,
+                submitting: false,
+                superseded: false,
+                jobId: job.id,
+                proposal: null,
+                state: job.status,
+                output: {
+                  ok: true,
+                  state: job.status,
+                  job: {
+                    id: job.id,
+                    status: job.status,
+                    status_message: job.status_message,
+                    title: job.request.title,
+                    song_title: job.request.title,
+                  },
+                },
+              }
+            : t,
+        ),
+      }));
+      void refreshJobsNow(true);
+    } catch (error) {
+      updateAssistant(message.id, (item) => ({
+        ...item,
+        tools: item.tools.map((t) =>
+          t.id === toolId
+            ? {
+                ...t,
+                submitting: false,
+                errorDetail: error instanceof Error ? error.message : '提交失败',
+              }
+            : t,
+        ),
+      }));
+      errorMessage = error instanceof Error ? error.message : '生成任务提交失败';
+    }
+  }
+
   async function send(): Promise<void> {
     const text = draft.trim();
     if (!text || busy) return;
     draft = '';
     errorMessage = '';
+    supersedePendingProposals();
     messages = [...messages, localMessage('user', text, `user-${requestId()}`)];
     // 主动发送新消息时恢复跟随最新内容
     stickToBottom = true;
@@ -526,7 +623,7 @@
       <div class="chat-empty welcome">
         <span class="welcome-mark" aria-hidden="true">Y</span>
         <h2>从一句灵感开始</h2>
-        <p>一个画面、一种心情，或一段想唱的话。<br />先聊创作方案，明确说“生成”后才会提交 API 任务。</p>
+        <p>一个画面、一种心情，或一段想唱的话。<br />先聊创作方案；明确说“生成”后我会给出参数，点「开始生成」才会提交任务。</p>
         <div class="suggestions">
           <span>写一首关于深夜归途的流行歌</span>
           <span>把这段回忆变成温柔的民谣</span>
@@ -566,6 +663,38 @@
                 {#if view.confirmWords.length > 0}
                   <p class="tool-confirm">可用确认词：{view.confirmWords.join('、')}</p>
                 {/if}
+                {#if tool.proposal && !tool.submitted}
+                  <div class="proposal-card" class:proposal-superseded={tool.superseded}>
+                    <dl class="proposal-summary">
+                      {#if tool.proposal.summary.title}
+                        <div><dt>歌名</dt><dd>《{tool.proposal.summary.title}》</dd></div>
+                      {/if}
+                      {#if tool.proposal.summary.style}
+                        <div><dt>风格</dt><dd>{tool.proposal.summary.style}</dd></div>
+                      {/if}
+                      {#if tool.proposal.summary.lyrics_lines != null}
+                        <div><dt>歌词</dt><dd>{tool.proposal.summary.lyrics_lines} 行</dd></div>
+                      {/if}
+                      {#if tool.proposal.summary.duration_seconds != null}
+                        <div><dt>时长</dt><dd>{tool.proposal.summary.duration_seconds} 秒</dd></div>
+                      {/if}
+                      {#if tool.proposal.summary.bpm != null}
+                        <div><dt>BPM</dt><dd>{tool.proposal.summary.bpm}</dd></div>
+                      {/if}
+                    </dl>
+                    <button
+                      type="button"
+                      class="proposal-submit"
+                      disabled={tool.submitting || tool.superseded}
+                      on:click={() => void submitProposal(tool.id)}
+                    >
+                      {#if tool.submitting}提交中…{:else if tool.superseded}对话已更新{:else}开始生成{/if}
+                    </button>
+                    {#if tool.errorDetail}
+                      <p class="proposal-error">{tool.errorDetail}</p>
+                    {/if}
+                  </div>
+                {/if}
               </div>
             {/each}
           </div>
@@ -587,7 +716,7 @@
       disabled={busy}
       maxlength="20000"
       rows="3"
-      placeholder="描述你的音乐灵感；明确说“生成 / 开始 / 来一版”才会提交…"
+      placeholder="描述你的音乐灵感；明确说“生成 / 开始 / 来一版”后，确认参数并点「开始生成」…"
     ></textarea>
     <div class="composer-footer">
       <span><i></i> 仅 RunningHub API 音乐生成</span>
@@ -600,7 +729,7 @@
       </button>
     </div>
   </form>
-  <p class="composer-note">普通讨论不会生成；每次明确指令只提交一次</p>
+  <p class="composer-note">普通讨论不会生成；确认参数并点击「开始生成」才会提交</p>
 </div>
 
 <style>
@@ -648,6 +777,15 @@
   .tool-row.tool-error .tool-hint { color: #d09aa1; }
   .tool-row.tool-pending { border-left-color: rgba(214, 170, 80, .55); background: rgba(214, 170, 80, .05); }
   .tool-row.tool-pending .tool-status { color: #d9c48b; }
+  .proposal-card { grid-column: 1 / -1; margin-top: 7px; padding: 9px 10px; border: 1px solid rgba(214, 170, 80, .28); border-radius: 9px; background: rgba(214, 170, 80, .05); }
+  .proposal-card.proposal-superseded { opacity: .55; border-color: rgba(255,255,255,.08); background: rgba(255,255,255,.015); }
+  .proposal-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 5px 14px; margin: 0 0 9px; }
+  .proposal-summary > div { display: flex; flex-direction: column; gap: 1px; }
+  .proposal-summary dt { color: #7a7a6a; font-size: 9px; }
+  .proposal-summary dd { margin: 0; color: #cfcbbf; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+  .proposal-submit { padding: 7px 16px; border: 0; border-radius: 8px; color: var(--accent-contrast); background: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; }
+  .proposal-submit:disabled { color: #8a8a92; background: #2b2b32; cursor: default; }
+  .proposal-error { margin: 7px 0 0; color: #c88d94; font-size: 10px; line-height: 1.5; }
   .chat-error { flex: 0 0 auto; margin-bottom: 8px; padding: 8px 10px; border: 1px solid rgba(188,129,136,.16); border-radius: 7px; color: #c88d94; font-size: 10px; line-height: 1.5; background: rgba(188,129,136,.05); }
   .chat-composer { flex: 0 0 auto; padding: 12px 13px 10px; border: 1px solid #303038; border-radius: 13px; background: #1b1b21; box-shadow: 0 8px 28px rgba(0,0,0,.14); }
   textarea { width: 100%; resize: none; border: 0; outline: 0; color: #ddd; background: transparent; font-size: 12px; line-height: 1.6; }

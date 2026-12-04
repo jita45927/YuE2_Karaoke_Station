@@ -207,6 +207,45 @@ class ConversationStore:
             self._update_index_locked(conversation)
             return conversation
 
+    def mark_tool_submitted(
+        self,
+        conversation_id: str,
+        tool_call_id: str,
+        *,
+        job_id: str,
+        job_status: str,
+        detail: str,
+    ) -> None:
+        """用户点击「开始生成」后回写工具记录：清掉提案、登记任务，避免刷新后重复提交。"""
+        with self._lock:
+            conversation = self.get(conversation_id)
+            if conversation is None:
+                return
+            messages = conversation.get("messages")
+            if not isinstance(messages, list):
+                return
+            changed = False
+            for message in messages:
+                if not isinstance(message, dict):
+                    continue
+                tools = message.get("tools")
+                if not isinstance(tools, list):
+                    continue
+                for tool in tools:
+                    if isinstance(tool, dict) and tool.get("tool_call_id") == tool_call_id:
+                        tool["job_id"] = job_id
+                        tool["state"] = job_status
+                        tool["detail"] = detail
+                        tool.pop("proposal", None)
+                        changed = True
+            if not changed:
+                return
+            conversation["updated_at"] = utc_now()
+            path = self._path(conversation_id)
+            assert path is not None
+            self._write(path, conversation)
+            self._update_index_locked(conversation)
+
     def delete(self, conversation_id: str) -> bool:
         """删除单个会话。返回是否成功删除。"""
         if not _ID.fullmatch(conversation_id):

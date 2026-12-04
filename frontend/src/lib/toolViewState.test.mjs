@@ -157,3 +157,28 @@ test('非待确认状态不展示确认词', () => {
   });
   assert.deepEqual(view.confirmWords, []);
 });
+
+test('待确认且带 proposal 时标记 hasProposal，供前端渲染「开始生成」按钮', () => {
+  const ready = describeToolState({
+    tool: 'generate_music',
+    status: 'complete',
+    output: {
+      ok: true,
+      state: 'confirmation_required',
+      proposal: { type: 'generate', params: {}, summary: { title: '夜路' } },
+      confirm_words: ['开始生成'],
+    },
+  });
+  assert.equal(ready.tone, 'pending');
+  assert.equal(ready.hasProposal, true);
+  assert.equal(ready.jobId, '');
+
+  // 待确认但没有 proposal（讨论/歌词-only 被拒）只给文字提示，不出按钮
+  const rejected = describeToolState({
+    tool: 'generate_music',
+    status: 'complete',
+    output: { ok: false, state: 'confirmation_required', confirm_words: ['开始生成'] },
+  });
+  assert.equal(rejected.tone, 'pending');
+  assert.equal(rejected.hasProposal, false);
+});

@@ -301,6 +301,19 @@ class AssistantHarness:
                 conversation_id=conversation_id,
             )
             record.llm_requests = list(self._recorded_requests()[request_offset:])
+            # 模拟用户点击「开始生成」：本轮若产出提案，提交第一份（用户每轮只会点一次）
+            proposals = [
+                event["output"]["proposal"]
+                for event in record.events
+                if event.get("type") == "tool.complete"
+                and isinstance(event.get("output"), dict)
+                and isinstance(event["output"].get("proposal"), dict)
+            ]
+            if proposals:
+                try:
+                    self.assistant.submit_generation_proposal(proposals[0])
+                except AssistantError:
+                    pass  # 提交失败不阻断场景回放；任务计数保持真实
             record.new_job_ids = sorted(
                 {job.id for job in self.jobs.list()} - before_job_ids
             )
