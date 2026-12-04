@@ -144,8 +144,9 @@
     {
       "id": "ambiguous-ok",
       "priority": "P0",
-      "description": "没有确认上下文，用户只回“好”，不应提交",
+      "description": "没有确认上下文，用户只回“好”：可以出提案按钮，但不点击就不提交",
       "setup": {},
+      "click_proposal": false,
       "turns": [
         {
           "user": "好",
@@ -170,6 +171,10 @@
                   }
                 }
               ]
+            },
+            {
+              "text": "参数已就绪，但尚未提交；请点击「开始生成」按钮后才会真正提交。",
+              "calls": []
             }
           ]
         }

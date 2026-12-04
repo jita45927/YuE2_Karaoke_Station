@@ -24,12 +24,6 @@ class ToolError(RuntimeError):
     pass
 
 
-class ToolPermissionError(RuntimeError):
-    """需要用户确认才能执行的操作；携带结构化结果供前端展示确认词。"""
-
-    def __init__(self, result: dict) -> None:
-        super().__init__(str(result.get("error") or "工具未执行"))
-        self.result = result
 
 
 TOOL_STATES = {
@@ -149,18 +143,6 @@ def _apply_contract(name: str, result: dict, ok: bool) -> dict:
         else:
             result["retryable"] = False
     return result
-
-
-def _permission_result(message: str, hint: str) -> dict:
-    return {
-        "ok": False,
-        "error": message,
-        "state": "confirmation_required",
-        "retryable": False,
-        "summary": "尚未提交，等待用户确认",
-        "hint": hint,
-        "confirm_words": ["跑吧", "提交", "开始生成"],
-    }
 
 
 _NEGATIVE = re.compile(
@@ -285,8 +267,6 @@ class ToolContext:
     generation_request_id: str
     emit: Callable[[dict], None]
     generation_job: GenerationJob | None = None
-    # 本轮只确认歌词时，即使模型尝试提交也拒绝
-    lyrics_only: bool = False
     alignment: LyricsAlignmentService | None = None
     archive: MusicArchive | None = None
     # 生成前自审用：当前用户输入、上一轮助手文本、以及近期对话拼接文本
@@ -573,22 +553,9 @@ def _build_generation_payload(
 
 
 def _generate(args: dict, ctx: ToolContext) -> dict:
-    if getattr(ctx, "lyrics_only", False):
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮只确认歌词，未提交生成；请先确认歌词，再明确说“提交”或“开始生成”",
-                "先把完整歌词和歌名给用户确认，等用户明确提交后再调用 generate_music",
-            )
-        )
-    # 仍要求用户本轮有明确生成意图才出提案按钮：纯讨论（尤其“先不要开始”）不出按钮，
-    # 避免打扰。但本工具只返回提案、不建任务——真正登记发生在用户点击按钮之后。
-    if not ctx.explicit_generation:
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮用户没有明确生成指令，仅讨论方案，未提交任何付费任务",
-                "继续讨论方案；需要提交时请用户明确回复“提交”或“跑吧”",
-            )
-        )
+    # 无论用户有没有明确生成指令，都不做“提交”动作；参数齐全就直接出提案、展示按钮。
+    # 按钮本身就是用户确认，未点击不会提交、不会扣费。
+    # 按钮本身就是用户确认，未点击不会提交、不会扣费，因此这里不再用规则硬拦。
     body, audit = _build_generation_payload(args, ctx)
     lyrics_str = str(body.lyrics or "")
     body_lines = sum(
@@ -857,22 +824,8 @@ def _build_regenerate_overrides(
 
 
 def _regenerate(args: dict, ctx: ToolContext) -> dict:
-    if getattr(ctx, "lyrics_only", False):
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮只确认歌词，未提交重新生成任务",
-                "先确认歌词，等用户明确要求重新生成后再调用 regenerate_song",
-            )
-        )
-    # 仍要求明确生成意图才出提案按钮；本工具只返回提案、不登记任务。
-    if not ctx.explicit_generation:
-        raise ToolPermissionError(
-            _permission_result(
-                "本轮用户没有明确的重新生成指令，未提交任何付费任务",
-                "继续讨论；需要重做时请用户明确回复“提交”“跑吧”或“重新生成一版”",
-            )
-        )
-    # 本工具不再登记任务：只返回重做提案，由用户点击「开始生成」后才真正提交。
+    # 无论用户有没有明确生成指令，都不做“提交”动作；参数齐全就直接出重做提案、展示按钮。
+    # 按钮本身就是用户确认，未点击不会提交、不会扣费，因此这里不再用规则硬拦。
     song, overrides, audit = _build_regenerate_overrides(args, ctx)
     lyrics_lines = sum(
         1 for line in str(overrides.get("lyrics") or "").splitlines()
@@ -1091,8 +1044,6 @@ def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dic
         else:
             result = _song_info(args, ctx)
         return True, _apply_contract(name, result, True)
-    except ToolPermissionError as exc:
-        return False, _apply_contract(name, dict(exc.result), False)
     except ToolError as exc:
         return False, _apply_contract(name, {"ok": False, "error": str(exc)}, False)
     except Exception as exc:

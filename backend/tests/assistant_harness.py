@@ -286,6 +286,8 @@ class AssistantHarness:
             conversation_id = self._seed_history(history_rounds)
 
         baseline_job_ids = {job.id for job in self.jobs.list()}
+        # 默认模拟用户点击提案；需要验证“只出按钮、不点击”的场景可显式关闭
+        click_proposal = bool(scenario.get("click_proposal", True))
         records: list[TurnRecord] = []
         for index, turn in enumerate(scenario.get("turns") or []):
             reset = getattr(self.llm, "reset", None)
@@ -309,7 +311,7 @@ class AssistantHarness:
                 and isinstance(event.get("output"), dict)
                 and isinstance(event["output"].get("proposal"), dict)
             ]
-            if proposals:
+            if proposals and click_proposal:
                 try:
                     self.assistant.submit_generation_proposal(proposals[0])
                 except AssistantError:

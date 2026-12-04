@@ -209,25 +209,26 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def test_discussion_cannot_generate_and_conversation_is_persistent(self):
+    def test_discussion_call_only_shows_proposal_without_submitting(self):
         self.llm.rounds = [
-            {"text": "可以先把副歌写得更克制。", "calls": [generation_call()]},
-            {"text": "不应再次请求模型。", "calls": [generation_call("duplicate-call")]},
+            {
+                "text": "可以先把副歌写得更克制。",
+                "calls": [generation_call(), generation_call("duplicate-call")],
+            },
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
         ]
         response, events = self.chat("讨论一下如何生成民谣，先不要开始")
         self.assertEqual(self.jobs.list(), [])
         self.assertEqual(self.runninghub.submit_calls, 0)
-        errors = [event for event in events if event["type"] == "tool.error"]
-        self.assertEqual(len(errors), 1)
-        self.assertIn("没有明确生成指令", errors[0]["error"])
-        self.assertEqual(len(self.llm.requests), 1)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self.assertTrue(self._proposals(events))
+        self.assertEqual(len(self.llm.requests), 2)
         self.assertEqual(events[-1]["type"], "message.complete")
 
         conversation_id = response.headers["x-conversation-id"]
         stored = self.client.get(f"/api/assistant/conversations/{conversation_id}").json()
         self.assertEqual([message["role"] for message in stored["messages"]], ["user", "assistant"])
-        self.assertIn("操作未完成", stored["messages"][-1]["content"])
-        self.assertNotIn("不应再次请求模型", stored["messages"][-1]["content"])
+        self.assertIn("参数已就绪，请点击「开始生成」", stored["messages"][-1]["content"])
         self.assertEqual(self.client.get("/api/assistant/conversations").json()["conversations"][0]["id"], conversation_id)
 
     def test_lyrics_draft_request_does_not_submit(self):
@@ -259,15 +260,16 @@ class AssistantApiTests(unittest.TestCase):
         self.jobs.run_once()
         self.assertEqual(self.runninghub.submit_calls, 1)
 
-    def test_lyrics_draft_cannot_generate_in_same_turn(self):
+    def test_lyrics_draft_can_show_proposal_without_submitting(self):
         self.llm.rounds = [
             {"text": "[Verse]\n路灯陪着晚归的人", "calls": [generation_call("call-draft")]},
+            {"text": "参数已就绪，确认歌词后点「开始生成」。", "calls": []},
         ]
         _, events = self.chat("先写段词", request_id="lyrics-gate")
         self.assertEqual(self.jobs.list(), [])
-        error = next(event for event in events if event["type"] == "tool.error")
-        self.assertIn("只确认歌词", error["error"])
-        self.assertIn("未提交", "".join(event.get("delta", "") for event in events))
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self.assertEqual(len(self._proposals(events)), 1)
 
         # 用户明确确认后，助手出提案；用户点击「开始生成」才登记任务
         self.llm.rounds = [
@@ -280,15 +282,17 @@ class AssistantApiTests(unittest.TestCase):
         self._submit_proposal(self._proposals(events)[0])
         self.assertEqual(len(self.jobs.list()), 1)
 
-    def test_lyrics_first_with_submit_command_still_waits_for_confirm(self):
-        # 用户同一句既说“先出歌词”又带“生成吧”：本轮仍只出草稿，绝不提交
+    def test_lyrics_first_with_submit_command_shows_proposal_without_submitting(self):
+        # 同一句既说“先出歌词”又带“生成吧”：可以先给歌词并出提案，但不点击就不提交
         self.llm.rounds = [
             {"text": "[Verse]\n先出这版歌词", "calls": [generation_call("call-draft")]},
+            {"text": "歌词和参数已就绪，点「开始生成」才会提交。", "calls": []},
         ]
         _, events = self.chat("先出歌词，生成吧", request_id="lyrics-first-gate")
         self.assertEqual(self.jobs.list(), [])
-        error = next(event for event in events if event["type"] == "tool.error")
-        self.assertIn("只确认歌词", error["error"])
+        self.assertEqual(self.runninghub.submit_calls, 0)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+        self.assertEqual(len(self._proposals(events)), 1)
 
         # 下一轮用户单独确认后，助手出提案；点击「开始生成」才登记
         self.llm.rounds = [
@@ -1175,21 +1179,22 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(tool.get("job_id"), submit.json()["id"])
         self.assertEqual(tool.get("state"), "queued")
 
-    def test_unconfirmed_short_affirmative_does_not_submit(self):
+    def test_unconfirmed_short_affirmative_only_shows_proposal(self):
         for index, text in enumerate(("好", "可以")):
             with self.subTest(text=text):
                 self.llm.rounds = [
                     {"text": "", "calls": [generation_call(f"call-{index}")]},
+                    {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
                 ]
                 _, events = self.chat(text, request_id=f"short-{index}")
                 self.assertEqual(self.jobs.list(), [])
                 self.assertEqual(self.runninghub.submit_calls, 0)
-                errors = [event for event in events if event["type"] == "tool.error"]
-                self.assertEqual(len(errors), 1)
-                self.assertIn("没有明确生成指令", errors[0]["error"])
-                self.assertEqual(errors[0]["output"]["state"], "confirmation_required")
-                self.assertFalse(errors[0]["output"]["retryable"])
-                self.assertIn("跑吧", errors[0]["output"]["confirm_words"])
+                self.assertFalse([event for event in events if event["type"] == "tool.error"])
+                proposals = self._proposals(events)
+                self.assertEqual(len(proposals), 1)
+                self.assertEqual(proposals[0]["type"], "generate")
+                completed = [event for event in events if event["type"] == "tool.complete"]
+                self.assertIn("开始生成", completed[0]["output"]["confirm_words"])
 
     def test_identical_generate_calls_in_one_round_are_deduplicated(self):
         self.llm.rounds = [
