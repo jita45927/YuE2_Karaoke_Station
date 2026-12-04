@@ -960,8 +960,46 @@ def _lrc_file(ctx: ToolContext, song: Song) -> Path:
     return target / Path(audio_name).with_suffix(".lrc")
 
 
+def _original_lyrics_text(ctx: ToolContext, song: Song) -> str:
+    """读取生成时提交的原始歌词（lyrics.txt，回退 request.json），只有正文、无时间戳。"""
+    if ctx.archive is None:
+        raise ToolError("当前版本未启用本地曲库读取能力")
+    if song.status != "ready":
+        raise ToolError(f"《{song.title}》尚未生成完成，暂时无法读取原始歌词")
+    target = ctx.archive.song_dir(song.id)
+    lyrics_path = target / "lyrics.txt"
+    try:
+        if lyrics_path.is_file():
+            return lyrics_path.read_text(encoding="utf-8")
+        request_path = target / "request.json"
+        if request_path.is_file():
+            data = json.loads(request_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("lyrics"), str):
+                return data["lyrics"]
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"读取《{song.title}》原始歌词失败：{exc}") from exc
+    raise ToolError(f"《{song.title}》没有原始歌词文件")
+
+
 def _get_lrc(args: dict, ctx: ToolContext) -> dict:
     song = _find_song(args.get("song"), _song_rows(ctx))
+    source = str(args.get("source") or "current").strip().lower()
+    if source not in {"current", "original"}:
+        raise ToolError("source 只能是 current 或 original")
+    if source == "original":
+        text = _original_lyrics_text(ctx, song)
+        return {
+            "ok": True,
+            "song": _dump(song),
+            "source": "original",
+            "lyrics": text,
+            "line_count": len([line for line in text.splitlines() if line.strip()]),
+            "note": (
+                "original 是生成时提交的原始歌词，只有正文、没有时间戳；"
+                "手动改词、插入删除、重新对齐都不会改变它。"
+                "如需改回原歌词，请按当前 LRC 的时间轴对齐后再用 update_song_lrc 写回。"
+            ),
+        }
     path = _lrc_file(ctx, song)
     try:
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -970,6 +1008,7 @@ def _get_lrc(args: dict, ctx: ToolContext) -> dict:
     return {
         "ok": True,
         "song": _dump(song),
+        "source": "current",
         "lrc": text,
         "line_count": len([line for line in text.splitlines() if line.strip()]),
         "note": "lrc 为空表示还没有歌词文件；修改时保持 [mm:ss.xx] 时间戳格式",

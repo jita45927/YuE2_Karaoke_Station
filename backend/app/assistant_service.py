@@ -71,7 +71,7 @@ PROMPT_TOOL_CONTRACT = """【工具契约】
 - stop_playback：停止用 stop_playback。
 - get_song_info：歌曲信息用 get_song_info（带 generation 字段显示最近任务）。
 - retry_lyrics_alignment：歌词对齐失败，或用户要求重新计算/重新对齐某首歌的歌词时，用 retry_lyrics_alignment（song 传歌名、歌曲 ID 或第几首）；它只重跑本地对齐，不提交 RunningHub、不产生费用，但执行中不能说已完成，要按返回的真实状态回答。
-- get_song_lrc / update_song_lrc：用户要求查看或修改歌词文件（LRC）时，先 get_song_lrc 读取原文，再按用户要求用 update_song_lrc 写回，不要捏造未提供的时间戳。
+- get_song_lrc / update_song_lrc：查看或修改当前歌词（LRC）时，先 get_song_lrc（默认 source=current）读取原文，再按用户要求用 update_song_lrc 写回，不要捏造未提供的时间戳；用户说“原歌词/原始歌词/旧歌词”时，用 get_song_lrc 的 source=original 读取生成时的原始歌词正文（无时间戳）。
 对话框里出现《歌名》（歌曲 ID：xxx）是用户引用的歌曲上下文，需要查询、播放或重算该歌时直接使用其中的 ID，不要猜测。
 工具结果中 state=confirmation_required 且带 proposal 表示提案已就绪、前端已渲染「开始生成」按钮，此时让用户核对参数后点击按钮，不要声称已提交/已生成；state=queued 表示任务已登记等待提交；state=running 表示云端生成中。同一轮内同一工具、同一参数只使用第一次返回的结果，不要重复调用。"""
 
@@ -99,6 +99,13 @@ PROMPT_PRE_SUBMIT_AUDIT = """【提交前强制自审】
 3. duration_seconds 一律强制为 300，不论你传什么值。
 4. 如果 lyrics_from_song 指定的歌找不到或读不到 LRC，提案会被拦下并报错，此时先 get_song_lrc 核对，不要换一份旧歌词出提案。
 5. 没有引用来源歌曲时，audit 会注明“按传入歌词生成”，此时你传入的 lyrics 必须就是和用户最后确认的那一版，不得复用历史对话里的旧歌词。"""
+
+PROMPT_LYRICS_TERMS = """【歌词用词约定】（仅在用户已指定某首已生成歌曲时生效）
+前提：用户通过歌名、歌曲 ID 或引用指定了曲库里某一首**已经生成完成**的歌曲。此时按以下含义理解用户对歌词的说法：
+- “原歌词”“原始歌词”“旧歌词”：指这首歌生成时提交的原始歌词，保存在 .lrc 和 manifest.json 之外的文件里（lyrics.txt / request.json）。手动改词、插入删除、重新对齐都不会改写它。
+- “当前歌词”“现在的歌词”“目前的歌词”“显示的歌词”：指这首歌当前显示和生效的歌词，即 .lrc 文件与 manifest.json 里记录的歌词，可能已被手动修改或重新对齐。
+- get_song_lrc 的 source 参数：current（默认）读当前显示的 LRC（.lrc，带时间戳）；original 读生成时提交的原始歌词（lyrics.txt，只有正文、无时间戳）。不要把当前 LRC 冒充原歌词，也不要凭记忆编造原歌词。用户要“改回原歌词/还原原始歌词”时，先用 source=original 读取原歌词正文，再按当前 LRC 的时间轴对齐后用 update_song_lrc 写回；原歌词没有时间戳，不要直接写进 LRC。
+注意：讨论中尚未生成的歌曲不适用本约定，那里的“原歌词/旧歌词/当前歌词”只表示对话里的版本先后，按上下文理解。"""
 
 PROMPT_INSTRUMENTAL_RULES = """▌纯器乐才需要写空 lyrics 带段落标记：
 只有用户明确要求"纯器乐 / instrumental / 纯音乐 / 无人声"时，lyrics 才应该只写段落标记模板不写正文歌词。模板示例：
@@ -143,6 +150,7 @@ API_ONLY_PROMPT = "\n\n".join(
         PROMPT_TOOL_CONTRACT,
         PROMPT_DURATION_RULES,
         PROMPT_PRE_SUBMIT_AUDIT,
+        PROMPT_LYRICS_TERMS,
         PROMPT_INSTRUMENTAL_RULES,
         PROMPT_COT_RULES,
         PROMPT_GENERATION_STATE_MACHINE,

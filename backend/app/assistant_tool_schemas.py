@@ -181,13 +181,20 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_song_lrc",
             "description": (
-                "读取指定歌曲当前的 LRC 歌词文本与歌词状态。"
-                "用户要求查看、修改、修正歌词时间轴，或询问歌词为何是估算时先调用。"
+                "读取指定歌曲的歌词文本与歌词状态。source=current（默认）返回当前显示的 LRC（.lrc，带时间戳）；"
+                "source=original 返回生成时提交的原始歌词（lyrics.txt，只有正文、无时间戳）。"
+                "用户要求查看、修改、修正歌词时间轴，或询问歌词为何是估算时先用 current；"
+                "用户说“原歌词/原始歌词/旧歌词”时用 original。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
+                    "source": {
+                        "type": "string",
+                        "enum": ["current", "original"],
+                        "description": "current=当前显示的 LRC（默认）；original=生成时提交的原始歌词",
+                    },
                 },
                 "required": ["song"],
                 "additionalProperties": False,

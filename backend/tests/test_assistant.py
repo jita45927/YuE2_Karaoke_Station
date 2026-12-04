@@ -512,6 +512,52 @@ class AssistantApiTests(unittest.TestCase):
         self.assertTrue([event for event in events if event["type"] == "song.updated"])
         self.assertEqual(self.runninghub.submit_calls, 1)
 
+    def test_get_song_lrc_source_original_reads_generation_lyrics(self):
+        self.create_ready_song()  # 原始歌词为 "line one\nline two"
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "update_song_lrc",
+                        {"song": "归途", "lrc": "[00:00.00]改过的一行\n[00:05.00]改过的二行\n"},
+                        "lrc-write-custom",
+                    )
+                ],
+            },
+            {
+                "text": "",
+                "calls": [tool_call("get_song_lrc", {"song": "归途", "source": "original"}, "lrc-original")],
+            },
+            {
+                "text": "",
+                "calls": [tool_call("get_song_lrc", {"song": "归途"}, "lrc-current")],
+            },
+            {
+                "text": "",
+                "calls": [tool_call("get_song_lrc", {"song": "归途", "source": "bogus"}, "lrc-bogus")],
+            },
+            {"text": "已读取。", "calls": []},
+        ]
+        _, events = self.chat("看看归途现在的歌词和原歌词", request_id="lrc-source")
+        completed = [event for event in events if event["type"] == "tool.complete"]
+
+        # source=original 返回生成时提交的原始歌词，不受手动改词影响
+        original = completed[1]["output"]
+        self.assertEqual(original["source"], "original")
+        self.assertEqual(original["lyrics"], "line one\nline two")
+        self.assertNotIn("[00:", original["lyrics"])
+
+        # 默认 source=current 返回当前 .lrc（已被改过）
+        current = completed[2]["output"]
+        self.assertEqual(current["source"], "current")
+        self.assertIn("改过的一行", current["lrc"])
+        self.assertNotEqual(current["lrc"], original["lyrics"])
+
+        # 非法 source 直接报错，不读任何内容
+        error = next(event for event in events if event["type"] == "tool.error")
+        self.assertIn("source 只能是 current 或 original", error["error"])
+
     def test_update_lrc_rejects_invalid_text_without_writing(self):
         self.create_ready_song()
         self.llm.rounds = [
