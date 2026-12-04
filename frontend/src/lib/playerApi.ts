@@ -85,6 +85,30 @@ export async function updateLyricText(
   if (!response.ok) throw await responseError(response, '歌词修改保存失败');
 }
 
+export async function deleteLyricLine(songId: string, lineIndex: number): Promise<void> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/lines/${encodeURIComponent(lineIndex)}`,
+    { method: 'DELETE' },
+  );
+  if (!response.ok) throw await responseError(response, '歌词行删除失败');
+}
+
+export async function insertLyricLine(
+  songId: string,
+  afterIndex: number,
+  text: string,
+): Promise<void> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/lines`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ after_index: afterIndex, text }),
+    },
+  );
+  if (!response.ok) throw await responseError(response, '歌词行插入失败');
+}
+
 export async function regenerateSong(songId: string): Promise<GenerationJob> {
   const response = await fetch(
     `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/regenerate`,

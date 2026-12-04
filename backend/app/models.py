@@ -93,6 +93,23 @@ class LyricTextUpdate(BaseModel):
         return value
 
 
+class LyricLineInsert(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    after_index: int = Field(ge=-1)
+    text: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("text")
+    @classmethod
+    def clean_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("歌词内容不能为空")
+        if "\n" in value or "\r" in value:
+            raise ValueError("歌词行不能包含换行")
+        return value
+
+
 class LyricsState(BaseModel):
     song_id: str
     status: Literal[

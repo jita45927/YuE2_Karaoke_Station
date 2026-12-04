@@ -2,7 +2,13 @@
   import { tick } from 'svelte';
   import { findLyricLineIndex } from './lrc';
   import { alignmentSetup } from './alignmentSetupStore.ts';
-  import { retrySongLyrics, updateLyricText, updateLyricTiming } from './playerApi';
+  import {
+    deleteLyricLine,
+    insertLyricLine,
+    retrySongLyrics,
+    updateLyricText,
+    updateLyricTiming,
+  } from './playerApi';
   import { reloadLyrics } from './playerStore.ts';
   import type { LyricsLine, LyricsState, LyricsStatus } from './types';
 
@@ -42,6 +48,10 @@
   let textValue = '';
   let textInput: HTMLInputElement | null = null;
   let savingText = false;
+  let inserting: number | null = null;
+  let insertValue = '';
+  let insertInput: HTMLInputElement | null = null;
+  let mutating = false;
   // 双击时间值进入编辑后，滚轮按 0.3 秒步进调节
   const WHEEL_STEP = 0.3;
   // 相邻歌词行之间至少保留 0.5 秒，太短实际没法看清/唱
@@ -325,6 +335,71 @@
     }
   }
 
+  /** 打开行内插入框：afterIndex=-1 表示插到第一句之前。 */
+  async function startInsert(afterIndex: number): Promise<void> {
+    if (!songId || mutating || inserting !== null) return;
+    inserting = afterIndex;
+    insertValue = '';
+    await tick();
+    insertInput?.focus();
+  }
+
+  function cancelInsert(): void {
+    inserting = null;
+    insertValue = '';
+  }
+
+  /** 插入/删除只写当前 .lrc，原始歌词数据不变；重新自动对齐会按原始歌词恢复。 */
+  async function commitInsert(): Promise<void> {
+    if (inserting === null || !songId) return;
+    const afterIndex = inserting;
+    const value = insertValue.trim();
+    cancelInsert();
+    if (!value) return;
+    mutating = true;
+    saveError = '';
+    try {
+      await insertLyricLine(songId, afterIndex, value);
+      await reloadLyrics();
+    } catch (error) {
+      saveError = error instanceof Error ? error.message : '歌词行插入失败';
+      await reloadLyrics();
+    } finally {
+      mutating = false;
+    }
+  }
+
+  function handleInsertKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      void commitInsert();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelInsert();
+    }
+  }
+
+  async function removeLine(index: number): Promise<void> {
+    if (!songId || mutating || inserting !== null) return;
+    const text = displayLines[index]?.text || '';
+    const label = text ? `《${text}》` : `第 ${index + 1} 行`;
+    if (
+      !confirm(`确定删除${label}？\n删除只影响当前歌词显示，原始歌词不变；之后重新自动对齐会按原始歌词恢复。`)
+    )
+      return;
+    mutating = true;
+    saveError = '';
+    try {
+      await deleteLyricLine(songId, index);
+      await reloadLyrics();
+    } catch (error) {
+      saveError = error instanceof Error ? error.message : '歌词行删除失败';
+      await reloadLyrics();
+    } finally {
+      mutating = false;
+    }
+  }
+
   async function retry(): Promise<void> {
     if (!songId || retrying) return;
     retrying = true;
@@ -343,7 +418,16 @@
   <header>
     <span>歌词</span>
     <div class="header-right">
-      {#if saving || savingText}<span class="saving">保存中…</span>{/if}
+      {#if saving || savingText || mutating}<span class="saving">保存中…</span>{/if}
+      {#if songId && viewStatus !== 'instrumental'}
+        <button
+          type="button"
+          class="insert-top"
+          title="在歌词开头插入一句"
+          on:click={() => void startInsert(-1)}
+          disabled={mutating || inserting !== null}
+        >＋句</button>
+      {/if}
       <span class:ready={viewStatus === 'ready'} class="state">{labels[viewStatus]}</span>
     </div>
   </header>
@@ -380,8 +464,8 @@
     </div>
   {/if}
 
-  {#if displayLines.length > 0 && viewStatus !== 'instrumental'}
-    <p class="timing-hint">点“始”或手动输入时间，都会把后面的歌词依次往后推，每句至少保留 0.5 秒；双击歌词改文字，双击时间可输入，编辑时滚轮每格 0.3 秒，悬停也可用 ‹ ›（Shift 一次 1 秒）</p>
+  {#if (displayLines.length > 0 || inserting !== null) && viewStatus !== 'instrumental'}
+    <p class="timing-hint">点“始”或手动输入时间，都会把后面的歌词依次往后推，每句至少保留 0.5 秒；双击歌词改文字；行尾“插”在此句后插入、“删”删除本句；手动增删只改当前歌词，原始歌词不变</p>
   {/if}
 
   {#if waitingForModel && displayLines.length > 0}
@@ -405,8 +489,22 @@
   <div class="lyrics-viewport" bind:this={viewport} aria-live="polite">
     {#if !songId}
       <p class="empty">选择歌曲后，歌词会在这里显示</p>
-    {:else if lines.length > 0}
+    {:else if lines.length > 0 || inserting !== null}
       <ol>
+        {#if inserting === -1}
+          <li class="insert-row">
+            <input
+              class="insert-input"
+              bind:this={insertInput}
+              bind:value={insertValue}
+              maxlength="1000"
+              placeholder="输入新歌词，Enter 保存，Esc 取消"
+              aria-label="在歌词开头插入一句"
+              on:keydown={handleInsertKeydown}
+              on:blur={() => void commitInsert()}
+            />
+          </li>
+        {/if}
         {#each displayLines as line, index (index)}
           <li class:row-active={index === currentIndex}>
             {#if editingText === index}
@@ -486,9 +584,39 @@
                     on:click|stopPropagation={(event) => nudge(index, 1, event)}
                   >›</button>
                 </div>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="row-action insert"
+                    title="在此句后插入一句"
+                    on:click|stopPropagation={() => void startInsert(index)}
+                    disabled={mutating || inserting !== null}
+                  >插</button>
+                  <button
+                    type="button"
+                    class="row-action delete"
+                    title="删除本句（仅改当前歌词，原始歌词不变）"
+                    on:click|stopPropagation={() => void removeLine(index)}
+                    disabled={mutating || inserting !== null}
+                  >删</button>
+                </div>
               </div>
             {/if}
           </li>
+          {#if inserting === index}
+            <li class="insert-row">
+              <input
+                class="insert-input"
+                bind:this={insertInput}
+                bind:value={insertValue}
+                maxlength="1000"
+                placeholder="输入新歌词，Enter 保存，Esc 取消"
+                aria-label={`在第 ${index + 1} 行后插入一句`}
+                on:keydown={handleInsertKeydown}
+                on:blur={() => void commitInsert()}
+              />
+            </li>
+          {/if}
         {/each}
       </ol>
     {:else if viewStatus === 'pending' || viewStatus === 'processing'}
@@ -568,6 +696,17 @@
   .timing-tools button { width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: #c9c9d1; background: rgba(255,255,255,.06); font-size: 12px; line-height: 1; cursor: pointer; }
   .timing-tools button:hover:not(:disabled) { color: var(--accent); background: rgba(var(--accent-rgb), .18); }
   .timing-tools button:disabled { opacity: .35; cursor: default; }
+  .insert-top { margin-right: 4px; padding: 1px 6px; border: 1px solid rgba(255,255,255,.12); border-radius: 5px; color: #9a9aa5; background: transparent; font-size: 9px; line-height: 1.4; cursor: pointer; }
+  .insert-top:hover:not(:disabled) { color: var(--accent-soft); border-color: rgba(var(--accent-rgb), .4); }
+  .insert-top:disabled { opacity: .4; cursor: default; }
+  .row-actions { display: flex; justify-content: flex-end; gap: 3px; }
+  .row-action { width: 16px; height: 15px; padding: 0; border: 0; border-radius: 3px; color: #c9c9d1; background: rgba(255,255,255,.05); font-size: 9px; line-height: 1; cursor: pointer; }
+  .row-action:hover:not(:disabled) { color: var(--accent); background: rgba(var(--accent-rgb), .18); }
+  .row-action.delete:hover:not(:disabled) { color: #e0a0a0; background: rgba(200,90,90,.18); }
+  .row-action:disabled { opacity: .35; cursor: default; }
+  .insert-row { display: flex; }
+  .insert-input { width: 100%; padding: 7px 10px; border: 1px dashed rgba(var(--accent-rgb), .45); border-radius: 7px; color: #e6e6ec; background: rgba(255,255,255,.03); font: inherit; font-size: 12px; outline: none; }
+  .insert-input:focus { border-style: solid; border-color: var(--accent); }
   .timing-error-wrap { display: flex; align-items: flex-start; gap: 4px; margin: 8px 3px 0; }
   .timing-error { flex: 1; margin: 0; color: #d99595; font-size: 9px; }
   .empty { margin: 0; min-height: 180px; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; color: #55555f; text-align: center; font-size: 11px; line-height: 1.8; }

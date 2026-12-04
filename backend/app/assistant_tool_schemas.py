@@ -22,6 +22,14 @@ _GENERATION_PROPERTIES = {
     "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
     "abc": {"type": "string", "description": "可选 ABC 乐谱；通常留空由云端规划"},
     "lm_seed": {"type": ["integer", "null"], "minimum": 0, "maximum": 2147483647},
+    "lyrics_from_song": {
+        "type": "string",
+        "description": (
+            "可选：当用户要求“用曲库里某首歌（尤其是手动改过 LRC 的版本）的歌词来生成”时，"
+            "填歌名或歌曲 ID。系统会读取该歌当前最新的 LRC、去掉时间戳，强制校验 lyrics 正文与之一致；"
+            "不一致会自动改用 LRC 里的最新歌词，避免用过时或未修改的歌词生成。"
+        ),
+    },
 }
 
 TOOL_SCHEMAS = [
@@ -133,6 +141,13 @@ TOOL_SCHEMAS = [
                         "minimum": 15,
                         "maximum": 300,
                         "description": "无需传；系统固定使用 300 秒（5 分钟上限）",
+                    },
+                    "lyrics_from_song": {
+                        "type": "string",
+                        "description": (
+                            "可选：要沿用另一首歌当前最新 LRC 的歌词重做时，填歌名或歌曲 ID。"
+                            "系统读取该歌 LRC 去掉时间戳，强制校验 lyrics 正文一致，不一致自动改用最新 LRC 歌词。"
+                        ),
                     },
                 },
                 "required": ["song"],

@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -175,6 +176,108 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual(multiline.status_code, 422)
         missing = self.client.patch(url, json={"line_index": 9, "text": "x"})
         self.assertEqual(missing.status_code, 400)
+
+    def _seed_lrc_with_indexes(self, job):
+        target = self.data_dir / "music" / job.song_id
+        lrc = target / "my song.lrc"
+        lrc.write_text(
+            "[00:01.00]第一行\n[00:05.00]第二行\n[00:09.00]第三行\n",
+            encoding="utf-8",
+        )
+        manifest_path = target / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["lyrics_status"] = "ready"
+        manifest["lyrics"] = {
+            "status": "ready",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "lines": [
+                {"start_seconds": 1.0, "text": "第一行"},
+                {"start_seconds": 5.0, "text": "第二行"},
+                {"start_seconds": 9.0, "text": "第三行"},
+            ],
+            "low_confidence_line_indexes": [1, 2],
+            "stats": {"low_confidence_lines": [1, 2], "coverage": 0.5},
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        return target, lrc
+
+    def test_delete_lyric_line_only_changes_lrc(self):
+        job = self.create_ready_job()
+        target, lrc = self._seed_lrc_with_indexes(job)
+        original = (target / "lyrics.txt").read_text(encoding="utf-8")
+
+        resp = self.client.delete(f"/api/songs/{job.song_id}/lyrics/lines/1")
+        self.assertEqual(resp.status_code, 200, resp.text)
+
+        text = lrc.read_text(encoding="utf-8")
+        self.assertNotIn("第二行", text)
+        self.assertIn("第一行", text)
+        self.assertIn("第三行", text)
+        state = resp.json()
+        self.assertEqual([line["text"] for line in state["lines"]], ["第一行", "第三行"])
+        # 删除第 1 行后，原 [1,2] → 1 被移除，2 前移为 1
+        self.assertEqual(state["low_confidence_line_indexes"], [1])
+        # 原始歌词数据必须保持不变
+        self.assertEqual((target / "lyrics.txt").read_text(encoding="utf-8"), original)
+
+        self.assertEqual(
+            self.client.delete(f"/api/songs/{job.song_id}/lyrics/lines/9").status_code,
+            400,
+        )
+
+    def test_insert_lyric_line_cascades_and_keeps_original(self):
+        job = self.create_ready_job()
+        target, lrc = self._seed_lrc_with_indexes(job)
+        original = (target / "lyrics.txt").read_text(encoding="utf-8")
+        url = f"/api/songs/{job.song_id}/lyrics/lines"
+
+        resp = self.client.post(url, json={"after_index": 0, "text": "插入句"})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        state = resp.json()
+        self.assertEqual(
+            [line["text"] for line in state["lines"]],
+            ["第一行", "插入句", "第二行", "第三行"],
+        )
+        starts = [line["start_seconds"] for line in state["lines"]]
+        self.assertEqual(starts, [1.0, 1.5, 5.0, 9.0])
+        # 在位置 1 插入后，原 [1,2] 整体后移 → [2,3]
+        self.assertEqual(state["low_confidence_line_indexes"], [2, 3])
+        text = lrc.read_text(encoding="utf-8")
+        self.assertIn("[00:01.50]插入句", text)
+        self.assertEqual((target / "lyrics.txt").read_text(encoding="utf-8"), original)
+
+        head = self.client.post(url, json={"after_index": -1, "text": "开头句"})
+        self.assertEqual(head.status_code, 200, head.text)
+        head_state = head.json()
+        self.assertEqual(
+            [line["text"] for line in head_state["lines"]],
+            ["开头句", "第一行", "插入句", "第二行", "第三行"],
+        )
+        self.assertEqual(head_state["lines"][0]["start_seconds"], 0.0)
+
+        self.assertEqual(self.client.post(url, json={"after_index": 99, "text": "x"}).status_code, 400)
+        self.assertEqual(self.client.post(url, json={"after_index": 0, "text": "  "}).status_code, 422)
+
+    def test_delete_all_then_insert_restores_from_empty_lrc(self):
+        job = self.create_ready_job()
+        target, lrc = self._seed_lrc_with_indexes(job)
+        original = (target / "lyrics.txt").read_text(encoding="utf-8")
+        song_url = f"/api/songs/{job.song_id}/lyrics"
+
+        for _ in range(3):
+            resp = self.client.delete(f"{song_url}/lines/0")
+            self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(lrc.read_text(encoding="utf-8"), "")
+        # GET /lyrics 返回 LRC 文本；空文件时也是 200，前端按文本解析为空列表
+        empty = self.client.get(song_url)
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.text, "")
+
+        restored = self.client.post(f"{song_url}/lines", json={"after_index": -1, "text": "新句"})
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertEqual([line["text"] for line in restored.json()["lines"]], ["新句"])
+        # 原始歌词全程不变
+        self.assertEqual((target / "lyrics.txt").read_text(encoding="utf-8"), original)
 
     def test_path_traversal_and_manifest_audio_escape_are_blocked(self):
         job = self.create_ready_job()

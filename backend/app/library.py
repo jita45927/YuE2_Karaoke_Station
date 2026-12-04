@@ -319,14 +319,21 @@ class SongLibrary:
         lrc_path = path.with_suffix(".lrc") if path is not None else None
         if song.status != "ready" or lrc_path is None or not lrc_path.is_file():
             raise HTTPException(status_code=404, detail="该歌曲没有可编辑的 LRC 歌词")
+        raw = lrc_path.read_text(encoding="utf-8")
         try:
-            lines = parse_lrc(lrc_path.read_text(encoding="utf-8"), repair_order=True)
+            lines = parse_lrc(raw, repair_order=True) if raw.strip() else []
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=f"歌词文件无法解析：{exc}") from exc
         return lrc_path, manifest, lines
 
     def _save_lrc(
-        self, song_id: str, lrc_path: Path, lines: list[dict], manifest: dict
+        self,
+        song_id: str,
+        lrc_path: Path,
+        lines: list[dict],
+        manifest: dict,
+        *,
+        low_confidence_line_indexes: list[int] | None = None,
     ) -> LyricsState:
         atomic_write_text(lrc_path, serialize_lrc(lines))
         updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -341,17 +348,37 @@ class SongLibrary:
             lines=lines,
             stats=details.get("stats"),
             backend=details.get("backend"),
-            low_confidence_line_indexes=details.get("low_confidence_line_indexes"),
+            low_confidence_line_indexes=(
+                details.get("low_confidence_line_indexes")
+                if low_confidence_line_indexes is None
+                else low_confidence_line_indexes
+            ),
             error=details.get("error"),
             lrc_name=lrc_path.name,
         )
         return self.lyrics_state(song_id)
 
+    @staticmethod
+    def _shift_line_indexes(values: object, operation: str, line_index: int) -> list[int]:
+        if not isinstance(values, list):
+            return []
+        result: list[int] = []
+        for raw in values:
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                continue
+            if operation == "delete":
+                if raw == line_index:
+                    continue
+                result.append(raw - 1 if raw > line_index else raw)
+            else:
+                result.append(raw + 1 if raw >= line_index else raw)
+        return sorted(set(result))
+
     def update_lyric_timing(self, song_id: str, line_index: int, start_seconds: float) -> LyricsState:
         """调整 LRC 某一行的开始时间；结束时间由下一行的开始时间自然决定。"""
         with self._lrc_lock:
             lrc_path, manifest, lines = self._editable_lrc(song_id)
-            if line_index >= len(lines):
+            if not 0 <= line_index < len(lines):
                 raise HTTPException(status_code=400, detail="歌词行号超出范围")
 
             value = _timing_value(start_seconds, "开始时间")
@@ -368,10 +395,10 @@ class SongLibrary:
             return self._save_lrc(song_id, lrc_path, lines, manifest)
 
     def update_lyric_text(self, song_id: str, line_index: int, text: str) -> LyricsState:
-        """修改 LRC 某一行的歌词文本，时间戳保持不变。"""
+        """修改 LRC 某一行的歌词文本，时间戳保持不变。仅写入 .lrc，不改原始歌词。"""
         with self._lrc_lock:
             lrc_path, manifest, lines = self._editable_lrc(song_id)
-            if line_index >= len(lines):
+            if not 0 <= line_index < len(lines):
                 raise HTTPException(status_code=400, detail="歌词行号超出范围")
             value = text.strip()
             if "\n" in value or "\r" in value:
@@ -379,6 +406,58 @@ class SongLibrary:
             lines[line_index]["text"] = value
             lines[line_index]["estimated"] = value.startswith("【估算】")
             return self._save_lrc(song_id, lrc_path, lines, manifest)
+
+    def delete_lyric_line(self, song_id: str, line_index: int) -> LyricsState:
+        """从 .lrc 删除一句歌词。只影响当前 LRC 与面板，原始歌词数据保持不变。"""
+        with self._lrc_lock:
+            lrc_path, manifest, lines = self._editable_lrc(song_id)
+            if not 0 <= line_index < len(lines):
+                raise HTTPException(status_code=400, detail="歌词行号超出范围")
+            details = manifest.get("lyrics") if isinstance(manifest.get("lyrics"), dict) else {}
+            low = self._shift_line_indexes(
+                details.get("low_confidence_line_indexes"), "delete", line_index
+            )
+            lines.pop(line_index)
+            return self._save_lrc(
+                song_id, lrc_path, lines, manifest, low_confidence_line_indexes=low
+            )
+
+    def insert_lyric_line(self, song_id: str, after_index: int, text: str) -> LyricsState:
+        """在 .lrc 指定行后插入一句；after_index=-1 插到第一句之前。只影响当前 LRC。"""
+        with self._lrc_lock:
+            lrc_path, manifest, lines = self._editable_lrc(song_id)
+            if after_index < -1 or after_index >= len(lines):
+                raise HTTPException(status_code=400, detail="插入位置超出范围")
+            value = text.strip()
+            if not value or "\n" in value or "\r" in value:
+                raise HTTPException(status_code=400, detail="歌词内容不能为空且不能包含换行")
+            position = after_index + 1
+            start = (
+                round(float(lines[after_index]["start_seconds"]) + 0.5, 3)
+                if after_index >= 0
+                else 0.0
+            )
+            lines.insert(
+                position,
+                {
+                    "start_seconds": start,
+                    "text": value,
+                    "estimated": value.startswith("【估算】"),
+                    "confidence": None,
+                },
+            )
+            for index in range(position + 1, len(lines)):
+                minimum = round(float(lines[index - 1]["start_seconds"]) + 0.5, 3)
+                if float(lines[index]["start_seconds"]) < minimum:
+                    lines[index]["start_seconds"] = minimum
+            _validate_timing_order(lines)
+            details = manifest.get("lyrics") if isinstance(manifest.get("lyrics"), dict) else {}
+            low = self._shift_line_indexes(
+                details.get("low_confidence_line_indexes"), "insert", position
+            )
+            return self._save_lrc(
+                song_id, lrc_path, lines, manifest, low_confidence_line_indexes=low
+            )
 
     def delete(self, song_id: str) -> None:
         """删除一首歌：先取消并移除关联任务（阻断在途提交/归档），再删本地音频目录。"""

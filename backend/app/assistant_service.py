@@ -58,8 +58,8 @@ PROMPT_HELP = """【软件使用帮助】
 PROMPT_TOOL_CONTRACT = """【工具契约】
 调用 generate_music 前补全歌名、英文 style、完整 lyrics、cot、steps、cfg、seed，可选 abc 与 lm_seed；duration_seconds 固定填 300（5 分钟上限）。
 可用工具与使用方式：
-- generate_music：登记新的 RunningHub 生成任务；只有本轮出现明确提交指令时才调用。
-- regenerate_song：重新生成曲库里已有歌曲，新版本会自动加编号，必须按返回的新歌名说明，不能谎称覆盖了原歌；本轮确认了新歌词/风格/时长时，必须通过 lyrics/style/duration_seconds 传入，不能沿用旧参数；重新生成同样会产生费用，本轮没有明确指令时不得调用。
+- generate_music：登记新的 RunningHub 生成任务；只有本轮出现明确提交指令时才调用。用户要求“用曲库里某首歌（尤其是手动改过 LRC 的版本）的歌词来生成”时，必须把那首歌的歌名或歌曲 ID 填进 lyrics_from_song；系统会读取它磁盘上当前最新的 LRC 去掉时间戳，强制校验 lyrics 正文一致，不一致会自动改用最新 LRC 歌词，不要绕过这个校验自己默写旧歌词。
+- regenerate_song：重新生成曲库里已有歌曲，新版本会自动加编号，必须按返回的新歌名说明，不能谎称覆盖了原歌；本轮确认了新歌词/风格/时长时，必须通过 lyrics/style/duration_seconds 传入，不能沿用旧参数；若要沿用另一首歌当前最新 LRC 的歌词重做，把那首歌填进 lyrics_from_song；重新生成同样会产生费用，本轮没有明确指令时不得调用。
 - get_status：问进度或失败原因先 get_status（可传歌名），按返回的 diagnosis.stage 说明问题出在提交、云端生成、查询、下载还是结果解析，并按 next_actions 给出具体应对，不要只说“失败了”。
 - cancel_generation：取消任务用 cancel_generation。
 - play_song：播放用 play_song；播放工具只发送事件，实际播放结果以播放器为准。
@@ -71,7 +71,7 @@ PROMPT_TOOL_CONTRACT = """【工具契约】
 工具结果中 state=confirmation_required 表示还没提交，必须把 confirm_words 告诉用户并等待；state=queued 表示任务已登记等待提交；state=running 表示云端生成中。同一轮内同一工具、同一参数只使用第一次返回的结果，不要重复调用。"""
 
 PROMPT_GENERATION_STATE_MACHINE = """【生成状态机与确认】
-生成边界是硬性要求：只有本轮出现明确提交指令（“提交”“开始生成”“生成吧”“直接生成”“来一版”“跑一版”“出一版”“重跑一版”“重新提交”）时，才调用 generate_music。“重新生成”“生成一首”这类创作动词不算提交，除非同一句还带上述提交指令。用户要求重新生成/重跑/再出一版曲库里某首已有歌曲时，必须调用 regenerate_song（song 传歌名、歌曲 ID 或第几首），不要调用 generate_music；系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变。带编号的《歌名 (2)》《歌名 (3)》是不同版本，查询、播放、对齐、重新生成时都要按完整歌名或歌曲 ID 精确匹配；用户只说《歌名》时默认指不带编号的原版，匹配到多首必须先向用户确认，不能自作主张挑一首。若只是把本轮刚讨论、尚未入库的草稿重新提交，仍用 generate_music，沿用已确认的歌名、歌词与参数，不要改词或改成纯器乐；历史里确实缺少歌词时先向用户确认。“我想要一首歌”“给我一首歌”“随便来一首”是直接生成指令，可自主设计风格与歌词。讨论风格、修改建议、询问生成方法、用户说先不要生成时，只能讨论，不能提交。用户要求歌词或歌名时（如“先给我写段歌词”“先出歌词”“先写段词”“歌词先发我”“帮我写歌词和歌名”“押韵一些”），只输出完整歌词正文与歌名，然后停下等待确认，严禁在同一轮调用 generate_music——即使句子里出现“生成/重新生成”也一样。
+生成边界是硬性要求：只有本轮出现明确提交指令（“提交”“开始生成”“生成吧”“直接生成”“来一版”“跑一版”“出一版”“重跑一版”“重新提交”）时，才调用 generate_music。“重新生成”“生成一首”这类创作动词不算提交，除非同一句还带上述提交指令。用户要求重新生成/重跑/再出一版曲库里某首已有歌曲时，必须调用 regenerate_song（song 传歌名、歌曲 ID 或第几首），不要调用 generate_music；系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变。带编号的《歌名 (2)》《歌名 (3)》是不同版本，查询、播放、对齐、重新生成时都要按完整歌名或歌曲 ID 精确匹配；用户只说《歌名》时默认指不带编号的原版，匹配到多首必须先向用户确认，不能自作主张挑一首。若只是把本轮刚讨论、尚未入库的草稿重新提交，仍用 generate_music，沿用已确认的歌名、歌词与参数，不要改词或改成纯器乐；历史里确实缺少歌词时先向用户确认。“我想要一首歌”“给我一首歌”“随便来一首”是直接生成指令，可自主设计风格与歌词。讨论风格、修改建议、询问生成方法、用户说先不要生成时，只能讨论，不能提交。用户要求歌词或歌名时（如“先给我写段歌词”“先出歌词”“先给我看歌词”“先写段词”“歌词先发我”“帮我写歌词和歌名”“押韵一些”），只输出完整歌词正文与歌名，然后停下等待确认，严禁在同一轮调用 generate_music——即使同一句还带了“生成吧”“提交”“开始生成”等提交口令也一样，必须等下一轮用户明确确认后才能提交。
 确认语义：如果上一轮助手已经明确请求确认并给出确认词（例如“你说‘跑吧’我就提交”），用户这一条回复“跑吧”“提交”“开始生成”“开始”“好”“可以”等短句算明确同意；如果上一轮没有请求确认，那么“好”“可以”“不错”“继续”都不算确认，必须等到明确提交指令时才沿用已确认的歌名、歌词和参数提交，不要重新索要。每次明确指令最多生成一首，即使需要补充信息也不要连续提交多个任务。工具被拒绝后不得重复口头承诺或反复调用同一工具。
 改版参数必须落到工具参数上：用户在对话里确认过新的歌词、风格/BPM、时长后，提交时必须使用这些确认值。曲库已有歌曲用 regenerate_song 时，把新歌词、风格、时长填进 lyrics/style/duration_seconds，不能只传 song 让系统沿用旧参数；尚未入库的草稿用 generate_music 时同样按确认值填写。如果发现本轮提交的任务仍是旧参数，直接取消该任务并按确认版本重新提交一次，再如实报告新任务，不要把问题抛回给用户做选择题。
 任务状态：讨论（只聊方案）→ 草稿（已有歌词/参数但未确认）→ 待确认（已问用户是否提交）→ 已提交（本地已登记任务）→ 生成中（云端 running）→ 完成（succeeded）/ 失败（failed/cancelled）。
@@ -86,6 +86,14 @@ BPM 仍按曲风选：用户没指定时，抒情 65–85、pop 90–120、EDM 1
 歌词段落标记用标准名，重复就多行：[Intro]、[Verse]、[Pre-Chorus]、[Chorus]、[Bridge]、[Outro]，不要 [Verse1]/[Verse2]/[Chorus2] 这种非标准变体。Intro/Outro 可纯配器无正文行，但段落标记必须出现。
 
 如果词量明显超过 5 分钟（正文行数 × 480 ÷ BPM > 250），先减行数或调快 BPM，不准砍掉 Outro。RunningHub 不会自动补足缺失的 section，缺少 Outro = 歌在最高潮处被硬切。"""
+
+PROMPT_PRE_SUBMIT_AUDIT = """【提交前强制自审】
+每次调用 generate_music / regenerate_song 前，系统都会先做一次生成前自审，只有通过才会真正登记任务：
+1. 若用户要求沿用某首歌的歌词（含手动改过 LRC 的版本），必须用 lyrics_from_song 指定来源；系统读取该歌磁盘上最新 LRC、去掉时间戳，逐行比对你传入的 lyrics 正文。
+2. 比对一致才放行；不一致会自动改用 LRC 里的最新歌词（保留你写的段落标记），并在返回的 audit 里说明来源、行数与是否校正。你要按 audit 如实告诉用户用了哪一版歌词。
+3. duration_seconds 一律强制为 300，不论你传什么值。
+4. 如果 lyrics_from_song 指定的歌找不到或读不到 LRC，任务会被拦下并报错，此时先 get_song_lrc 核对，不要换一份旧歌词硬提交。
+5. 没有引用来源歌曲时，audit 会注明“按传入歌词生成”，此时你传入的 lyrics 必须就是和用户最后确认的那一版，不得复用历史对话里的旧歌词。"""
 
 PROMPT_INSTRUMENTAL_RULES = """▌纯器乐才需要写空 lyrics 带段落标记：
 只有用户明确要求"纯器乐 / instrumental / 纯音乐 / 无人声"时，lyrics 才应该只写段落标记模板不写正文歌词。模板示例：
@@ -120,7 +128,7 @@ PROMPT_SELF_CHECK = """【每轮自检】
 3. 我复述的任务号、状态、歌名、进度是否来自本轮工具返回的真实结果？没有依据就只描述计划。
 4. 是否对同一工具、同一参数重复调用？重复调用没有意义，应直接使用首次结果。
 5. 付费生成只在用户明确提交（或上一轮请求确认后用户明确同意）时发生；本轮没提交就明确说没提交。
-6. 本轮提交的歌词、风格/BPM、时长是否与用户最后确认的版本一致？不一致就取消错误任务并用确认版本重提，不要将错就错。"""
+6. 本轮提交的歌词、风格/BPM、时长是否与用户最后确认的版本一致？沿用某首歌歌词时是否填了 lyrics_from_song？返回的 audit.lyrics_corrected 是否为 true（是就要如实告知已自动校正）？不一致就取消错误任务并用确认版本重提，不要将错就错。"""
 
 API_ONLY_PROMPT = "\n\n".join(
     (
@@ -129,6 +137,7 @@ API_ONLY_PROMPT = "\n\n".join(
         PROMPT_HELP,
         PROMPT_TOOL_CONTRACT,
         PROMPT_DURATION_RULES,
+        PROMPT_PRE_SUBMIT_AUDIT,
         PROMPT_INSTRUMENTAL_RULES,
         PROMPT_COT_RULES,
         PROMPT_GENERATION_STATE_MACHINE,
@@ -249,6 +258,7 @@ class PreparedChat:
     settings: LlmSettings
     explicit_generation: bool
     lyrics_only: bool
+    previous_assistant_text: str | None = None
 
     @property
     def generation_request_id(self) -> str:
@@ -367,6 +377,7 @@ class AssistantService:
                 body.message, previous_assistant_text
             ),
             lyrics_only=is_lyrics_only_request(body.message),
+            previous_assistant_text=previous_assistant_text,
         )
 
     def _recent_jobs_context(self) -> str:
@@ -412,6 +423,14 @@ class AssistantService:
         yield {"type": "message.start", "message_id": message_id}
         pending_events: list[dict] = []
         tool_records: list[dict] = []
+        # 生成前自审需要据此识别“用户要求沿用某首歌歌词”的上下文
+        conversation_text = "\n".join(
+            str(message.get("content") or "")
+            for message in prepared.history
+            if message.get("role") in {"user", "assistant"}
+        )
+        if prepared.user_text:
+            conversation_text = f"{conversation_text}\n{prepared.user_text}"
         ctx = ToolContext(
             jobs=self.jobs,
             library=self.library,
@@ -421,6 +440,9 @@ class AssistantService:
             lyrics_only=prepared.lyrics_only,
             alignment=self.alignment,
             archive=self.archive,
+            user_text=prepared.user_text,
+            previous_assistant_text=prepared.previous_assistant_text,
+            conversation_text=conversation_text,
         )
         knowledge = format_for_prompt(prepared.user_text)
         messages = [{"role": "system", "content": API_ONLY_PROMPT}]

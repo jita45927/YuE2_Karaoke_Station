@@ -21,7 +21,11 @@ from app.assistant_service import (
 from app.assistant_tools import (
     TOOL_NAMES,
     ToolError,
+    _audit_lyrics_payload,
+    _body_lines_of,
+    _detect_source_song_query,
     _generate,
+    _rebuild_lyrics_with_source_body,
     has_explicit_generation_intent,
     is_lyrics_only_request,
 )
@@ -61,6 +65,14 @@ def tool_call(name, arguments=None, call_id="call-tool"):
         "name": name,
         "arguments": json.dumps(arguments or {}, ensure_ascii=False),
     }
+
+
+def _body_lines(lyrics):
+    return [
+        line.strip()
+        for line in (lyrics or "").splitlines()
+        if line.strip() and not line.strip().startswith("[")
+    ]
 
 
 class _SseResponse:
@@ -244,6 +256,25 @@ class AssistantApiTests(unittest.TestCase):
             {"text": "任务已登记。", "calls": []},
         ]
         _, events = self.chat("提交", request_id="lyrics-confirm")
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertFalse([event for event in events if event["type"] == "tool.error"])
+
+    def test_lyrics_first_with_submit_command_still_waits_for_confirm(self):
+        # 用户同一句既说“先出歌词”又带“生成吧”：本轮仍只出草稿，绝不提交
+        self.llm.rounds = [
+            {"text": "[Verse]\n先出这版歌词", "calls": [generation_call("call-draft")]},
+        ]
+        _, events = self.chat("先出歌词，生成吧", request_id="lyrics-first-gate")
+        self.assertEqual(self.jobs.list(), [])
+        error = next(event for event in events if event["type"] == "tool.error")
+        self.assertIn("只确认歌词", error["error"])
+
+        # 下一轮用户单独确认后才允许登记
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-after-confirm")]},
+            {"text": "任务已登记。", "calls": []},
+        ]
+        _, events = self.chat("生成", request_id="lyrics-first-confirm")
         self.assertEqual(len(self.jobs.list()), 1)
         self.assertFalse([event for event in events if event["type"] == "tool.error"])
 
@@ -555,6 +586,212 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(completed["output"]["applied"]["duration_seconds"], 300)
         self.assertEqual(completed["output"]["applied"]["bpm"], 128.0)
 
+    def _seed_song_lrc(self, song_id, body_lines):
+        """直接给某首已完成歌曲写一份 LRC 文件，作为歌词来源。"""
+        from app.lrc import parse_lrc
+
+        lrc_text = "".join(
+            f"[{index // 12:02d}:{index % 12 * 5:02d}.00]{line}\n"
+            for index, line in enumerate(body_lines)
+        )
+        target = self.archive.song_dir(song_id)
+        manifest = self.archive.read_manifest(target)
+        lrc_name = Path(manifest["audio"]).with_suffix(".lrc").name
+        (target / lrc_name).write_text(lrc_text, encoding="utf-8")
+        self.archive.record_lyrics(
+            song_id,
+            "ready",
+            updated_at="2026-01-01T00:00:00Z",
+            lines=parse_lrc(lrc_text),
+            lrc_name=lrc_name,
+        )
+
+    def test_generate_lyrics_from_song_auto_corrects_stale_lyrics(self):
+        source = self.create_ready_song()  # 《归途》
+        source_body = ["第一行词", "第二行词", "第三行词"]
+        self._seed_song_lrc(source.song_id, source_body)
+        stale = "[Intro]\n[Verse]\n旧的第一行\n旧的第二行\n旧的第三行\n[Outro]"
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "不回头的人 加长版 (6)",
+                            "style": "gritty rock, 138 BPM",
+                            "lyrics": stale,
+                            "lyrics_from_song": "归途",
+                            "cot": "full",
+                            "steps": 32,
+                            "cfg": 2.0,
+                            "seed": 1,
+                        },
+                        "call-gen-stale",
+                    )
+                ],
+            },
+            {"text": "已按最新歌词登记。", "calls": []},
+        ]
+        _, events = self.chat("开始生成，用《归途》的歌词", request_id="gen-stale")
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), source_body)
+        completed = next(e for e in events if e["type"] == "tool.complete")
+        audit = completed["output"]["audit"]
+        self.assertTrue(audit["checked"])
+        self.assertTrue(audit["lyrics_corrected"])
+        self.assertFalse(audit["body_matched"])
+        self.assertEqual(audit["source_song"], "归途")
+        self.assertEqual(audit["source_line_count"], 3)
+        self.assertEqual(audit["submitted_line_count"], 3)
+        # 正文被替换为最新 LRC，段落标记保留
+        self.assertIn("[Verse]", new_jobs[0].request.lyrics)
+        self.assertNotIn("旧的第一行", new_jobs[0].request.lyrics)
+
+    def test_generate_lyrics_from_song_matched_passes_unchanged(self):
+        source = self.create_ready_song()
+        source_body = ["第一行词", "第二行词", "第三行词"]
+        self._seed_song_lrc(source.song_id, source_body)
+        matched = "[Intro]\n[Verse]\n第一行词\n第二行词\n第三行词\n[Outro]"
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "新歌",
+                            "style": "pop, 120 BPM",
+                            "lyrics": matched,
+                            "lyrics_from_song": "归途",
+                            "cot": "full",
+                            "steps": 32,
+                            "cfg": 2.0,
+                            "seed": 2,
+                        },
+                        "call-gen-match",
+                    )
+                ],
+            },
+            {"text": "已登记。", "calls": []},
+        ]
+        _, events = self.chat("开始生成，用《归途》的歌词", request_id="gen-match")
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        self.assertEqual(new_jobs[0].request.lyrics, matched)
+        audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
+        self.assertTrue(audit["body_matched"])
+        self.assertFalse(audit["lyrics_corrected"])
+
+    def test_generate_auto_detects_source_song_and_corrects(self):
+        source = self.create_ready_song()
+        source_body = ["第一行词", "第二行词", "第三行词"]
+        self._seed_song_lrc(source.song_id, source_body)
+        # 第一轮：只要歌词草稿，引用带歌曲 ID 的来源歌
+        self.llm.rounds = [
+            {
+                "text": (
+                    f"《归途》（歌曲 ID：{source.song_id}）的歌词我读出来了，"
+                    "要用的歌词我先列在这里。"
+                ),
+                "calls": [],
+            },
+        ]
+        response, _ = self.chat(
+            f"读取《归途》（歌曲 ID：{source.song_id}）的手动修改后的歌词，先给我看看",
+            request_id="detect-turn-1",
+        )
+        conversation_id = response.headers["x-conversation-id"]
+        # 第二轮：用户只说“生成”，模型忘了传 lyrics_from_song，还传了旧歌词
+        stale = "[Verse]\n旧的第一行\n旧的第二行\n旧的第三行"
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "不回头的人 加长版 (6)",
+                            "style": "gritty rock, 138 BPM",
+                            "lyrics": stale,
+                            "cot": "full",
+                            "steps": 32,
+                            "cfg": 2.0,
+                            "seed": 3,
+                        },
+                        "call-gen-auto",
+                    )
+                ],
+            },
+            {"text": "已登记。", "calls": []},
+        ]
+        _, events = self.chat("生成", request_id="detect-turn-2", conversation_id=conversation_id)
+        new_jobs = [j for j in self.jobs.list() if j.song_id != source.song_id]
+        self.assertEqual(len(new_jobs), 1)
+        self.assertEqual(_body_lines(new_jobs[0].request.lyrics), source_body)
+        audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
+        self.assertTrue(audit["checked"])
+        self.assertTrue(audit["lyrics_corrected"])
+        self.assertEqual(audit["source_song_id"], source.song_id)
+
+    def test_regenerate_uses_lyrics_from_song_lrc(self):
+        source = self.create_ready_song()  # 《归途》原任务歌词为默认两行
+        source_body = ["新词一", "新词二", "新词三"]
+        self._seed_song_lrc(source.song_id, source_body)
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "regenerate_song",
+                        {"song": "归途", "lyrics_from_song": "归途"},
+                        "call-regen-src",
+                    )
+                ],
+            },
+            {"text": "已重新提交。", "calls": []},
+        ]
+        _, events = self.chat("跑吧，重新生成归途，用它现在最新的歌词", request_id="regen-src")
+        jobs = self.jobs.list()
+        self.assertEqual(len(jobs), 2)
+        regenerated = next(j for j in jobs if j.song_id != source.song_id)
+        self.assertEqual(_body_lines(regenerated.request.lyrics), source_body)
+        self.assertEqual(regenerated.request.duration_seconds, 300)
+        audit = next(e for e in events if e["type"] == "tool.complete")["output"]["audit"]
+        self.assertTrue(audit["checked"])
+        self.assertTrue(audit["lyrics_corrected"])
+
+    def test_generate_lyrics_from_song_missing_blocks_submission(self):
+        self.create_ready_song()
+        before = len(self.jobs.list())
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "新歌",
+                            "style": "pop, 120 BPM",
+                            "lyrics": "[Verse]\n随便",
+                            "lyrics_from_song": "不存在的歌",
+                            "cot": "full",
+                            "steps": 32,
+                            "cfg": 2.0,
+                            "seed": 4,
+                        },
+                        "call-gen-missing",
+                    )
+                ],
+            },
+            {"text": "找不到来源歌。", "calls": []},
+        ]
+        _, events = self.chat("开始生成，用不存在的歌的歌词", request_id="gen-missing")
+        self.assertEqual(len(self.jobs.list()), before)
+        error = next(e for e in events if e["type"] == "tool.error")
+        self.assertIn("lyrics_from_song", error["error"])
+
     def test_natural_language_song_request_submits_once(self):
         self.llm.rounds = [
             {"text": "我会直接为你创作。", "calls": [generation_call()]},
@@ -590,9 +827,23 @@ class AssistantApiTests(unittest.TestCase):
             "好的",
             "可以",
             "先别跑吧",
+            # 同一句同时带“先出歌词”和提交口令：仍不算明确生成，必须等下一轮确认
+            "先出歌词，生成吧",
+            "先给我看歌词然后提交",
+            "先写段歌词，直接生成",
+            "先出词，跑吧",
         ):
             with self.subTest(text=text):
                 self.assertFalse(has_explicit_generation_intent(text))
+        # 上述“先出歌词 + 提交口令”的句子同时必须被判为只出歌词草稿
+        for text in (
+            "先出歌词，生成吧",
+            "先给我看歌词然后提交",
+            "先写段歌词，直接生成",
+            "先出词，跑吧",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(is_lyrics_only_request(text))
         for text in (
             "开始",
             "生成",
@@ -806,6 +1057,58 @@ class GenerateToolValidationTests(unittest.TestCase):
         with self.assertRaises(ToolError) as captured:
             _generate(args, ctx)
         self.assertIn("cot=off", str(captured.exception))
+
+
+class LyricsAuditUnitTests(unittest.TestCase):
+    def test_rebuild_preserves_markers_and_replaces_body(self):
+        submitted = "[Intro]\n\n[Verse]\n旧一\n旧二\n\n[Outro]"
+        source = ["新一", "新二", "新三"]
+        rebuilt = _rebuild_lyrics_with_source_body(submitted, source)
+        self.assertEqual(_body_lines(rebuilt), source)
+        self.assertIn("[Intro]", rebuilt)
+        self.assertIn("[Outro]", rebuilt)
+        self.assertNotIn("旧一", rebuilt)
+
+    def test_rebuild_appends_extra_source_lines(self):
+        self.assertEqual(
+            _body_lines(_rebuild_lyrics_with_source_body("[Verse]\n唯一", ["a", "b", "c"])),
+            ["a", "b", "c"],
+        )
+
+    def test_body_lines_strips_markers_and_estimated_prefix(self):
+        self.assertEqual(_body_lines_of("[Verse]\n【估算】第一行\n\n第二行"), ["第一行", "第二行"])
+
+    def test_detect_source_returns_song_id_with_intent(self):
+        ctx = SimpleNamespace(
+            user_text="生成",
+            previous_assistant_text="《归途》的歌词如下，要用的歌词已列好",
+            conversation_text="用户：读取《归途》（歌曲 ID：abc123def456）的歌词来生成",
+        )
+        self.assertEqual(_detect_source_song_query(ctx), "abc123def456")
+
+    def test_detect_source_returns_title_without_id(self):
+        ctx = SimpleNamespace(
+            user_text="开始生成，用《星海》的歌词",
+            previous_assistant_text="",
+            conversation_text="用《星海》的歌词生成",
+        )
+        self.assertEqual(_detect_source_song_query(ctx), "星海")
+
+    def test_detect_source_none_without_source_intent(self):
+        # 只是描述某歌有多少行歌词，没有“用它来生成”的意图，不应误判为来源
+        ctx = SimpleNamespace(
+            user_text="随便来一首",
+            previous_assistant_text="《归途》有八行歌词",
+            conversation_text="《归途》歌词",
+        )
+        self.assertIsNone(_detect_source_song_query(ctx))
+
+    def test_audit_no_source_keeps_lyrics_unchanged(self):
+        ctx = SimpleNamespace(user_text="", previous_assistant_text=None, conversation_text="")
+        audit, final = _audit_lyrics_payload({}, ctx, "[Verse]\n原词")
+        self.assertFalse(audit["checked"])
+        self.assertEqual(final, "[Verse]\n原词")
+        self.assertIn("未识别到", audit["note"])
 
 
 class FakeResponse:

@@ -38,6 +38,7 @@ from app.library import SongLibrary
 from app.models import (
     CreateGenerationJobRequest,
     GenerationJob,
+    LyricLineInsert,
     LyricTextUpdate,
     LyricTimingUpdate,
     LyricsState,
@@ -410,6 +411,16 @@ def create_app(
     @application.patch("/api/songs/{song_id}/lyrics/text", response_model=LyricsState)
     def update_song_lyric_text(song_id: str, payload: LyricTextUpdate) -> LyricsState:
         return library.update_lyric_text(song_id, payload.line_index, payload.text)
+
+    @application.delete("/api/songs/{song_id}/lyrics/lines/{line_index}", response_model=LyricsState)
+    def delete_song_lyric_line(song_id: str, line_index: int) -> LyricsState:
+        if line_index < 0:
+            raise HTTPException(status_code=400, detail="歌词行号超出范围")
+        return library.delete_lyric_line(song_id, line_index)
+
+    @application.post("/api/songs/{song_id}/lyrics/lines", response_model=LyricsState)
+    def insert_song_lyric_line(song_id: str, payload: LyricLineInsert) -> LyricsState:
+        return library.insert_lyric_line(song_id, payload.after_index, payload.text)
 
     @application.post("/api/songs/{song_id}/lyrics/retry")
     def retry_song_lyrics(song_id: str) -> dict:

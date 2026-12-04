@@ -230,6 +230,12 @@ _ALIGNMENT_INTENT = re.compile(
 )
 # 明确提到 LRC / 歌词文件时是在编辑文件，不是要新的歌词草稿
 _LRC_EDIT_INTENT = re.compile(r"lrc|歌词文件")
+# 用户要求“先出歌词 / 先给我看歌词”：只要出现这种意图，本轮一律只出歌词草稿，
+# 绝不提交生成任务——即使用户同一句还带了“生成吧/提交”，也要等下一轮明确确认。
+_LYRICS_FIRST_INTENT = re.compile(
+    r"先[^\n。！？!?，,；;]{0,14}(?:歌词|词)"
+    r"|(?:歌词|词)[^\n。！？!?，,；;]{0,10}先"
+)
 
 
 def is_lyrics_only_request(text: str) -> bool:
@@ -241,6 +247,9 @@ def is_lyrics_only_request(text: str) -> bool:
         return False
     if _ALIGNMENT_INTENT.search(normalized) or _LRC_EDIT_INTENT.search(normalized):
         return False
+    # 只要用户要“先出/先看歌词”，本轮只出草稿，同句带提交口令也不提交
+    if _LYRICS_FIRST_INTENT.search(normalized):
+        return True
     if not _LYRICS_ONLY.search(normalized):
         return False
     return not _SUBMIT_COMMAND.search(normalized)
@@ -255,6 +264,9 @@ def has_explicit_generation_intent(
     if _NEGATIVE.search(normalized) or _DISCUSSION.search(normalized):
         return False
     if _POSITIVE.search(normalized):
+        # 用户要“先出/先看歌词”时，即便同句有提交口令，也不算明确生成指令
+        if _LYRICS_FIRST_INTENT.search(normalized):
+            return False
         if _LYRICS_ONLY.search(normalized) and not _SUBMIT_COMMAND.search(normalized):
             return False
         return True
@@ -277,6 +289,10 @@ class ToolContext:
     lyrics_only: bool = False
     alignment: LyricsAlignmentService | None = None
     archive: MusicArchive | None = None
+    # 生成前自审用：当前用户输入、上一轮助手文本、以及近期对话拼接文本
+    user_text: str = ""
+    previous_assistant_text: str | None = None
+    conversation_text: str = ""
 
 
 def _dump(model) -> dict:
@@ -309,6 +325,185 @@ def _guess_bpm_from_style(style: str) -> float | None:
         except ValueError:
             pass
     return None
+
+
+# ── 生成前自审：核对歌词是否为用户引用歌曲的最新 LRC 版本 ──────────────
+# 段落标记（[Verse]/[Chorus] 等）与 LRC 时间戳都形如 [xxx]，统一用这个识别
+_SECTION_MARKER = re.compile(r"^\[[^\]]+\]$")
+# LRC 估算行会带【估算】前缀，比对/重建正文时去掉，避免写进新生成的歌词
+_ESTIMATED_PREFIX = re.compile(r"^【估算】")
+# 对话中引用歌曲的两种形式：歌曲 ID（最精确）或《歌名》
+_SONG_ID_REF = re.compile(r"歌曲\s*ID[：:]\s*([0-9a-fA-F]{8,})")
+_SONG_TITLE_REF = re.compile(r"《([^》\n]{1,60})》")
+_LYRICS_MENTION = re.compile(r"歌词|lrc", re.IGNORECASE)
+# 当前轮（用户输入 + 上一轮助手）是否表达了“用某首歌的歌词来生成”的意图
+_SOURCE_INTENT = re.compile(
+    r"(?:用|读取|读|按|根据|拿|取|沿用|复用|照着|用回|的)[^。！？!?\n]{0,16}(?:歌词|lrc)"
+    r"|(?:歌词|lrc)[^。！？!?\n]{0,10}(?:来|去|生成|做|写|出|跑|沿用|用)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_lyric_line(text: str) -> str:
+    return _ESTIMATED_PREFIX.sub("", (text or "").strip()).strip()
+
+
+def _body_lines_of(lyrics: str) -> list[str]:
+    """从生成用歌词（含 [Verse] 等标记）里抽出正文行，用于和 LRC 比对。"""
+    out: list[str] = []
+    for raw in (lyrics or "").splitlines():
+        stripped = raw.strip()
+        if not stripped or _SECTION_MARKER.fullmatch(stripped):
+            continue
+        normalized = _normalize_lyric_line(stripped)
+        if normalized:
+            out.append(normalized)
+    return out
+
+
+def _rebuild_lyrics_with_source_body(submitted: str, source_body: list[str]) -> str:
+    """用来源 LRC 的正文替换 submitted 里的正文行，保留原有的段落标记与空行结构。"""
+    out: list[str] = []
+    remaining = list(source_body)
+    for raw in (submitted or "").splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            out.append("")
+        elif _SECTION_MARKER.fullmatch(stripped):
+            out.append(stripped)
+        elif remaining:
+            out.append(remaining.pop(0))
+    # 来源 LRC 比传入歌词多出来的正文行补到末尾，保证不丢词
+    out.extend(remaining)
+    return "\n".join(out)
+
+
+def _read_source_lrc_body(ctx: ToolContext, song: Song) -> list[str]:
+    """读取某首歌磁盘上当前最新的 LRC，去掉时间戳与【估算】前缀，返回正文行。"""
+    path = _lrc_file(ctx, song)  # 未启用归档或歌曲未完成会抛 ToolError
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    except OSError as exc:
+        raise ToolError(f"读取《{song.title}》歌词失败：{exc}") from exc
+    if not text.strip():
+        raise ToolError(f"《{song.title}》还没有歌词文件（LRC 为空）")
+    try:
+        lines = parse_lrc(text)
+    except ValueError as exc:
+        raise ToolError(f"《{song.title}》的 LRC 格式无效：{exc}") from exc
+    body: list[str] = []
+    for line in lines:
+        normalized = _normalize_lyric_line(str(line.get("text") or ""))
+        if normalized:
+            body.append(normalized)
+    if not body:
+        raise ToolError(f"《{song.title}》的 LRC 没有可唱正文")
+    return body
+
+
+def _detect_source_song_query(ctx: ToolContext) -> str | None:
+    """从对话上下文推断用户是否要求沿用某首歌的歌词；返回歌名或歌曲 ID。"""
+    user_text = getattr(ctx, "user_text", "") or ""
+    previous = getattr(ctx, "previous_assistant_text", None) or ""
+    exchange = " ".join(part for part in (user_text, previous) if part)
+    if not _SOURCE_INTENT.search(exchange):
+        return None
+    text = getattr(ctx, "conversation_text", "") or exchange
+    if not _LYRICS_MENTION.search(text):
+        return None
+    ids = _SONG_ID_REF.findall(text)
+    if ids:
+        return ids[-1]
+    titles = _SONG_TITLE_REF.findall(text)
+    if titles:
+        return titles[-1]
+    return None
+
+
+def _audit_lyrics_payload(
+    args: dict, ctx: ToolContext, current_lyrics: str
+) -> tuple[dict, str]:
+    """生成前自审歌词来源。
+
+    优先使用 args["lyrics_from_song"] 显式指定的来源；未指定时从对话上下文兜底识别。
+    找到来源后读取其磁盘上最新 LRC，与传入歌词正文逐行比对：
+    - 一致 → 放行；
+    - 不一致 → 自动改用 LRC 里的最新歌词（保留传入歌词的段落标记）。
+    显式指定来源但读不到 LRC 时抛 ToolError，阻止用错误歌词生成。
+
+    返回 (audit 报告, 应使用的最终歌词文本)。会从 args 中弹出 lyrics_from_song，
+    避免它进入 CreateGenerationJobRequest（该模型 extra=forbid）。
+    """
+    audit: dict[str, Any] = {
+        "checked": False,
+        "source_song": None,
+        "source_song_id": None,
+        "source_line_count": 0,
+        "submitted_line_count": 0,
+        "body_matched": None,
+        "lyrics_corrected": False,
+        "duration_enforced": True,
+        "issues": [],
+        "note": "",
+    }
+    explicit_query = args.pop("lyrics_from_song", None)
+    source_song: Song | None = None
+    explicit = False
+    if isinstance(explicit_query, str) and explicit_query.strip():
+        explicit = True
+        try:
+            source_song = _find_song(explicit_query.strip(), _song_rows(ctx))
+        except ToolError as exc:
+            audit["issues"].append(str(exc))
+            raise ToolError(
+                f"生成前自审失败：lyrics_from_song 指定的《{explicit_query}》找不到"
+            ) from exc
+    else:
+        detected = _detect_source_song_query(ctx)
+        if detected:
+            try:
+                source_song = _find_song(detected, _song_rows(ctx))
+            except ToolError:
+                source_song = None  # 兜底识别失败不阻断正常生成
+
+    if source_song is None:
+        audit["note"] = "未识别到歌词来源歌曲，按传入歌词生成"
+        return audit, current_lyrics
+
+    audit["checked"] = True
+    audit["source_song"] = source_song.title
+    audit["source_song_id"] = source_song.id
+    try:
+        source_body = _read_source_lrc_body(ctx, source_song)
+    except ToolError as exc:
+        if explicit:
+            raise
+        audit["issues"].append(f"无法读取《{source_song.title}》的 LRC：{exc}")
+        audit["note"] = f"无法核对《{source_song.title}》的歌词，按传入歌词生成"
+        return audit, current_lyrics
+
+    submitted_body = _body_lines_of(current_lyrics)
+    audit["source_line_count"] = len(source_body)
+    audit["submitted_line_count"] = len(submitted_body)
+    if submitted_body == source_body:
+        audit["body_matched"] = True
+        audit["note"] = (
+            f"歌词正文与《{source_song.title}》最新 LRC 一致（{len(source_body)} 行），自审通过"
+        )
+        return audit, current_lyrics
+
+    corrected = _rebuild_lyrics_with_source_body(current_lyrics, source_body)
+    audit["body_matched"] = False
+    audit["lyrics_corrected"] = True
+    audit["issues"].append(
+        f"传入歌词正文（{len(submitted_body)} 行）与《{source_song.title}》最新 LRC"
+        f"（{len(source_body)} 行）不一致，已自动改用 LRC 中的最新歌词"
+    )
+    audit["note"] = (
+        f"检测到传入歌词与《{source_song.title}》最新 LRC 不一致，"
+        f"已自动校正为最新 LRC 歌词（{len(source_body)} 行）后再生成"
+    )
+    return audit, corrected
 
 
 def _generate(args: dict, ctx: ToolContext) -> dict:
@@ -349,6 +544,12 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
     # 歌词唱完 RunningHub 会自然收尾；只有上限不够才会硬切，固定 300 秒可避免结尾被截断。
     payload["duration_seconds"] = 300.0
 
+    # 生成前自审：若用户要求沿用某首歌的歌词，强制核对其磁盘上最新 LRC，
+    # 传入歌词过旧/未修改时自动改用最新 LRC 歌词，再继续后续校验。
+    audit, payload["lyrics"] = _audit_lyrics_payload(
+        payload, ctx, str(payload.get("lyrics") or "")
+    )
+
     # 参数完整性校验（不是硬算，是守门）：
     # 只对"明确声明纯器乐/ instrumental"的场景强制要求 lyrics 段落标记模板 + cot=full
     # 不再把 EDM/dance/house 等同纯器乐——这些曲风可以有 vocal 歌词，让 LLM 自己决定
@@ -388,11 +589,14 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
         raise ToolError(f"生成任务登记失败：{getattr(exc, 'detail', exc)}") from exc
     ctx.generation_job = job
     _emit_job(ctx, job)
+    base_note = "任务已登记并等待 RunningHub 提交；不要承诺已经生成完成，也不要重复提交"
+    note = f"{audit['note']}；{base_note}" if audit.get("note") else base_note
     return {
         "ok": True,
         "deduplicated": False,
         "job": _dump(job),
-        "note": "任务已登记并等待 RunningHub 提交；不要承诺已经生成完成，也不要重复提交",
+        "audit": audit,
+        "note": note,
     }
 
 
@@ -619,9 +823,13 @@ def _regenerate(args: dict, ctx: ToolContext) -> dict:
         if not isinstance(style, str) or not style.strip():
             raise ToolError("生成参数无效：style 必须是非空英文风格描述")
         overrides["style"] = style.strip()
-    if args.get("lyrics") is not None:
-        if not isinstance(args["lyrics"], str):
-            raise ToolError("生成参数无效：lyrics 必须是字符串")
+    # 生成前自审：若本轮要求沿用某首歌的歌词，强制核对其磁盘上最新 LRC，
+    # 传入歌词过旧/未修改时自动改用最新 LRC 歌词（会弹出 args 里的 lyrics_from_song）。
+    current_lyrics = args["lyrics"] if isinstance(args.get("lyrics"), str) else ""
+    audit, verified_lyrics = _audit_lyrics_payload(args, ctx, current_lyrics)
+    if audit["checked"]:
+        overrides["lyrics"] = verified_lyrics
+    elif isinstance(args.get("lyrics"), str):
         overrides["lyrics"] = args["lyrics"]
     # 完整优先：固定用 RunningHub 上限 5 分钟（300 秒），歌词唱完会自然收尾
     overrides["duration_seconds"] = 300.0
@@ -639,20 +847,23 @@ def _regenerate(args: dict, ctx: ToolContext) -> dict:
     body_lines = sum(
         1 for line in job.request.lyrics.splitlines() if line.strip() and not line.strip().startswith("[")
     )
+    base_note = (
+        f"已用新歌名《{job.request.title}》重新提交（{body_lines} 行歌词，"
+        f"{job.request.duration_seconds} 秒，BPM {_guess_bpm_from_style(job.request.style) or '未标注'}），"
+        "旧歌曲保持不变；新版本生成完成后会作为独立歌曲出现在曲库，不要和旧版本混为一首"
+    )
+    note = f"{audit['note']}；{base_note}" if audit.get("note") else base_note
     return {
         "ok": True,
         "job": _dump(job),
         "title": job.request.title,
+        "audit": audit,
         "applied": {
             "lyrics_lines": body_lines,
             "duration_seconds": job.request.duration_seconds,
             "bpm": _guess_bpm_from_style(job.request.style),
         },
-        "note": (
-            f"已用新歌名《{job.request.title}》重新提交（{body_lines} 行歌词，"
-            f"{job.request.duration_seconds} 秒，BPM {_guess_bpm_from_style(job.request.style) or '未标注'}），"
-            "旧歌曲保持不变；新版本生成完成后会作为独立歌曲出现在曲库，不要和旧版本混为一首"
-        ),
+        "note": note,
     }
 
 
