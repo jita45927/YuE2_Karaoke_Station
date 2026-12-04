@@ -41,7 +41,8 @@ export async function fetchSongs(signal?: AbortSignal): Promise<Song[]> {
 
 export async function fetchSongLyrics(song: Song, signal?: AbortSignal): Promise<Response> {
   if (!song.lyrics_url) throw new Error('同名 LRC 尚未生成');
-  return fetch(await resolvePlayerResourceUrl(song.lyrics_url), { signal });
+  // LRC 内容会在同一 URL 下被重新对齐或手动调时改写，必须绕过浏览器缓存
+  return fetch(await resolvePlayerResourceUrl(song.lyrics_url), { signal, cache: 'no-store' });
 }
 
 export async function retrySongLyrics(songId: string): Promise<void> {

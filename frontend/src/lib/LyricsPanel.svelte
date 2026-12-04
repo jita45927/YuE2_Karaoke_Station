@@ -32,6 +32,11 @@
   let saving = false;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingSaves = new Map<string, { index: number; edge: 'start' | 'end'; seconds: number }>();
+  let editing: { index: number; edge: 'start' | 'end' } | null = null;
+  let editValue = '';
+  let editInput: HTMLInputElement | null = null;
+  // 双击时间值进入编辑后，滚轮按 0.3 秒步进调节
+  const WHEEL_STEP = 0.3;
 
   $: details = state?.song_id === songId ? state : null;
   $: lines = details?.lines ?? [];
@@ -75,34 +80,138 @@
     return end === null ? '—' : formatTime(end);
   }
 
-  function nudge(index: number, edge: 'start' | 'end', direction: number, event: MouseEvent): void {
-    if (!songId) return;
-    const current = edge === 'start' ? displayLines[index].start_seconds : endSeconds(index);
-    if (current === null) return;
-    const step = event.shiftKey ? 1 : 0.1;
-    const lower =
-      edge === 'start'
-        ? index > 0 ? displayLines[index - 1].start_seconds + 0.01 : 0
-        : displayLines[index].start_seconds + 0.01;
-    const upper =
-      edge === 'start'
-        ? index + 1 < displayLines.length ? displayLines[index + 1].start_seconds - 0.01 : Infinity
-        : index + 2 < displayLines.length ? displayLines[index + 2].start_seconds - 0.01 : Infinity;
-    const target = Math.round(Math.min(upper, Math.max(lower, current + direction * step)) * 100) / 100;
-    if (Math.abs(target - current) < 0.005) return;
+  function roundTiming(seconds: number): number {
+    return Math.round(seconds * 100) / 100;
+  }
 
-    displayLines = displayLines.map((line, lineIndex) => {
-      if (edge === 'start' && lineIndex === index) return { ...line, start_seconds: target };
-      if (edge === 'end' && lineIndex === index + 1) return { ...line, start_seconds: target };
-      return line;
-    });
+  /** 时间可调范围：开始不能越过相邻行，结束等于下一行开始。 */
+  function timingBounds(index: number, edge: 'start' | 'end'): { lower: number; upper: number } | null {
+    if (edge === 'start') {
+      return {
+        lower: index > 0 ? displayLines[index - 1].start_seconds + 0.01 : 0,
+        upper: index + 1 < displayLines.length ? displayLines[index + 1].start_seconds - 0.01 : Infinity,
+      };
+    }
+    if (endSeconds(index) === null) return null;
+    return {
+      lower: displayLines[index].start_seconds + 0.01,
+      upper: index + 2 < displayLines.length ? displayLines[index + 2].start_seconds - 0.01 : Infinity,
+    };
+  }
+
+  function queueTimingSave(index: number, edge: 'start' | 'end', seconds: number): void {
     saveError = '';
-    pendingSaves.set(`${index}:${edge}`, { index, edge, seconds: target });
+    pendingSaves.set(`${index}:${edge}`, { index, edge, seconds });
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
       void flushSaves();
     }, 250);
+  }
+
+  /** 应用已校验的时间值到界面并排队保存；结束时间写入下一行的开始时间。 */
+  function applyTiming(index: number, edge: 'start' | 'end', seconds: number): void {
+    const target = roundTiming(seconds);
+    displayLines = displayLines.map((line, lineIndex) => {
+      if (edge === 'start' && lineIndex === index) return { ...line, start_seconds: target };
+      if (edge === 'end' && lineIndex === index + 1) return { ...line, start_seconds: target };
+      return line;
+    });
+    queueTimingSave(index, edge, target);
+  }
+
+  function nudge(index: number, edge: 'start' | 'end', direction: number, event: MouseEvent): void {
+    if (!songId) return;
+    const bounds = timingBounds(index, edge);
+    if (!bounds) return;
+    const current = edge === 'start' ? displayLines[index].start_seconds : endSeconds(index);
+    if (current === null) return;
+    const step = event.shiftKey ? 1 : 0.1;
+    const target = Math.round(Math.min(bounds.upper, Math.max(bounds.lower, current + direction * step)) * 100) / 100;
+    if (Math.abs(target - current) < 0.005) return;
+    applyTiming(index, edge, target);
+  }
+
+  function parseTimeInput(text: string): number | null {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/^(\d+):(\d{1,2}(?:\.\d+)?)$/);
+    if (match) {
+      const seconds = Number(match[1]) * 60 + Number(match[2]);
+      return Number.isFinite(seconds) ? seconds : null;
+    }
+    const raw = Number(trimmed);
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+
+  async function startEditing(index: number, edge: 'start' | 'end'): Promise<void> {
+    if (!songId) return;
+    const current = edge === 'start' ? displayLines[index].start_seconds : endSeconds(index);
+    if (current === null) return;
+    editing = { index, edge };
+    editValue = formatTime(current);
+    await tick();
+    editInput?.focus();
+    editInput?.select();
+  }
+
+  function cancelEditing(): void {
+    editing = null;
+    editValue = '';
+  }
+
+  /** Enter/失焦提交输入；格式或范围不合法时保留提示并退出编辑。 */
+  function commitEditing(): void {
+    if (!editing) return;
+    const { index, edge } = editing;
+    const parsed = parseTimeInput(editValue);
+    if (parsed === null) {
+      saveError = '时间格式应为 分:秒（如 1:23.4），也可直接输入秒数';
+      cancelEditing();
+      return;
+    }
+    const bounds = timingBounds(index, edge);
+    if (!bounds || parsed < bounds.lower || parsed > bounds.upper) {
+      const label = edge === 'start' ? '开始时间' : '结束时间';
+      saveError = `${label}需在 ${formatTime(bounds?.lower ?? 0)} ~ ${bounds?.upper === Infinity ? '—' : formatTime(bounds?.upper ?? 0)} 之间`;
+      cancelEditing();
+      return;
+    }
+    cancelEditing();
+    applyTiming(index, edge, parsed);
+  }
+
+  /** 编辑态滚轮调整：上滚延后、下滚提前，每次 0.3 秒。 */
+  function handleWheel(event: WheelEvent): void {
+    if (!editing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { index, edge } = editing;
+    const bounds = timingBounds(index, edge);
+    if (!bounds) return;
+    const direction = event.deltaY < 0 ? 1 : -1;
+    const current = parseTimeInput(editValue)
+      ?? (edge === 'start' ? displayLines[index].start_seconds : endSeconds(index))
+      ?? 0;
+    const target = roundTiming(Math.min(bounds.upper, Math.max(bounds.lower, current + direction * WHEEL_STEP)));
+    editValue = formatTime(target);
+    applyTiming(index, edge, target);
+  }
+
+  function handleEditKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitEditing();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEditing();
+    }
+  }
+
+  function handleValueKeydown(event: KeyboardEvent, index: number, edge: 'start' | 'end'): void {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void startEditing(index, edge);
   }
 
   async function flushSaves(): Promise<void> {
@@ -166,7 +275,7 @@
   {/if}
 
   {#if displayLines.length > 0 && viewStatus !== 'instrumental'}
-    <p class="timing-hint">悬停歌词行可微调开始/结束时间，按住 Shift 点击一次调整 1 秒</p>
+    <p class="timing-hint">双击时间可手动输入；编辑时滚轮每格调节 0.3 秒，悬停也可用 ‹ ›（Shift 一次 1 秒）</p>
   {/if}
 
   {#if waitingForModel && displayLines.length > 0}
@@ -216,7 +325,27 @@
                     title="开始时间提前，Shift+点击一次 1 秒"
                     on:click|stopPropagation={(event) => nudge(index, 'start', -1, event)}
                   >‹</button>
-                  <span class="timing-value" title="本行开始时间">{formatTime(line.start_seconds)}</span>
+                  {#if editing && editing.index === index && editing.edge === 'start'}
+                    <input
+                      class="timing-input"
+                      bind:this={editInput}
+                      bind:value={editValue}
+                      aria-label="输入本行开始时间"
+                      title="输入 分:秒（如 1:23.4），滚轮每格 0.3 秒"
+                      on:keydown={handleEditKeydown}
+                      on:blur={commitEditing}
+                      on:wheel|preventDefault={handleWheel}
+                    />
+                  {:else}
+                    <span
+                      class="timing-value"
+                      role="button"
+                      tabindex="0"
+                      title="双击手动输入，滚轮每格 0.3 秒"
+                      on:dblclick|stopPropagation={() => void startEditing(index, 'start')}
+                      on:keydown={(event) => handleValueKeydown(event, index, 'start')}
+                    >{formatTime(line.start_seconds)}</span>
+                  {/if}
                   <button
                     type="button"
                     aria-label="本行开始时间延后"
@@ -233,7 +362,29 @@
                     disabled={endSeconds(index) === null}
                     on:click|stopPropagation={(event) => nudge(index, 'end', -1, event)}
                   >‹</button>
-                  <span class="timing-value" title="本行结束时间">{endLabel(index)}</span>
+                  {#if editing && editing.index === index && editing.edge === 'end'}
+                    <input
+                      class="timing-input"
+                      bind:this={editInput}
+                      bind:value={editValue}
+                      aria-label="输入本行结束时间"
+                      title="输入 分:秒（如 1:23.4），滚轮每格 0.3 秒"
+                      on:keydown={handleEditKeydown}
+                      on:blur={commitEditing}
+                      on:wheel|preventDefault={handleWheel}
+                    />
+                  {:else if endSeconds(index) !== null}
+                    <span
+                      class="timing-value"
+                      role="button"
+                      tabindex="0"
+                      title="双击手动输入，滚轮每格 0.3 秒"
+                      on:dblclick|stopPropagation={() => void startEditing(index, 'end')}
+                      on:keydown={(event) => handleValueKeydown(event, index, 'end')}
+                    >{endLabel(index)}</span>
+                  {:else}
+                    <span class="timing-value" title="本行结束时间">{endLabel(index)}</span>
+                  {/if}
                   <button
                     type="button"
                     aria-label="本行结束时间延后"
@@ -308,7 +459,10 @@
   li:hover .timing-tools, li:focus-within .timing-tools { opacity: 1; pointer-events: auto; }
   .timing-row { display: flex; align-items: center; gap: 4px; }
   .timing-label { width: 10px; color: #6f6f79; font-size: 9px; }
-  .timing-value { min-width: 42px; color: #b8b8c2; font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; }
+  .timing-value { min-width: 42px; color: #b8b8c2; font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; cursor: text; }
+  .timing-value:hover { color: var(--accent-soft); }
+  .timing-input { width: 48px; padding: 0 2px; border: 1px solid rgba(var(--accent-rgb), .5); border-radius: 4px; color: #e6e6ec; background: #15151b; font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; outline: none; }
+  .timing-input:focus { border-color: var(--accent); }
   .timing-tools button { width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: #c9c9d1; background: rgba(255,255,255,.06); font-size: 12px; line-height: 1; cursor: pointer; }
   .timing-tools button:hover:not(:disabled) { color: var(--accent); background: rgba(var(--accent-rgb), .18); }
   .timing-tools button:disabled { opacity: .35; cursor: default; }

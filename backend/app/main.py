@@ -137,7 +137,7 @@ def create_app(
         allow_origins=["null"],
         allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
         allow_credentials=False,
-        allow_methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Range"],
         expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "X-Conversation-Id"],
     )
