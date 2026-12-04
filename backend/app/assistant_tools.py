@@ -210,6 +210,13 @@ _CONFIRM_REQUEST = re.compile(
     r"|(?:要不要|需不需要|要)(?:我|帮你)?[^。！？!?\n]{0,20}(?:提交|重新提交|生成|重跑)"
     r"|(?:你|您)说[^。！？!?\n]{0,16}(?:我就|再)(?:提交|生成|跑)"
 )
+# 软件使用/设置/技术问题不是歌词草稿请求
+_HELP_INTENT = re.compile(
+    r"(?:怎么|如何|怎样|在哪|哪里|为什么|是什么|什么意思|区别|特点|能不能|可以吗|是否|哪些|"
+    r"设置|配置|填写|填什么|获取|获得|申请|注册|教程|操作|功能|界面|按钮|"
+    r"api|密钥|key|url|模型|对齐|时间轴|lrc|桌面歌词|cuda|cpu|算力|本地|云端|"
+    r"限制|上限|最长|最短|最大|费用|收费|额度|安装|卸载|数据目录|端口|日志)"
+)
 # 重新计算歌词时间轴属于对齐操作，不是要新的歌词草稿
 _ALIGNMENT_INTENT = re.compile(
     r"(?:重算|重新计算|重新算|重新对齐|重新对位|重新匹配)"
@@ -228,7 +235,11 @@ _LRC_EDIT_INTENT = re.compile(r"lrc|歌词文件")
 def is_lyrics_only_request(text: str) -> bool:
     """本轮只要歌词草稿，不能提交生成任务。"""
     normalized = " ".join(text.strip().lower().split())
-    if not normalized or _ALIGNMENT_INTENT.search(normalized) or _LRC_EDIT_INTENT.search(normalized):
+    if not normalized:
+        return False
+    if _HELP_INTENT.search(normalized):
+        return False
+    if _ALIGNMENT_INTENT.search(normalized) or _LRC_EDIT_INTENT.search(normalized):
         return False
     if not _LYRICS_ONLY.search(normalized):
         return False

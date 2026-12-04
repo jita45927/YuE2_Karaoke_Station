@@ -75,8 +75,22 @@ class LyricTimingUpdate(BaseModel):
     model_config = {"extra": "forbid"}
 
     line_index: int = Field(ge=0)
-    start_seconds: float | None = None
-    end_seconds: float | None = None
+    start_seconds: float = Field(ge=0)
+
+
+class LyricTextUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    line_index: int = Field(ge=0)
+    text: str = Field(max_length=1000)
+
+    @field_validator("text")
+    @classmethod
+    def clean_text(cls, value: str) -> str:
+        value = value.strip()
+        if "\n" in value or "\r" in value:
+            raise ValueError("歌词行不能包含换行")
+        return value
 
 
 class LyricsState(BaseModel):

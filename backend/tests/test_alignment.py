@@ -87,6 +87,49 @@ class LrcTextTests(unittest.TestCase):
     def test_missing_real_word_does_not_invent_a_line_time(self):
         self.assertEqual(serialize_lrc(aggregate_words("有词\n无时间", [word(0, 2.0)])), "[00:02.00]有词\n")
 
+    def test_out_of_order_word_starts_are_pushed_forward(self):
+        lines = aggregate_words("第一行\n第二行", [word(0, 5.0), word(1, 2.0)])
+        self.assertEqual([line["start_seconds"] for line in lines], [5.0, 5.5])
+
+    def test_unsung_tail_lines_are_removed(self):
+        lines = aggregate_words(
+            "第一行\n第二行\n第三行\n第四行",
+            [
+                word(0, 1.0),
+                word(1, 2.0),
+                word(2, 2.5, confidence=0.45),
+                word(3, 2.9, confidence=0.3),
+            ],
+        )
+        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行"])
+
+    def test_low_confidence_line_in_middle_is_kept(self):
+        lines = aggregate_words(
+            "第一行\n第二行\n第三行",
+            [word(0, 1.0), word(1, 2.0, confidence=0.3), word(2, 3.0)],
+        )
+        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行", "第三行"])
+
+    def test_all_low_confidence_falls_back_to_estimation(self):
+        lines = aggregate_words(
+            "第一行\n第二行",
+            [word(0, 1.0, confidence=0.3), word(1, 2.0, confidence=0.3)],
+        )
+        self.assertEqual(lines, [])
+
+    def test_single_false_hit_in_tail_is_removed(self):
+        words = [word(0, 1.0), word(1, 2.0), word(2, 3.0), word(3, 4.0)]
+        words.extend(word(3, 4.1 + offset * 0.01, confidence=0.45) for offset in range(9))
+        lines = aggregate_words("第一行\n第二行\n第三行\n第四行", words)
+        self.assertEqual([line["text"] for line in lines], ["第一行", "第二行", "第三行"])
+
+    def test_line_start_uses_first_real_word(self):
+        lines = aggregate_words(
+            "第一行",
+            [word(0, 1.0, confidence=0.45), word(0, 2.0, confidence=0.9)],
+        )
+        self.assertEqual(lines[0]["start_seconds"], 2.0)
+
     def test_estimated_and_instrumental_are_explicit(self):
         estimated = estimated_lines("甲\n乙", 10)
         self.assertEqual(serialize_lrc(estimated), "[00:00.00]【估算】甲\n[00:05.00]【估算】乙\n")

@@ -344,6 +344,28 @@ class AssistantApiTests(unittest.TestCase):
         self.assertFalse(is_lyrics_only_request("修改《归途》的 LRC 文件"))
         self.assertFalse(is_lyrics_only_request("把这首诗的歌词文件改一下"))
 
+    def test_software_help_questions_are_not_lyrics_drafts(self):
+        for text in (
+            "API 的获得与设置",
+            "大模型的 URL 和模型名怎么填",
+            "桌面歌词怎么打开",
+            "手动修改歌词时间怎么操作",
+            "自动对齐歌词失败怎么办",
+            "CPU 和 CUDA 怎么选",
+            "哪些用本地算力哪些用云端算力",
+            "歌曲时长有什么限制",
+            "small、medium、large-v3 有什么区别",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(is_lyrics_only_request(text), text)
+        self.assertTrue(is_lyrics_only_request("帮我改一下这句歌词"))
+        self.assertTrue(is_lyrics_only_request("先给我写段歌词"))
+
+        from app.assistant_knowledge import APP_HELP
+
+        for topic in ("RunningHub", "Base URL", "桌面歌词", "CUDA", "0.5 秒", "300 秒"):
+            self.assertIn(topic, APP_HELP)
+
     def test_lyrics_and_title_request_waits_for_confirmation(self):
         text = "重新生成一首中文女声流行音乐，思念主题，帮我写歌词和歌名，押韵一些"
         self.assertTrue(is_lyrics_only_request(text), text)

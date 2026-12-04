@@ -56,7 +56,6 @@ export async function retrySongLyrics(songId: string): Promise<void> {
 export async function updateLyricTiming(
   songId: string,
   lineIndex: number,
-  edge: 'start' | 'end',
   seconds: number,
 ): Promise<void> {
   const response = await fetch(
@@ -64,14 +63,26 @@ export async function updateLyricTiming(
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        edge === 'start'
-          ? { line_index: lineIndex, start_seconds: seconds }
-          : { line_index: lineIndex, end_seconds: seconds },
-      ),
+      body: JSON.stringify({ line_index: lineIndex, start_seconds: seconds }),
     },
   );
   if (!response.ok) throw await responseError(response, '歌词时间调整失败');
+}
+
+export async function updateLyricText(
+  songId: string,
+  lineIndex: number,
+  text: string,
+): Promise<void> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/text`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ line_index: lineIndex, text }),
+    },
+  );
+  if (!response.ok) throw await responseError(response, '歌词修改保存失败');
 }
 
 export async function regenerateSong(songId: string): Promise<GenerationJob> {

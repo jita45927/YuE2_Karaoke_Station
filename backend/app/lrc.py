@@ -8,6 +8,19 @@ from collections import defaultdict
 from typing import Any, Iterable
 
 _SECTION_TAG = re.compile(r"^\[[^\]]+\]$")
+MIN_TIMING_GAP = 0.5
+MIN_LINE_MATCH_RATIO = 0.35
+
+
+def repair_timing_order(lines: list[dict[str, Any]]) -> bool:
+    """把倒序的开始时间向后推，修复历史对齐或人工编辑留下的异常。"""
+    repaired = False
+    for index in range(1, len(lines)):
+        previous = float(lines[index - 1]["start_seconds"])
+        if float(lines[index]["start_seconds"]) < previous:
+            lines[index]["start_seconds"] = round(previous + MIN_TIMING_GAP, 3)
+            repaired = True
+    return repaired
 
 
 def lyric_lines(lyrics_text: str) -> list[tuple[int, str]]:
@@ -53,8 +66,8 @@ def detect_language(lyrics_text: str) -> str:
     return "zh"
 
 
-def parse_lrc(text: str) -> list[dict[str, Any]]:
-    """解析手工编辑的 LRC；时间戳必须非递减，格式无效时抛出 ValueError。"""
+def parse_lrc(text: str, *, repair_order: bool = False) -> list[dict[str, Any]]:
+    """解析手工编辑的 LRC；repair_order=True 时把倒序时间向后修正而不是报错。"""
     lines: list[dict[str, Any]] = []
     previous = -1.0
     for number, raw in enumerate((text or "").splitlines(), start=1):
@@ -65,8 +78,12 @@ def parse_lrc(text: str) -> list[dict[str, Any]]:
         if match is None:
             raise ValueError(f"第 {number} 行不是合法的 LRC（需要 [mm:ss.xx] 开头）")
         start = int(match.group(1)) * 60 + float(match.group(2))
-        if not math.isfinite(start) or start < previous:
-            raise ValueError(f"第 {number} 行时间戳必须不早于上一行")
+        if not math.isfinite(start):
+            raise ValueError(f"第 {number} 行时间格式无效")
+        if start < previous:
+            if not repair_order:
+                raise ValueError(f"第 {number} 行时间戳必须不早于上一行")
+            start = round(previous + MIN_TIMING_GAP, 3)
         previous = start
         content = match.group(3).strip()
         lines.append(
@@ -88,8 +105,16 @@ def serialize_lrc(lines: Iterable[dict[str, Any]]) -> str:
     )
 
 
+def _word_confidence(word: dict[str, Any]) -> float | None:
+    try:
+        value = float(word.get("confidence"))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def aggregate_words(lyrics_text: str, words: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """每行采用首个有效词的真实起点；没有有效词的演唱行不虚构时间。"""
+    """每行只取真实命中词的开始位置；尾部整行没有可靠命中就停止，不虚构结束时间。"""
     by_line: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for word in words:
         try:
@@ -104,26 +129,39 @@ def aggregate_words(lyrics_text: str, words: Iterable[dict[str, Any]]) -> list[d
             continue
         by_line[line_index].append(word)
 
-    result: list[dict[str, Any]] = []
-    for line_index, text in lyric_lines(lyrics_text):
-        candidates: list[tuple[float, int, dict[str, Any]]] = []
-        for order, word in enumerate(by_line.get(line_index, [])):
-            try:
-                start = float(word["start"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if math.isfinite(start) and start >= 0:
-                candidates.append((start, order, word))
-        if not candidates:
+    source = list(lyric_lines(lyrics_text))
+    if not source:
+        return []
+
+    # 最后一行必须有足够比例的真实命中；它之后的行都是未唱出的尾部
+    last_supported = -1
+    for position, (line_index, _) in enumerate(source):
+        grouped = by_line.get(line_index, [])
+        if not grouped:
             continue
-        start = min(candidates, key=lambda item: (item[0], item[1]))[0]
+        hits = sum(1 for word in grouped if (_word_confidence(word) or 0.0) >= 0.85)
+        if hits / len(grouped) >= MIN_LINE_MATCH_RATIO:
+            last_supported = position
+    if last_supported < 0:
+        return []
+
+    result: list[dict[str, Any]] = []
+    last_start = -1.0
+    for line_index, text in source[: last_supported + 1]:
+        grouped = by_line.get(line_index, [])
+        if not grouped:
+            continue
+        real_words = [word for word in grouped if (_word_confidence(word) or 0.0) >= 0.85]
+        candidates = real_words or grouped
+        start = min(float(word["start"]) for word in candidates)
+        # 词级识别偶尔会把后一句标到前一句之前，这里只向后修正
+        if start < last_start:
+            start = round(last_start + MIN_TIMING_GAP, 3)
+        last_start = start
         confidences: list[float] = []
-        for word in by_line[line_index]:
-            try:
-                confidence = float(word.get("confidence"))
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(confidence):
+        for word in grouped:
+            confidence = _word_confidence(word)
+            if confidence is not None:
                 confidences.append(max(0.0, min(1.0, confidence)))
         result.append(
             {

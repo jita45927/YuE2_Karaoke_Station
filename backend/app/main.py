@@ -38,6 +38,7 @@ from app.library import SongLibrary
 from app.models import (
     CreateGenerationJobRequest,
     GenerationJob,
+    LyricTextUpdate,
     LyricTimingUpdate,
     LyricsState,
     Song,
@@ -404,14 +405,11 @@ def create_app(
 
     @application.patch("/api/songs/{song_id}/lyrics/timing", response_model=LyricsState)
     def update_song_lyric_timing(song_id: str, payload: LyricTimingUpdate) -> LyricsState:
-        if payload.start_seconds is None and payload.end_seconds is None:
-            raise HTTPException(status_code=400, detail="至少需要提供开始或结束时间")
-        return library.update_lyric_timing(
-            song_id,
-            payload.line_index,
-            start_seconds=payload.start_seconds,
-            end_seconds=payload.end_seconds,
-        )
+        return library.update_lyric_timing(song_id, payload.line_index, payload.start_seconds)
+
+    @application.patch("/api/songs/{song_id}/lyrics/text", response_model=LyricsState)
+    def update_song_lyric_text(song_id: str, payload: LyricTextUpdate) -> LyricsState:
+        return library.update_lyric_text(song_id, payload.line_index, payload.text)
 
     @application.post("/api/songs/{song_id}/lyrics/retry")
     def retry_song_lyrics(song_id: str) -> dict:

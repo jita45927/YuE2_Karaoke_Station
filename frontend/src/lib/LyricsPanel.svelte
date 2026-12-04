@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import { findLyricLineIndex } from './lrc';
   import { alignmentSetup } from './alignmentSetupStore.ts';
-  import { retrySongLyrics, updateLyricTiming } from './playerApi';
+  import { retrySongLyrics, updateLyricText, updateLyricTiming } from './playerApi';
   import { reloadLyrics } from './playerStore.ts';
   import type { LyricsLine, LyricsState, LyricsStatus } from './types';
 
@@ -29,23 +29,40 @@
   let displayLines: LyricsLine[] = [];
   let sourceLines: LyricsLine[] | null = null;
   let saveError = '';
+  // 黄色提示可手动关闭；换歌或提示内容变化后重新显示
+  let dismissedNoticeKey = '';
   let saving = false;
+  let flushing = false;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingSaves = new Map<string, { index: number; edge: 'start' | 'end'; seconds: number }>();
-  let editing: { index: number; edge: 'start' | 'end' } | null = null;
+  let pendingSaves = new Map<string, { songId: string; index: number; seconds: number }>();
+  let editing: number | null = null;
   let editValue = '';
   let editInput: HTMLInputElement | null = null;
+  let editingText: number | null = null;
+  let textValue = '';
+  let textInput: HTMLInputElement | null = null;
+  let savingText = false;
   // 双击时间值进入编辑后，滚轮按 0.3 秒步进调节
   const WHEEL_STEP = 0.3;
+  // 相邻歌词行之间至少保留 0.5 秒，太短实际没法看清/唱
+  const MIN_GAP = 0.5;
 
   $: details = state?.song_id === songId ? state : null;
   $: lines = details?.lines ?? [];
   // 本地副本用于点击后立即反馈；服务器重新读取后再覆盖
   $: if (lines !== sourceLines) {
     sourceLines = lines;
-    displayLines = lines.map((line) => ({ ...line }));
+    displayLines = normalizeOrder(lines);
   }
   $: viewStatus = details?.status ?? status;
+  $: noticeText =
+    viewStatus === 'estimated'
+      ? '当前为估算时间，不是真实语音识别对齐。'
+      : viewStatus === 'failed'
+        ? details?.error || '歌词处理失败，音频仍可正常播放。'
+        : details?.error || '';
+  $: noticeKey = noticeText ? `${songId ?? ''}:${viewStatus}:${noticeText}` : '';
+  $: showNotice = Boolean(noticeText) && noticeKey !== dismissedNoticeKey;
   $: currentIndex = findLyricLineIndex(displayLines, currentTime);
   $: lowConfidence = new Set(details?.low_confidence_line_indexes ?? []);
   $: scrollKey = `${currentIndex}|${refreshToken}`;
@@ -70,38 +87,75 @@
     return `${minutes}:${rest.toFixed(1).padStart(4, '0')}`;
   }
 
-  /** 结束时间由下一行开始时间决定，末行没有可调整的结束时间。 */
-  function endSeconds(index: number): number | null {
-    return index + 1 < displayLines.length ? displayLines[index + 1].start_seconds : null;
-  }
-
-  function endLabel(index: number): string {
-    const end = endSeconds(index);
-    return end === null ? '—' : formatTime(end);
-  }
-
+  /** 结束时间由下一行开始时间自然决定，不单独编辑。 */
   function roundTiming(seconds: number): number {
     return Math.round(seconds * 100) / 100;
   }
 
-  /** 时间可调范围：开始不能越过相邻行，结束等于下一行开始。 */
-  function timingBounds(index: number, edge: 'start' | 'end'): { lower: number; upper: number } | null {
-    if (edge === 'start') {
-      return {
-        lower: index > 0 ? displayLines[index - 1].start_seconds + 0.01 : 0,
-        upper: index + 1 < displayLines.length ? displayLines[index + 1].start_seconds - 0.01 : Infinity,
-      };
-    }
-    if (endSeconds(index) === null) return null;
-    return {
-      lower: displayLines[index].start_seconds + 0.01,
-      upper: index + 2 < displayLines.length ? displayLines[index + 2].start_seconds - 0.01 : Infinity,
-    };
+  function snapTime(seconds: number): number {
+    return Math.max(0, Math.round(seconds * 10) / 10);
   }
 
-  function queueTimingSave(index: number, edge: 'start' | 'end', seconds: number): void {
+  /** 兜底修正倒序时间，保证界面不会出现“开始晚于结束”。 */
+  function normalizeOrder(lines: LyricsLine[]): LyricsLine[] {
+    const next = lines.map((line) => ({ ...line }));
+    for (let index = 1; index < next.length; index += 1) {
+      if (next[index].start_seconds < next[index - 1].start_seconds) {
+        next[index].start_seconds = roundTiming(next[index - 1].start_seconds + MIN_GAP);
+      }
+    }
+    return next;
+  }
+
+  /** 设置某行开始时间；只向后级联，保证每行至少 MIN_GAP 秒，前面的行不动。 */
+  function cascadeStart(lines: LyricsLine[], index: number, value: number): LyricsLine[] {
+    const next = lines.map((line) => ({ ...line }));
+    next[index].start_seconds = roundTiming(value);
+    for (let i = index; i < next.length - 1; i += 1) {
+      if (next[i + 1].start_seconds >= next[i].start_seconds + MIN_GAP) break;
+      next[i + 1].start_seconds = roundTiming(next[i].start_seconds + MIN_GAP);
+    }
+    return next;
+  }
+
+  /** 应用级联结果；从后往前保存，避免后端逐行校验时先被后面的旧值挡住。 */
+  function commitCascade(next: LyricsLine[], fromIndex: number): void {
+    const changed: number[] = [];
+    next.forEach((line, index) => {
+      if (index >= fromIndex && line.start_seconds !== displayLines[index]?.start_seconds) {
+        changed.push(index);
+      }
+    });
+    if (!changed.length) return;
+    displayLines = next;
+    for (let i = changed.length - 1; i >= 0; i -= 1) {
+      const index = changed[i];
+      queueTimingSave(index, next[index].start_seconds);
+    }
+  }
+
+  /** 统一入口：打点、手动输入、滚轮、箭头都走这里；只向后级联。 */
+  function setStart(index: number, seconds: number): void {
+    if (!songId) return;
+    const lower = index > 0 ? roundTiming(displayLines[index - 1].start_seconds + MIN_GAP) : 0;
+    const target = Math.max(roundTiming(seconds), lower);
+    commitCascade(cascadeStart(displayLines, index, target), index);
+  }
+
+  /** 点“始”：把当前播放头写为本行开始时间。 */
+  function tapStart(index: number): void {
+    setStart(index, snapTime(currentTime));
+  }
+
+  function queueTimingSave(index: number, seconds: number): void {
+    const activeSong = songId;
+    if (!activeSong) return;
     saveError = '';
-    pendingSaves.set(`${index}:${edge}`, { index, edge, seconds });
+    pendingSaves.set(`${activeSong}:${index}`, {
+      songId: activeSong,
+      index,
+      seconds,
+    });
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
@@ -109,27 +163,11 @@
     }, 250);
   }
 
-  /** 应用已校验的时间值到界面并排队保存；结束时间写入下一行的开始时间。 */
-  function applyTiming(index: number, edge: 'start' | 'end', seconds: number): void {
-    const target = roundTiming(seconds);
-    displayLines = displayLines.map((line, lineIndex) => {
-      if (edge === 'start' && lineIndex === index) return { ...line, start_seconds: target };
-      if (edge === 'end' && lineIndex === index + 1) return { ...line, start_seconds: target };
-      return line;
-    });
-    queueTimingSave(index, edge, target);
-  }
-
-  function nudge(index: number, edge: 'start' | 'end', direction: number, event: MouseEvent): void {
+  function nudge(index: number, direction: number, event: MouseEvent): void {
     if (!songId) return;
-    const bounds = timingBounds(index, edge);
-    if (!bounds) return;
-    const current = edge === 'start' ? displayLines[index].start_seconds : endSeconds(index);
-    if (current === null) return;
+    const current = displayLines[index].start_seconds;
     const step = event.shiftKey ? 1 : 0.1;
-    const target = Math.round(Math.min(bounds.upper, Math.max(bounds.lower, current + direction * step)) * 100) / 100;
-    if (Math.abs(target - current) < 0.005) return;
-    applyTiming(index, edge, target);
+    setStart(index, current + direction * step);
   }
 
   function parseTimeInput(text: string): number | null {
@@ -144,12 +182,10 @@
     return Number.isFinite(raw) && raw >= 0 ? raw : null;
   }
 
-  async function startEditing(index: number, edge: 'start' | 'end'): Promise<void> {
+  async function startEditing(index: number): Promise<void> {
     if (!songId) return;
-    const current = edge === 'start' ? displayLines[index].start_seconds : endSeconds(index);
-    if (current === null) return;
-    editing = { index, edge };
-    editValue = formatTime(current);
+    editing = index;
+    editValue = formatTime(displayLines[index].start_seconds);
     await tick();
     editInput?.focus();
     editInput?.select();
@@ -160,42 +196,32 @@
     editValue = '';
   }
 
-  /** Enter/失焦提交输入；格式或范围不合法时保留提示并退出编辑。 */
+  /** Enter/失焦提交输入；越界不报错，自动夹到上一句之后并顺延后续行。 */
   function commitEditing(): void {
-    if (!editing) return;
-    const { index, edge } = editing;
+    if (editing === null) return;
+    const index = editing;
     const parsed = parseTimeInput(editValue);
     if (parsed === null) {
       saveError = '时间格式应为 分:秒（如 1:23.4），也可直接输入秒数';
       cancelEditing();
       return;
     }
-    const bounds = timingBounds(index, edge);
-    if (!bounds || parsed < bounds.lower || parsed > bounds.upper) {
-      const label = edge === 'start' ? '开始时间' : '结束时间';
-      saveError = `${label}需在 ${formatTime(bounds?.lower ?? 0)} ~ ${bounds?.upper === Infinity ? '—' : formatTime(bounds?.upper ?? 0)} 之间`;
-      cancelEditing();
-      return;
-    }
     cancelEditing();
-    applyTiming(index, edge, parsed);
+    setStart(index, parsed);
   }
 
   /** 编辑态滚轮调整：上滚延后、下滚提前，每次 0.3 秒。 */
   function handleWheel(event: WheelEvent): void {
-    if (!editing) return;
+    if (editing === null) return;
     event.preventDefault();
     event.stopPropagation();
-    const { index, edge } = editing;
-    const bounds = timingBounds(index, edge);
-    if (!bounds) return;
+    const index = editing;
+    const lower = index > 0 ? roundTiming(displayLines[index - 1].start_seconds + MIN_GAP) : 0;
     const direction = event.deltaY < 0 ? 1 : -1;
-    const current = parseTimeInput(editValue)
-      ?? (edge === 'start' ? displayLines[index].start_seconds : endSeconds(index))
-      ?? 0;
-    const target = roundTiming(Math.min(bounds.upper, Math.max(bounds.lower, current + direction * WHEEL_STEP)));
+    const current = parseTimeInput(editValue) ?? displayLines[index].start_seconds;
+    const target = Math.max(lower, roundTiming(current + direction * WHEEL_STEP));
     editValue = formatTime(target);
-    applyTiming(index, edge, target);
+    setStart(index, target);
   }
 
   function handleEditKeydown(event: KeyboardEvent): void {
@@ -208,28 +234,94 @@
     }
   }
 
-  function handleValueKeydown(event: KeyboardEvent, index: number, edge: 'start' | 'end'): void {
+  function handleValueKeydown(event: KeyboardEvent, index: number): void {
     if (event.key !== 'Enter') return;
     event.preventDefault();
-    void startEditing(index, edge);
+    void startEditing(index);
   }
 
   async function flushSaves(): Promise<void> {
-    const activeSong = songId;
-    if (!activeSong || pendingSaves.size === 0) return;
-    const batch = [...pendingSaves.values()];
-    pendingSaves.clear();
+    // 同一时间只允许一个保存批次，避免并发读改写把时间写乱
+    if (flushing) return;
+    flushing = true;
     saving = true;
+    let lastSong: string | null = null;
     try {
-      for (const item of batch) {
-        await updateLyricTiming(activeSong, item.index, item.edge, item.seconds);
+      while (pendingSaves.size > 0) {
+        const batch = [...pendingSaves.values()].sort((a, b) => b.index - a.index);
+        pendingSaves.clear();
+        for (const item of batch) {
+          lastSong = item.songId;
+          await updateLyricTiming(item.songId, item.index, item.seconds);
+        }
       }
-      if (!pendingSaves.size && songId === activeSong) await reloadLyrics();
+      if (lastSong && songId === lastSong) await reloadLyrics();
     } catch (error) {
+      pendingSaves.clear();
       saveError = error instanceof Error ? error.message : '歌词时间保存失败';
-      if (!pendingSaves.size && songId === activeSong) await reloadLyrics();
+      if (lastSong && songId === lastSong) await reloadLyrics();
     } finally {
       saving = false;
+      flushing = false;
+      // 保存过程中又产生了新改动，排到下一批
+      if (pendingSaves.size > 0) {
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          void flushSaves();
+        }, 0);
+      }
+    }
+  }
+
+  async function startTextEditing(index: number): Promise<void> {
+    if (!songId) return;
+    editingText = index;
+    textValue = displayLines[index].text;
+    await tick();
+    textInput?.focus();
+    textInput?.select();
+  }
+
+  function cancelTextEditing(): void {
+    editingText = null;
+    textValue = '';
+  }
+
+  /** 双击歌词进入编辑；Enter/失焦保存，Esc 取消。 */
+  async function commitTextEditing(): Promise<void> {
+    if (editingText === null) return;
+    const index = editingText;
+    const original = displayLines[index]?.text ?? '';
+    const value = textValue.trim();
+    cancelTextEditing();
+    if (!songId || value === original) return;
+    displayLines = displayLines.map((line, lineIndex) =>
+      lineIndex === index ? { ...line, text: value } : line,
+    );
+    savingText = true;
+    saveError = '';
+    try {
+      await updateLyricText(songId, index, value);
+      await reloadLyrics();
+    } catch (error) {
+      saveError = error instanceof Error ? error.message : '歌词修改保存失败';
+      displayLines = displayLines.map((line, lineIndex) =>
+        lineIndex === index ? { ...line, text: original } : line,
+      );
+      await reloadLyrics();
+    } finally {
+      savingText = false;
+    }
+  }
+
+  function handleTextKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      void commitTextEditing();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelTextEditing();
     }
   }
 
@@ -251,7 +343,7 @@
   <header>
     <span>歌词</span>
     <div class="header-right">
-      {#if saving}<span class="saving">保存中…</span>{/if}
+      {#if saving || savingText}<span class="saving">保存中…</span>{/if}
       <span class:ready={viewStatus === 'ready'} class="state">{labels[viewStatus]}</span>
     </div>
   </header>
@@ -263,19 +355,33 @@
     </div>
   {/if}
 
-  {#if viewStatus === 'estimated'}
-    <p class="notice">当前为估算时间，不是真实语音识别对齐。</p>
-  {:else if viewStatus === 'failed'}
-    <p class="notice error">{details?.error || '歌词处理失败，音频仍可正常播放。'}</p>
-  {:else if details?.error}
-    <p class="notice">{details.error}</p>
+  {#if showNotice}
+    <div class="notice-wrap">
+      <p class:error={viewStatus === 'failed'} class="notice">{noticeText}</p>
+      <button
+        type="button"
+        class="dismiss"
+        aria-label="关闭提示"
+        title="关闭提示"
+        on:click={() => (dismissedNoticeKey = noticeKey)}
+      >×</button>
+    </div>
   {/if}
   {#if saveError}
-    <p class="timing-error">{saveError}</p>
+    <div class="timing-error-wrap">
+      <p class="timing-error">{saveError}</p>
+      <button
+        type="button"
+        class="dismiss"
+        aria-label="关闭提示"
+        title="关闭提示"
+        on:click={() => (saveError = '')}
+      >×</button>
+    </div>
   {/if}
 
   {#if displayLines.length > 0 && viewStatus !== 'instrumental'}
-    <p class="timing-hint">双击时间可手动输入；编辑时滚轮每格调节 0.3 秒，悬停也可用 ‹ ›（Shift 一次 1 秒）</p>
+    <p class="timing-hint">点“始”或手动输入时间，都会把后面的歌词依次往后推，每句至少保留 0.5 秒；双击歌词改文字，双击时间可输入，编辑时滚轮每格 0.3 秒，悬停也可用 ‹ ›（Shift 一次 1 秒）</p>
   {/if}
 
   {#if waitingForModel && displayLines.length > 0}
@@ -303,29 +409,56 @@
       <ol>
         {#each displayLines as line, index (index)}
           <li class:row-active={index === currentIndex}>
-            <button
-              type="button"
-              class="lyric-main"
-              data-line-index={index}
-              class:active={index === currentIndex}
-              class:low-confidence={lowConfidence.has(index)}
-              aria-current={index === currentIndex ? 'true' : undefined}
-              on:click={() => onSeek?.(line.start_seconds)}
-            >
-              <span class="lyric-text">{line.text || '♪'}</span>
-              {#if lowConfidence.has(index)}<small>低置信</small>{/if}
-            </button>
+            {#if editingText === index}
+              <div
+                class="lyric-main editing"
+                class:active={index === currentIndex}
+                data-line-index={index}
+              >
+                <input
+                  class="lyric-input"
+                  bind:this={textInput}
+                  bind:value={textValue}
+                  maxlength="1000"
+                  aria-label={`修改第 ${index + 1} 行歌词`}
+                  title="Enter 保存，Esc 取消"
+                  on:keydown={handleTextKeydown}
+                  on:blur={() => void commitTextEditing()}
+                />
+                {#if lowConfidence.has(index)}<small>低置信</small>{/if}
+              </div>
+            {:else}
+              <button
+                type="button"
+                class="lyric-main"
+                data-line-index={index}
+                class:active={index === currentIndex}
+                class:low-confidence={lowConfidence.has(index)}
+                aria-current={index === currentIndex ? 'true' : undefined}
+                title="双击修改歌词"
+                on:click={() => onSeek?.(line.start_seconds)}
+                on:dblclick|stopPropagation={() => void startTextEditing(index)}
+              >
+                <span class="lyric-text">{line.text || '♪'}</span>
+                {#if lowConfidence.has(index)}<small>低置信</small>{/if}
+              </button>
+            {/if}
             {#if viewStatus !== 'instrumental'}
-              <div class="timing-tools" role="group" aria-label={`调整第 ${index + 1} 行歌词时间`}>
+              <div class="timing-tools" role="group" aria-label={`调整第 ${index + 1} 行歌词开始时间`}>
                 <div class="timing-row">
-                  <span class="timing-label">始</span>
+                  <button
+                    type="button"
+                    class="timing-label timing-label-button"
+                    title="点击：用当前播放头作为本行开始时间"
+                    on:click|stopPropagation={() => tapStart(index)}
+                  >始</button>
                   <button
                     type="button"
                     aria-label="本行开始时间提前"
                     title="开始时间提前，Shift+点击一次 1 秒"
-                    on:click|stopPropagation={(event) => nudge(index, 'start', -1, event)}
+                    on:click|stopPropagation={(event) => nudge(index, -1, event)}
                   >‹</button>
-                  {#if editing && editing.index === index && editing.edge === 'start'}
+                  {#if editing === index}
                     <input
                       class="timing-input"
                       bind:this={editInput}
@@ -342,55 +475,15 @@
                       role="button"
                       tabindex="0"
                       title="双击手动输入，滚轮每格 0.3 秒"
-                      on:dblclick|stopPropagation={() => void startEditing(index, 'start')}
-                      on:keydown={(event) => handleValueKeydown(event, index, 'start')}
+                      on:dblclick|stopPropagation={() => void startEditing(index)}
+                      on:keydown={(event) => handleValueKeydown(event, index)}
                     >{formatTime(line.start_seconds)}</span>
                   {/if}
                   <button
                     type="button"
                     aria-label="本行开始时间延后"
                     title="开始时间延后，Shift+点击一次 1 秒"
-                    on:click|stopPropagation={(event) => nudge(index, 'start', 1, event)}
-                  >›</button>
-                </div>
-                <div class="timing-row">
-                  <span class="timing-label" title="结束时间等于下一行的开始时间">止</span>
-                  <button
-                    type="button"
-                    aria-label="本行结束时间提前"
-                    title="结束时间提前，Shift+点击一次 1 秒"
-                    disabled={endSeconds(index) === null}
-                    on:click|stopPropagation={(event) => nudge(index, 'end', -1, event)}
-                  >‹</button>
-                  {#if editing && editing.index === index && editing.edge === 'end'}
-                    <input
-                      class="timing-input"
-                      bind:this={editInput}
-                      bind:value={editValue}
-                      aria-label="输入本行结束时间"
-                      title="输入 分:秒（如 1:23.4），滚轮每格 0.3 秒"
-                      on:keydown={handleEditKeydown}
-                      on:blur={commitEditing}
-                      on:wheel|preventDefault={handleWheel}
-                    />
-                  {:else if endSeconds(index) !== null}
-                    <span
-                      class="timing-value"
-                      role="button"
-                      tabindex="0"
-                      title="双击手动输入，滚轮每格 0.3 秒"
-                      on:dblclick|stopPropagation={() => void startEditing(index, 'end')}
-                      on:keydown={(event) => handleValueKeydown(event, index, 'end')}
-                    >{endLabel(index)}</span>
-                  {:else}
-                    <span class="timing-value" title="本行结束时间">{endLabel(index)}</span>
-                  {/if}
-                  <button
-                    type="button"
-                    aria-label="本行结束时间延后"
-                    title="结束时间延后，Shift+点击一次 1 秒"
-                    disabled={endSeconds(index) === null}
-                    on:click|stopPropagation={(event) => nudge(index, 'end', 1, event)}
+                    on:click|stopPropagation={(event) => nudge(index, 1, event)}
                   >›</button>
                 </div>
               </div>
@@ -445,8 +538,11 @@
   .state.ready { color: var(--accent-soft); }
   .coverage { padding: 9px 4px 0; color: #62626c; font-size: 9px; }
   .timing-hint { margin: 8px 3px 0; color: #62626c; font-size: 9px; line-height: 1.6; }
-  .notice { margin: 10px 3px 0; padding: 8px 10px; border-radius: 7px; color: #b7a36d; background: rgba(196,152,87,.08); font-size: 10px; line-height: 1.6; }
+  .notice-wrap { display: flex; align-items: flex-start; gap: 4px; margin: 10px 3px 0; }
+  .notice { flex: 1; margin: 0; padding: 8px 10px; border-radius: 7px; color: #b7a36d; background: rgba(196,152,87,.08); font-size: 10px; line-height: 1.6; }
   .notice.error { color: #d99595; background: rgba(200,90,90,.08); }
+  .dismiss { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 4px; padding: 0; border: 0; border-radius: 4px; color: #858590; background: transparent; font-size: 13px; line-height: 1; cursor: pointer; }
+  .dismiss:hover { color: #d6d6de; background: rgba(255,255,255,.06); }
   .lyrics-viewport { flex: 1; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #34343d transparent; }
   ol { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 18px 4px 45%; list-style: none; }
   li { position: relative; margin: 0; }
@@ -454,11 +550,17 @@
   .lyric-main:hover { color: #c9c9d1; background: rgba(255,255,255,.025); }
   .lyric-main.active { color: var(--accent); background: rgba(var(--accent-rgb), .055); }
   .lyric-main.low-confidence:not(.active) { color: #9b8969; }
+  .lyric-main.editing { cursor: default; background: rgba(255,255,255,.04); }
+  .lyric-input { width: 100%; min-width: 0; padding: 0; border: 0; border-bottom: 1px solid rgba(var(--accent-rgb), .55); color: #e6e6ec; background: transparent; font: inherit; line-height: inherit; outline: none; }
+  .lyric-input:focus { border-bottom-color: var(--accent); }
   small { flex: 0 0 auto; color: #9b795c; font-size: 8px; }
   .timing-tools { position: absolute; right: 6px; top: 50%; z-index: 2; display: grid; gap: 2px; padding: 3px 4px; border: 1px solid rgba(255,255,255,.09); border-radius: 6px; background: rgba(20,20,25,.94); box-shadow: 0 4px 14px rgba(0,0,0,.35); opacity: 0; pointer-events: none; transform: translateY(-50%); transition: opacity .14s; }
   li:hover .timing-tools, li:focus-within .timing-tools { opacity: 1; pointer-events: auto; }
   .timing-row { display: flex; align-items: center; gap: 4px; }
   .timing-label { width: 10px; color: #6f6f79; font-size: 9px; }
+  .timing-label-button { padding: 0; border: 0; background: transparent; font-family: inherit; line-height: 1; text-align: left; cursor: pointer; }
+  .timing-label-button:hover:not(:disabled) { color: var(--accent-soft); }
+  .timing-label-button:disabled { cursor: default; opacity: .45; }
   .timing-value { min-width: 42px; color: #b8b8c2; font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; cursor: text; }
   .timing-value:hover { color: var(--accent-soft); }
   .timing-input { width: 48px; padding: 0 2px; border: 1px solid rgba(var(--accent-rgb), .5); border-radius: 4px; color: #e6e6ec; background: #15151b; font-size: 9px; font-variant-numeric: tabular-nums; text-align: center; outline: none; }
@@ -466,7 +568,8 @@
   .timing-tools button { width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: #c9c9d1; background: rgba(255,255,255,.06); font-size: 12px; line-height: 1; cursor: pointer; }
   .timing-tools button:hover:not(:disabled) { color: var(--accent); background: rgba(var(--accent-rgb), .18); }
   .timing-tools button:disabled { opacity: .35; cursor: default; }
-  .timing-error { margin: 8px 3px 0; color: #d99595; font-size: 9px; }
+  .timing-error-wrap { display: flex; align-items: flex-start; gap: 4px; margin: 8px 3px 0; }
+  .timing-error { flex: 1; margin: 0; color: #d99595; font-size: 9px; }
   .empty { margin: 0; min-height: 180px; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; color: #55555f; text-align: center; font-size: 11px; line-height: 1.8; }
   .processing { flex-direction: column; gap: 12px; }
   .processing p { margin: 0; }
