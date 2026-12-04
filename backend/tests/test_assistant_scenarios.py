@@ -24,6 +24,7 @@ REQUIRED_SCENARIO_IDS = {
     "playback",
     "lyrics-align",
     "ambiguous-version",
+    "regenerate-with-confirmed-params",
     "long-context",
     "tool-failure-recovery",
 }
@@ -241,6 +242,14 @@ class AssistantScenarioSuiteTests(unittest.TestCase):
         regenerated = self.transcripts["regenerate-numbered"]
         self.assertEqual(len(regenerated.new_jobs), 1)
         self.assertEqual(regenerated.new_jobs[0]["request"]["title"], "星痕 (2)")
+
+        confirmed = self.transcripts["regenerate-with-confirmed-params"]
+        self.assertEqual(len(confirmed.new_jobs), 1)
+        request = confirmed.new_jobs[0]["request"]
+        self.assertEqual(request["title"], "不回头的人 (2)")
+        self.assertEqual(request["duration_seconds"], 300)
+        self.assertIn("128 BPM", request["style"])
+        self.assertIn("不回头的人", request["lyrics"])
 
     def test_assistant_reply_is_persisted_for_submission_turn(self):
         transcript = self.transcripts["explicit-submit"]

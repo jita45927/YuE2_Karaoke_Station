@@ -492,6 +492,47 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(updated[0]["job"]["request"]["title"], "my: song? (2)")
         self.assertEqual(self.runninghub.submit_calls, 0)
 
+    def test_regenerate_song_uses_confirmed_lyrics_and_fixed_duration(self):
+        original = self.jobs.create(job_body(request_id="original-confirmed"))
+        new_lyrics = (
+            "[Intro]\n"
+            "[Verse]\n天还没亮\n鞋底磨破\n别人笑我\n我咬着牙\n"
+            "[Pre-Chorus]\n别说来不及\n我这条命\n"
+            "[Chorus]\n不回头的人\n一路都是光\n摔多少次\n就爬多少次上\n"
+            "[Outro]"
+        )
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "regenerate_song",
+                        {
+                            "song": "my: song?",
+                            "lyrics": new_lyrics,
+                            "style": "gritty rock, 128 BPM",
+                            "duration_seconds": 60,
+                        },
+                        "call-regenerate-confirmed",
+                    )
+                ],
+            },
+            {"text": "已按新参数重新提交《my: song? (2)》。", "calls": []},
+        ]
+        _, events = self.chat("把 my: song? 重新生成一版", request_id="regenerate-confirmed")
+
+        jobs = self.jobs.list()
+        self.assertEqual(len(jobs), 2)
+        regenerated = next(job for job in jobs if job.song_id != original.song_id)
+        self.assertEqual(regenerated.request.lyrics, new_lyrics)
+        self.assertIn("128 BPM", regenerated.request.style)
+        # 完整优先：无论模型传多少，统一固定为 5 分钟上限
+        self.assertEqual(regenerated.request.duration_seconds, 300)
+        self.assertEqual(regenerated.request.title, "my: song? (2)")
+        completed = next(event for event in events if event["type"] == "tool.complete")
+        self.assertEqual(completed["output"]["applied"]["duration_seconds"], 300)
+        self.assertEqual(completed["output"]["applied"]["bpm"], 128.0)
+
     def test_natural_language_song_request_submits_once(self):
         self.llm.rounds = [
             {"text": "我会直接为你创作。", "calls": [generation_call()]},

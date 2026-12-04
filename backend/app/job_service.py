@@ -176,8 +176,11 @@ class GenerationJobService:
             self._condition.notify_all()
             return job.model_copy(deep=True)
 
-    def regenerate(self, song_id: str) -> GenerationJob:
-        """沿用该歌曲最近一次任务的参数，换新种子重新登记，并给歌名追加版本编号。"""
+    def regenerate(self, song_id: str, overrides: dict | None = None) -> GenerationJob:
+        """沿用该歌曲最近一次任务的参数，换新种子重新登记，并给歌名追加版本编号。
+
+        overrides 用于覆盖本轮已确认的歌词/风格/时长等参数；歌名、种子和请求号始终由系统生成。
+        """
         with self._lock:
             jobs = [job for job in self._jobs.values() if job.song_id == song_id]
             if not jobs:
@@ -191,8 +194,19 @@ class GenerationJobService:
             lm_seed = (
                 secrets.randbelow(2147483648) if source.request.lm_seed is not None else None
             )
+            data = source.request.model_dump(exclude={"seed", "lm_seed", "title", "request_id"})
+            if overrides:
+                allowed = set(CreateGenerationJobRequest.model_fields) - {
+                    "title",
+                    "seed",
+                    "lm_seed",
+                    "request_id",
+                }
+                for key, value in overrides.items():
+                    if key in allowed and value is not None:
+                        data[key] = value
             body = CreateGenerationJobRequest(
-                **source.request.model_dump(exclude={"seed", "lm_seed", "title"}),
+                **data,
                 title=title,
                 seed=seed,
                 lm_seed=lm_seed,

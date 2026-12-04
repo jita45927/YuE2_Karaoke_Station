@@ -14,7 +14,7 @@ _GENERATION_PROPERTIES = {
         "type": "number",
         "minimum": 15,
         "maximum": 300,
-        "description": "RunningHub 最大时长（秒），不是实际成品时长承诺",
+        "description": "固定填 300（5 分钟上限）；系统会强制使用 300，唱到词尾会自然收尾",
     },
     "cot": {"type": "string", "enum": ["full", "melody", "off"]},
     "steps": {"type": "integer", "minimum": 4, "maximum": 64},
@@ -109,8 +109,10 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "regenerate_song",
             "description": (
-                "重新生成曲库里已有的一首歌：沿用该歌曲最近一次任务的参数，换新种子重新提交 RunningHub。"
+                "重新生成曲库里已有的一首歌：默认沿用该歌曲最近一次任务的参数，换新种子重新提交 RunningHub。"
                 "系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变，绝不覆盖原名。"
+                "如果本轮已经和用户确认过修改后的歌词、风格或时长，必须把确认值通过 lyrics/style/duration_seconds 传入，"
+                "不能只传 song 让系统沿用旧参数。"
                 "用户说重新生成/重跑/再出一版/再来一版某首已有歌曲时调用；song 可为歌名、歌曲 ID 或第 N 首。"
                 "只是讨论、修改歌词或对齐歌词时不要调用。"
             ),
@@ -118,6 +120,20 @@ TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
+                    "lyrics": {
+                        "type": "string",
+                        "description": "本轮确认的新歌词（含 [Verse]/[Chorus] 等段落标记）；未修改时不要传",
+                    },
+                    "style": {
+                        "type": "string",
+                        "description": "本轮确认的新英文风格（含 BPM）；未修改时不要传",
+                    },
+                    "duration_seconds": {
+                        "type": "number",
+                        "minimum": 15,
+                        "maximum": 300,
+                        "description": "无需传；系统固定使用 300 秒（5 分钟上限）",
+                    },
                 },
                 "required": ["song"],
                 "additionalProperties": False,

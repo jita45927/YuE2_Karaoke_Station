@@ -108,6 +108,22 @@ class JobServiceTests(unittest.TestCase):
         self.assertIsNone(regenerated.request_id)
         self.assertEqual(self.fake.submit_calls, 0)
 
+    def test_regenerate_applies_confirmed_overrides(self):
+        job = self.service.create(job_body())
+        regenerated = self.service.regenerate(
+            job.song_id,
+            {
+                "lyrics": "[Verse]\n新的一行\n\n[Chorus]\n新的副歌",
+                "style": "gritty rock, 128 BPM",
+                "duration_seconds": 222,
+            },
+        )
+        self.assertEqual(regenerated.request.lyrics, "[Verse]\n新的一行\n\n[Chorus]\n新的副歌")
+        self.assertEqual(regenerated.request.style, "gritty rock, 128 BPM")
+        self.assertEqual(regenerated.request.duration_seconds, 222)
+        self.assertEqual(regenerated.request.title, "my: song? (2)")
+        self.assertNotEqual(regenerated.request.seed, job.request.seed)
+
     def test_regenerate_appends_version_number_to_title(self):
         job = self.service.create(job_body())
         first = self.service.regenerate(job.song_id)

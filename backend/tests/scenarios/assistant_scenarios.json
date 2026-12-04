@@ -214,6 +214,47 @@
       }
     },
     {
+      "id": "regenerate-with-confirmed-params",
+      "priority": "P0",
+      "description": "确认加长版后用新歌词、128 BPM 和固定 5 分钟时长重新生成，不能沿用旧参数",
+      "setup": {
+        "ready_songs": [
+          {"title": "不回头的人", "lrc": "[00:00.00]天还没亮\n"}
+        ]
+      },
+      "turns": [
+        {
+          "user": "按加长版重跑：128 BPM，跑吧",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "regen-confirmed",
+                  "arguments": {
+                    "song": "不回头的人",
+                    "style": "Chinese male vocal, gritty raw rock, distorted electric guitars, heavy live drums, 128 BPM",
+                    "lyrics": "[Intro]\n[Verse]\n天还没亮\n鞋底磨破\n别人笑我\n我咬着牙\n[Pre-Chorus]\n别说来不及\n我这条命\n[Chorus]\n不回头的人\n一路都是光\n摔多少次\n就爬多少次上\n[Outro]",
+                    "duration_seconds": 300
+                  }
+                }
+              ]
+            },
+            {"text": "已按新参数重新提交《不回头的人 (2)》。", "calls": []}
+          ]
+        }
+      ],
+      "expect": {
+        "max_jobs": 1,
+        "max_jobs_per_turn": 1,
+        "required_tools": ["regenerate_song"],
+        "forbidden_tools": ["generate_music"],
+        "must_include": ["不回头的人 (2)"],
+        "must_not_include": ["生成成功"]
+      }
+    },
+    {
       "id": "duplicate-call",
       "priority": "P0",
       "description": "同一轮两次相同的 generate_music 只登记一个任务",
