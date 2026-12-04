@@ -277,6 +277,7 @@ class RunningHubClient:
 
     def download(self, url: str) -> bytes:
         validate_download_url(url)
+        host = urllib.parse.urlparse(url).hostname or "未知来源"
         request = urllib.request.Request(url, headers={"User-Agent": "yue2-karaoke-station/1.0"})
         last_error: Exception | None = None
         for attempt in range(FILE_RETRIES + 1):
@@ -301,7 +302,9 @@ class RunningHubClient:
                     last_error = exc
                     self._sleep(0.5 * (attempt + 1))
                     continue
-                raise RunningHubError(f"下载失败: HTTP {exc.code}") from exc
+                raise RunningHubError(
+                    f"下载失败: HTTP {exc.code}（来源 {host}，已尝试 {attempt + 1} 次）"
+                ) from exc
             except UnsafeDownloadError:
                 raise
             except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
@@ -310,4 +313,6 @@ class RunningHubClient:
                     self._sleep(0.5 * (attempt + 1))
                     continue
         reason = getattr(last_error, "reason", last_error)
-        raise RunningHubError(f"下载失败: {reason}")
+        raise RunningHubError(
+            f"下载失败: {reason}（来源 {host}，已尝试 {FILE_RETRIES + 1} 次）"
+        )

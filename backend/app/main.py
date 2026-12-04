@@ -228,8 +228,10 @@ def create_app(
 
     @application.post("/api/generation/jobs/purge-failed")
     def purge_failed_jobs() -> dict:
-        """批量删除所有 failed 任务。同时清掉关联的音频文件。"""
-        song_ids = {job.song_id for job in jobs.list() if job.status == "failed"}
+        """批量删除所有 failed/download_failed 任务。同时清掉关联的音频文件。"""
+        song_ids = {
+            job.song_id for job in jobs.list() if job.status in {"failed", "download_failed"}
+        }
         removed_count = jobs.purge_failed()
         for song_id in song_ids:
             try:
@@ -248,6 +250,16 @@ def create_app(
                 status_code=404,
                 detail="这首歌没有可重用的生成参数（例如导入歌曲），无法重新生成",
             ) from exc
+
+    @application.post("/api/songs/{song_id}/retry-download", response_model=GenerationJob)
+    def retry_song_download(song_id: str) -> GenerationJob:
+        """云端已生成但音频下载失败时，只重试下载归档，不重新生成、不额外扣费。"""
+        try:
+            return jobs.retry_download(song_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="歌曲没有可重试的生成任务") from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.delete("/api/songs/{song_id}")
     def delete_song(song_id: str) -> dict:

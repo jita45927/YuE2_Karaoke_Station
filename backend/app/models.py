@@ -36,10 +36,19 @@ class GenerationJob(BaseModel):
     provider: Literal["runninghub"] = "runninghub"
     provider_task_id: str | None = None
     status: Literal[
-        "queued", "submitting", "running", "succeeded", "failed", "cancelled", "unknown"
+        "queued",
+        "submitting",
+        "running",
+        "succeeded",
+        "failed",
+        "download_failed",
+        "cancelled",
+        "unknown",
     ]
     request_id: str | None = None
     request: GenerationRequest
+    # 云端已生成但下载失败时保留结果地址，重试下载无需重新生成
+    audio_url: str | None = None
     progress: float | None = None
     status_message: str | None = None
     error: str | None = None
@@ -62,6 +71,8 @@ class Song(BaseModel):
     updated_at: str
     error: str | None = None
     lyrics_error: str | None = None
+    # 云端已生成但音频下载失败：前端据此提供「重试下载」，不重新生成
+    can_retry_download: bool = False
 
 
 class LyricsLine(BaseModel):

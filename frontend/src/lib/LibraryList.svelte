@@ -8,6 +8,7 @@
     openSongsFolder,
     purgeFailedJobs,
     regenerateSong,
+    retryDownload,
     retrySongLyrics,
   } from './playerApi.ts';
   import {
@@ -35,7 +36,7 @@
   function statusLabel(song: Song, current: boolean, playing: boolean): string {
     if (song.status === 'generating') return '生成中';
     if (song.status === 'unknown') return '提交待核对';
-    if (song.status === 'failed') return '生成失败';
+    if (song.status === 'failed') return song.can_retry_download ? '下载失败' : '生成失败';
     // 歌词排队/对齐优先于播放状态，重新计算后能立即看到进度反馈
     if (song.lyrics_status === 'processing') return '歌词处理中';
     if (song.lyrics_status === 'pending') return '歌词排队中';
@@ -104,6 +105,20 @@
       notify(`已重新提交《${job.request.title}》，旧版本保留，新版本生成中`);
     } catch (err) {
       notify(err instanceof Error ? err.message : '重新生成失败');
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function handleRetryDownload(song: Song): Promise<void> {
+    closeMenu();
+    actionBusy = true;
+    try {
+      await retryDownload(song.id);
+      await refreshLibrary();
+      notify(`正在重新下载《${song.title}》的音频`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '重试下载失败');
     } finally {
       actionBusy = false;
     }
@@ -295,6 +310,14 @@
               title={song.status === 'unknown' ? (song.error ?? '提交结果未知，请核对云端任务') : undefined}
             >{statusLabel(song, current, $playback.playing)}</span>
           </button>
+          {#if song.can_retry_download}
+            <button
+              type="button"
+              class="song-retry-download"
+              title="云端已生成，仅重新下载音频，不会重新生成"
+              on:click={(e) => { e.stopPropagation(); void handleRetryDownload(song); }}
+            >重试下载</button>
+          {/if}
           <button
             type="button"
             class="song-delete"
@@ -340,6 +363,13 @@
       style="left: {selected.x}px; top: {selected.y}px;"
     >
       <button type="button" role="menuitem" on:click={() => quoteSong(selected.song)}>引用</button>
+      {#if selected.song.can_retry_download}
+        <button
+          type="button"
+          role="menuitem"
+          on:click={() => void handleRetryDownload(selected.song)}
+        >重试下载</button>
+      {/if}
       <button
         type="button"
         role="menuitem"
@@ -650,6 +680,21 @@
   .song-delete:hover {
     color: #e08085;
     background: rgba(200, 80, 80, 0.12);
+  }
+
+  .song-retry-download {
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border: 1px solid rgba(201, 161, 95, 0.4);
+    border-radius: 5px;
+    background: rgba(201, 161, 95, 0.08);
+    color: #c9a15f;
+    font-size: 9px;
+    cursor: pointer;
+  }
+
+  .song-retry-download:hover {
+    background: rgba(201, 161, 95, 0.18);
   }
 
   .song-main:disabled {

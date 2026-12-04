@@ -153,6 +153,18 @@ class SongLibrary:
                 updated_at=job.updated_at,
                 error=job.error or job.status_message or "提交结果未知，请核对云端任务",
             )
+        if self.jobs.is_download_retryable(job):
+            # 云端已生成、只是音频没下载下来：保留「重试下载」入口，避免重新生成扣费
+            return Song(
+                id=job.song_id,
+                title=job.request.title,
+                status="failed",
+                lyrics_status="missing",
+                created_at=job.created_at,
+                updated_at=job.updated_at,
+                error=job.error or job.status_message or "音频下载失败，可重试下载",
+                can_retry_download=True,
+            )
         active = job.status in {"queued", "submitting", "running"}
         return Song(
             id=job.song_id,

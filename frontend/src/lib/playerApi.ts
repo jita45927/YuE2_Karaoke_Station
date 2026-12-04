@@ -118,6 +118,15 @@ export async function regenerateSong(songId: string): Promise<GenerationJob> {
   return (await response.json()) as GenerationJob;
 }
 
+export async function retryDownload(songId: string): Promise<GenerationJob> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/retry-download`,
+    { method: 'POST' },
+  );
+  if (!response.ok) throw await responseError(response, '重试下载失败');
+  return (await response.json()) as GenerationJob;
+}
+
 export async function deleteSong(songId: string): Promise<void> {
   const response = await fetch(`${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}`, {
     method: 'DELETE',

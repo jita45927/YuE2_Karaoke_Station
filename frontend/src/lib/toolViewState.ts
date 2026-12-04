@@ -45,6 +45,7 @@ export const JOB_STATUS_LABELS: Record<string, string> = {
   running: '云端生成中',
   succeeded: '生成完成',
   failed: '生成失败',
+  download_failed: '下载失败（可重试）',
   cancelled: '已取消',
   unknown: '状态待核对',
 };

@@ -308,10 +308,48 @@ class GenerationJobService:
         self._save_locked()
         self._condition.notify_all()
 
-    def purge_failed(self) -> int:
-        """批量删除所有 status=failed 的任务。返回删除数量。"""
+    @staticmethod
+    def is_download_retryable(job: GenerationJob) -> bool:
+        """云端已生成但音频没下载下来的任务，可以只重试下载、不重新生成。"""
+        if not job.provider_task_id:
+            return False
+        if job.status == "download_failed":
+            return True
+        # 兼容旧版本：下载失败曾直接标成 failed，错误前缀为“下载失败”
+        return job.status == "failed" and (job.error or "").startswith("下载失败")
+
+    def retry_download(self, song_id: str) -> GenerationJob:
+        """把下载失败的任务重新挂回 running，由 worker 重新查询并下载归档。
+
+        不会调用云端提交接口，因此不会重新生成、不会产生新的生成费用。
+        """
         with self._condition:
-            failed_ids = [jid for jid, job in self._jobs.items() if job.status == "failed"]
+            jobs = [job for job in self._jobs.values() if job.song_id == song_id]
+            if not jobs:
+                raise JobNotFoundError(song_id)
+            job = max(jobs, key=lambda item: item.created_at)
+            if not self.is_download_retryable(job):
+                raise JobConflictError("当前任务没有可重试的下载结果")
+            updated = self._set_status(
+                job.id,
+                expected=job.status,
+                status="running",
+                status_message="正在重试下载音频",
+                error=None,
+                query_failures=0,
+            )
+            if updated is None:
+                raise JobConflictError("任务状态已变化，请刷新后重试")
+            return updated
+
+    def purge_failed(self) -> int:
+        """批量删除所有 status=failed/download_failed 的任务。返回删除数量。"""
+        with self._condition:
+            failed_ids = [
+                jid
+                for jid, job in self._jobs.items()
+                if job.status in {"failed", "download_failed"}
+            ]
             if not failed_ids:
                 return 0
             for jid in failed_ids:
@@ -397,6 +435,59 @@ class GenerationJobService:
             self.archive.store(job, audio)
             return True
 
+    def _download_and_archive(self, job: GenerationJob, audio_url: str) -> None:
+        """在 running 状态下下载并归档；失败时保留 audio_url 供「重试下载」使用。"""
+        current = self._set_status(
+            job.id,
+            expected="running",
+            status_message="正在安全下载并归档音频",
+            query_failures=0,
+        )
+        if current is None:
+            return
+        try:
+            audio = self.client.download(audio_url)
+        except Exception as exc:
+            self._set_status(
+                job.id,
+                expected="running",
+                status="download_failed",
+                status_message="音频下载失败，可重试下载",
+                error=str(exc),
+                audio_url=audio_url,
+            )
+            return
+        try:
+            archived = self._archive_if_active(job.id, audio)
+        except Exception as exc:
+            self._set_status(
+                job.id,
+                expected="running",
+                status="download_failed",
+                status_message="音频归档失败，可重试下载",
+                error=str(exc),
+                audio_url=audio_url,
+            )
+            return
+        if not archived:
+            # 归档前任务已被删除：丢弃音频，绝不写回已删歌曲目录
+            return
+        completed = self._set_status(
+            job.id,
+            expected="running",
+            status="succeeded",
+            status_message="生成完成，歌词待对齐",
+            progress=100.0,
+            error=None,
+            audio_url=None,
+        )
+        if completed is not None and self._on_audio_ready is not None:
+            try:
+                self._on_audio_ready(job.song_id)
+            except Exception:
+                # 对齐排队失败不回滚已完成的音频；歌曲仍立即可播放。
+                logger.exception("歌词对齐排队失败：%s", job.song_id)
+
     def _poll(self, job: GenerationJob) -> None:
         if not job.provider_task_id:
             self._set_status(job.id, status="unknown", error="缺少云端任务号")
@@ -405,6 +496,10 @@ class GenerationJobService:
             result = self.client.query(job.provider_task_id)
         except Exception as exc:
             if is_permanent_error(exc):
+                if job.audio_url:
+                    # 云端任务记录已不可查，但保存的结果地址仍可尝试，避免白白丢掉成品
+                    self._download_and_archive(job, job.audio_url)
+                    return
                 self._set_status(
                     job.id,
                     expected="running",
@@ -415,6 +510,9 @@ class GenerationJobService:
                 return
             failures = job.query_failures + 1
             if failures >= MAX_QUERY_RETRIES:
+                if job.audio_url:
+                    self._download_and_archive(job, job.audio_url)
+                    return
                 self._set_status(
                     job.id,
                     expected="running",
@@ -442,53 +540,7 @@ class GenerationJobService:
                     error="未找到节点 41 音频",
                 )
                 return
-            current = self._set_status(
-                job.id,
-                expected="running",
-                status_message="正在安全下载并归档音频",
-                query_failures=0,
-            )
-            if current is None:
-                return
-            try:
-                audio = self.client.download(audio_url)
-            except Exception as exc:
-                self._set_status(
-                    job.id,
-                    expected="running",
-                    status="failed",
-                    status_message="音频下载或归档失败",
-                    error=str(exc),
-                )
-                return
-            try:
-                archived = self._archive_if_active(job.id, audio)
-            except Exception as exc:
-                self._set_status(
-                    job.id,
-                    expected="running",
-                    status="failed",
-                    status_message="音频下载或归档失败",
-                    error=str(exc),
-                )
-                return
-            if not archived:
-                # 归档前任务已被删除：丢弃音频，绝不写回已删歌曲目录
-                return
-            completed = self._set_status(
-                job.id,
-                expected="running",
-                status="succeeded",
-                status_message="生成完成，歌词待对齐",
-                progress=100.0,
-                error=None,
-            )
-            if completed is not None and self._on_audio_ready is not None:
-                try:
-                    self._on_audio_ready(job.song_id)
-                except Exception:
-                    # 对齐排队失败不回滚已完成的音频；歌曲仍立即可播放。
-                    logger.exception("歌词对齐排队失败：%s", job.song_id)
+            self._download_and_archive(job, audio_url)
         elif provider_status in {"FAILED", "FAILURE", "ERROR"}:
             self._set_status(
                 job.id,

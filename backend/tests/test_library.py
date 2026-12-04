@@ -66,6 +66,41 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"/api/generation/jobs/{job['id']}/cancel").json()["status"], "cancelled")
         self.assertEqual(self.client.get(f"/api/songs/{job['song_id']}").json()["status"], "failed")
 
+    def test_download_failed_song_exposes_retry_and_recovers(self):
+        url = "https://cdn.myqcloud.com/a.mp3"
+        self.fake.queries.append({"status": "SUCCESS", "results": [{"nodeId": "41", "url": url}]})
+        job = self.jobs.create(job_body())
+        self.jobs.run_once()  # 提交
+
+        def fail_download(_url):
+            raise RuntimeError("下载失败: SSL EOF（来源 cdn.myqcloud.com，已尝试 4 次）")
+
+        self.fake.on_download = fail_download
+        self.jobs.run_once()  # 下载失败
+
+        song = self.client.get(f"/api/songs/{job.song_id}").json()
+        self.assertEqual(song["status"], "failed")
+        self.assertTrue(song["can_retry_download"])
+        self.assertIn("下载失败", song["error"])
+
+        retry = self.client.post(f"/api/songs/{job.song_id}/retry-download")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["status"], "running")
+
+        # 只重试下载，不重新提交生成
+        self.fake.on_download = None
+        self.fake.queries.append({"status": "SUCCESS", "results": [{"nodeId": "41", "url": url}]})
+        self.jobs.run_once()
+        ready = self.client.get(f"/api/songs/{job.song_id}").json()
+        self.assertEqual(ready["status"], "ready")
+        self.assertFalse(ready["can_retry_download"])
+        self.assertEqual(self.fake.submit_calls, 1)
+
+    def test_retry_download_conflicts_for_healthy_song(self):
+        job = self.create_ready_job()
+        response = self.client.post(f"/api/songs/{job.song_id}/retry-download")
+        self.assertEqual(response.status_code, 409)
+
     def test_ready_song_lyrics_pending_and_range(self):
         job = self.create_ready_job()
         song = self.client.get(f"/api/songs/{job.song_id}").json()

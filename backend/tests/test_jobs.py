@@ -7,7 +7,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.job_service import MAX_QUERY_RETRIES, GenerationJobService, JobNotFoundError
+from app.job_service import (
+    MAX_QUERY_RETRIES,
+    GenerationJobService,
+    JobConflictError,
+    JobNotFoundError,
+)
 from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError, UnknownSubmissionError
 from app.settings_store import SettingsStore
@@ -196,6 +201,62 @@ class JobServiceTests(unittest.TestCase):
         self.assertEqual(manifest["lyrics_status"], "pending")
         self.assertAlmostEqual(manifest["duration_seconds"], 1152 / 44100, places=5)
         self.assertFalse(list(target.glob("*.tmp")))
+
+    def test_download_failure_is_retryable_without_resubmitting(self):
+        url = "https://cdn.myqcloud.com/right.mp3"
+        self.fake.queries.append({"status": "SUCCESS", "results": [{"nodeId": "41", "url": url}]})
+        job = self.service.create(job_body())
+        self.service.run_once()  # 提交
+
+        def fail_download(_url):
+            raise RunningHubError("下载失败: SSL EOF（来源 cdn.myqcloud.com，已尝试 4 次）")
+
+        self.fake.on_download = fail_download
+        self.service.run_once()  # 轮询成功但下载失败
+        failed = self.service.get(job.id)
+        self.assertEqual(failed.status, "download_failed")
+        self.assertEqual(failed.audio_url, url)
+        self.assertIn("下载失败", failed.error)
+        self.assertEqual(self.fake.submit_calls, 1)
+        self.assertFalse((self.data_dir / "music" / job.song_id).exists())
+
+        # 重试下载：重新查询云端并只下载归档，不再提交生成
+        self.fake.on_download = None
+        self.fake.queries.append({"status": "SUCCESS", "results": [{"nodeId": "41", "url": url}]})
+        retried = self.service.retry_download(job.song_id)
+        self.assertEqual(retried.status, "running")
+        self.service.run_once()
+        self.assertEqual(self.service.get(job.id).status, "succeeded")
+        self.assertEqual(self.fake.submit_calls, 1)
+        target = self.data_dir / "music" / job.song_id / "my song.mp3"
+        self.assertEqual(target.read_bytes(), MP3_FRAME)
+
+    def test_retry_download_accepts_legacy_failed_download(self):
+        job = self.service.create(job_body())
+        self.service._set_status(job.id, status="running", provider_task_id="rh-legacy")
+        self.service._set_status(
+            job.id,
+            expected="running",
+            status="failed",
+            status_message="音频下载或归档失败",
+            error="下载失败: EOF",
+        )
+        self.fake.queries.append(
+            {"status": "SUCCESS", "results": [{"nodeId": "41", "url": "https://cdn.myqcloud.com/x.mp3"}]}
+        )
+        retried = self.service.retry_download(job.song_id)
+        self.assertEqual(retried.status, "running")
+        self.service.run_once()
+        self.assertEqual(self.service.get(job.id).status, "succeeded")
+        self.assertEqual(self.fake.submit_calls, 0)
+
+    def test_retry_download_rejects_jobs_without_download_result(self):
+        job = self.service.create(job_body())
+        with self.assertRaises(JobConflictError):
+            self.service.retry_download(job.song_id)
+        self.service.run_once()
+        with self.assertRaises(JobConflictError):
+            self.service.retry_download(job.song_id)
 
     def test_polling_failure_and_transient_query_retry(self):
         job = self.service.create(job_body())
