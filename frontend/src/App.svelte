@@ -8,6 +8,7 @@
   import DesktopLyricsToggle from './lib/DesktopLyricsToggle.svelte';
   import LibraryList from './lib/LibraryList.svelte';
   import LyricsPanel from './lib/LyricsPanel.svelte';
+  import ModelDownloadStatus from './lib/ModelDownloadStatus.svelte';
   import PlayerControls from './lib/PlayerControls.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
   import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
@@ -173,6 +174,7 @@
       </div>
     </div>
     <div class="topbar-right">
+      <ModelDownloadStatus on:open={() => { settingsOpen = true; }} />
       <ComputeDeviceSlider />
       <AlignmentSetupStatus />
       <div class="service-status" class:online={serviceState === 'online'}>
