@@ -22,7 +22,7 @@ export interface Song {
   updated_at: ISODateTime;
   error: string | null;
   lyrics_error?: string | null;
-  /** 云端已生成但音频下载失败：可只重试下载，不重新生成 */
+  /** 已生成但音频取回失败：可只重试下载，不重新生成 */
   can_retry_download?: boolean;
 }
 

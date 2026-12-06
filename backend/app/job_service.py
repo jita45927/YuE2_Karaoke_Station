@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.archive import MusicArchive
+from app.job_logs import JobLogStore
 from app.models import CreateGenerationJobRequest, GenerationJob, GenerationRequest
 from app.runninghub_client import (
     RunningHubClient,
@@ -29,6 +30,8 @@ MAX_QUERY_RETRIES = 90  # 2 秒一次的轮询约 3 分钟，短暂断网不应�
 
 # 重新生成时追加的版本编号，如《星痕 (2)》《星痕（3）》
 _TITLE_VERSION = re.compile(r"\s*[（(](\d+)[)）]\s*$")
+# 引擎日志里的请求 JSON（含歌词）不进入任务日志，避免刷屏和泄露内容
+_ENGINE_LOG_SKIP = re.compile(r'^\s{2,}"|^\[Server\] Job ')
 
 
 def title_base(title: str) -> str:
@@ -83,6 +86,8 @@ class GenerationJobService:
             log_path=data_dir / "logs" / "yue2-engine.log",
         )
         self.archive = MusicArchive(data_dir / "music")
+        self.logs = JobLogStore(data_dir / "logs" / "jobs")
+        self._engine_log_offsets: dict[str, int] = {}
         self.poll_interval = poll_interval
         self._on_audio_ready = on_audio_ready
         self._lock = threading.RLock()
@@ -112,11 +117,13 @@ class GenerationJobService:
                 job.status = "unknown"
                 job.status_message = "应用在提交期间退出，结果未知；不会自动重新提交"
                 job.updated_at = utc_now()
+                self.logs.append(job.id, "应用重启：提交结果未知，已停止自动重试")
                 changed = True
             elif job.status == "running" and not job.provider_task_id:
                 job.status = "unknown"
                 job.status_message = "任务缺少云端任务号，无法恢复查询"
                 job.updated_at = utc_now()
+                self.logs.append(job.id, "应用重启：任务缺少任务号，无法恢复查询")
                 changed = True
         if changed:
             with self._lock:
@@ -187,6 +194,10 @@ class GenerationJobService:
                 # 落盘失败必须回滚内存任务，否则 worker 仍会提交云端造成重复扣费
                 self._jobs.pop(job.id, None)
                 raise
+            engine_label = "本机 YuE2" if job.provider == "local" else "云端 RunningHub"
+            self.logs.append(
+                job.id, f"任务已创建：《{job.request.title}》｜生成引擎：{engine_label}"
+            )
             self._condition.notify_all()
             return job.model_copy(deep=True)
 
@@ -247,10 +258,20 @@ class GenerationJobService:
             job = self._jobs.get(job_id)
             if job is None or (expected is not None and job.status != expected):
                 return None
+            before = (job.status, job.status_message, job.error)
             for key, value in changes.items():
                 setattr(job, key, value)
             job.updated_at = utc_now()
             self._save_locked()
+            if job.status != before[0]:
+                entry = f"状态 {before[0]} → {job.status}：{job.status_message}"
+                if job.error:
+                    entry += f" | {job.error}"
+                self.logs.append(job.id, entry)
+            elif job.status_message != before[1]:
+                self.logs.append(job.id, job.status_message or job.status)
+            elif job.error != before[2] and job.error:
+                self.logs.append(job.id, f"错误：{job.error}")
             self._condition.notify_all()
             return job.model_copy(deep=True)
 
@@ -265,6 +286,7 @@ class GenerationJobService:
             return cancelled
         if job.status != "running" or not job.provider_task_id:
             raise JobConflictError("当前状态无法安全取消")
+        self.logs.append(job_id, "正在请求取消任务")
         try:
             self._cancel_provider(job)
         except LocalEngineError as exc:
@@ -327,6 +349,8 @@ class GenerationJobService:
         job.status = "cancelled"
         job.status_message = message
         del self._jobs[job_id]
+        self._engine_log_offsets.pop(job_id, None)
+        self.logs.remove(job_id)
         self._save_locked()
         self._condition.notify_all()
 
@@ -362,6 +386,7 @@ class GenerationJobService:
             )
             if updated is None:
                 raise JobConflictError("任务状态已变化，请刷新后重试")
+            self.logs.append(job.id, "重试取回音频：不会重新生成，也不会产生新费用")
             return updated
 
     def purge_failed(self) -> int:
@@ -432,6 +457,7 @@ class GenerationJobService:
                 error=str(exc),
             )
             return
+        self.logs.append(job.id, f"已提交 RunningHub，任务号：{result['task_id']}")
         updated = self._set_status(
             job.id,
             expected="submitting",
@@ -442,6 +468,7 @@ class GenerationJobService:
         )
         if updated is None:
             # 提交飞行期间任务/歌曲被删除：立即取消刚创建的云端任务，避免产生无跟踪任务
+            self.logs.append(job.id, "任务已被删除，正在取消刚提交的云端任务")
             orphan_task_id = result.get("task_id")
             if orphan_task_id:
                 try:
@@ -455,6 +482,8 @@ class GenerationJobService:
         )
         if submitting is None:
             return
+        self._engine_log_offsets[job.id] = self.local_engine.log_size()
+        self.logs.append(job.id, "正在启动本地引擎（首次加载模型需要数分钟）")
         try:
             self.local_engine.start()
             self._set_status(
@@ -463,10 +492,12 @@ class GenerationJobService:
                 status_message="正在启动本地引擎（首次加载模型需要数分钟）",
             )
             self.local_engine.wait_until_ready()
+            self.logs.append(job.id, "本地引擎已就绪")
             self._set_status(
                 job.id, expected="submitting", status_message="正在提交本地引擎"
             )
             task_id = self.local_engine.submit(job.request)
+            self.logs.append(job.id, f"已提交本地引擎，任务号：{task_id}")
         except Exception as exc:
             self._set_status(
                 job.id,
@@ -486,6 +517,7 @@ class GenerationJobService:
         )
         if updated is None:
             # 提交飞行期间任务/歌曲被删除：立即取消刚创建的本地任务。
+            self.logs.append(job.id, "任务已被删除，正在取消刚提交的本地任务")
             try:
                 self.local_engine.cancel(task_id)
             except Exception:
@@ -520,6 +552,7 @@ class GenerationJobService:
         try:
             audio = self.client.download(audio_url)
         except Exception as exc:
+            self.logs.append(job.id, f"音频下载失败：{exc}")
             self._set_status(
                 job.id,
                 expected="running",
@@ -529,9 +562,11 @@ class GenerationJobService:
                 audio_url=audio_url,
             )
             return
+        self.logs.append(job.id, f"音频下载完成：{len(audio) / 1024 / 1024:.2f} MB")
         try:
             archived = self._archive_if_active(job.id, audio)
         except Exception as exc:
+            self.logs.append(job.id, f"音频归档失败：{exc}")
             self._set_status(
                 job.id,
                 expected="running",
@@ -544,6 +579,7 @@ class GenerationJobService:
         if not archived:
             # 归档前任务已被删除：丢弃音频，绝不写回已删歌曲目录
             return
+        self.logs.append(job.id, "音频已归档，正在排队歌词对齐")
         completed = self._set_status(
             job.id,
             expected="running",
@@ -642,6 +678,7 @@ class GenerationJobService:
         if not job.provider_task_id:
             self._set_status(job.id, status="unknown", error="缺少本地任务号")
             return
+        self._drain_local_log(job)
         try:
             status = self.local_engine.status(job.provider_task_id)
         except LocalEngineNotFound as exc:
@@ -671,6 +708,7 @@ class GenerationJobService:
                 status_message=f"本地引擎暂时无法查询，将自动重试（{failures}/{MAX_QUERY_RETRIES}）：{exc}",
             )
             return
+        self._drain_local_log(job)
         if status == "done":
             self._fetch_local_and_archive(job)
         elif status == "failed":
@@ -693,7 +731,30 @@ class GenerationJobService:
                 query_failures=0,
             )
 
+    def _drain_local_log(self, job: GenerationJob) -> None:
+        """把引擎新输出的进度行并入本任务日志；首次读取只记录当前位置。"""
+        offset = self._engine_log_offsets.get(job.id)
+        if offset is None:
+            self._engine_log_offsets[job.id] = self.local_engine.log_size()
+            return
+        try:
+            text, new_offset = self.local_engine.read_log_since(offset)
+        except Exception:
+            return
+        self._engine_log_offsets[job.id] = new_offset
+        lines = []
+        for raw in re.split(r"[\r\n]+", text):
+            if _ENGINE_LOG_SKIP.match(raw):
+                continue
+            line = raw.strip()
+            if not line or line in {"}", "},"}:
+                continue
+            lines.append(line)
+        if lines:
+            self.logs.extend(job.id, lines)
+
     def _fetch_local_and_archive(self, job: GenerationJob) -> None:
+        self._drain_local_log(job)
         current = self._set_status(
             job.id,
             expected="running",
@@ -705,6 +766,7 @@ class GenerationJobService:
         try:
             audio = self.local_engine.fetch_audio(job.provider_task_id or "")
         except Exception as exc:
+            self.logs.append(job.id, f"本地音频取回失败：{exc}")
             self._set_status(
                 job.id,
                 expected="running",
@@ -713,9 +775,11 @@ class GenerationJobService:
                 error=str(exc),
             )
             return
+        self.logs.append(job.id, f"本地音频已取回：{len(audio) / 1024 / 1024:.2f} MB")
         try:
             archived = self._archive_if_active(job.id, audio)
         except Exception as exc:
+            self.logs.append(job.id, f"本地音频归档失败：{exc}")
             self._set_status(
                 job.id,
                 expected="running",
@@ -726,6 +790,7 @@ class GenerationJobService:
             return
         if not archived:
             return
+        self.logs.append(job.id, "音频已归档，正在排队歌词对齐")
         completed = self._set_status(
             job.id,
             expected="running",

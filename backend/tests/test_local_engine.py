@@ -10,6 +10,7 @@ from app.models import CreateGenerationJobRequest, GenerationRequest
 from app.settings_store import SettingsStore, SettingsUpdate
 from app.yue2_engine import (
     ModelDownloader,
+    Yue2Engine,
     _parse_multipart,
     request_payload,
 )
@@ -64,6 +65,39 @@ class RequestMappingTests(unittest.TestCase):
         self.assertEqual(audio_parts, [audio])
 
 
+class EngineLaunchArgsTests(unittest.TestCase):
+    def _engine(self, model_dir: Path) -> Yue2Engine:
+        engine_dir = Path(self._temporary.name) / "engine"
+        engine_dir.mkdir(parents=True, exist_ok=True)
+        (engine_dir / "yue-server.exe").write_bytes(b"stub")
+        return Yue2Engine(
+            model_dir,
+            engine_dir=engine_dir,
+            base_url="http://127.0.0.1:8099",
+        )
+
+    def setUp(self) -> None:
+        self._temporary = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self._temporary.cleanup()
+
+    def test_ascii_model_dir_passes_absolute_paths(self) -> None:
+        model_dir = Path(self._temporary.name) / "models"
+        model_dir.mkdir()
+        args, cwd = self._engine(model_dir)._engine_args()
+        self.assertEqual(cwd, (Path(self._temporary.name) / "engine").resolve())
+        self.assertEqual(args[2], str(model_dir.resolve() / "YuE2-3B-Q8_0.gguf"))
+
+    def test_non_ascii_model_dir_uses_relative_names(self) -> None:
+        model_dir = Path(self._temporary.name) / "资料" / "yue2"
+        model_dir.mkdir(parents=True)
+        args, cwd = self._engine(model_dir)._engine_args()
+        self.assertEqual(cwd, model_dir.resolve())
+        self.assertEqual(args[2], "YuE2-3B-Q8_0.gguf")
+        self.assertEqual(args[4], "YuE2-Vae-F32.gguf")
+
+
 class ModelDownloaderStateTests(unittest.TestCase):
     def _write_model(self, directory: Path, name: str, size: int) -> None:
         path = directory / name
@@ -100,6 +134,12 @@ class FakeLocalEngine:
 
     def models_ready(self) -> bool:
         return self.ready
+
+    def log_size(self) -> int:
+        return 0
+
+    def read_log_since(self, offset: int) -> tuple[str, int]:
+        return "", offset
 
     def start(self) -> None:
         pass
@@ -173,12 +213,16 @@ class LocalJobServiceTests(unittest.TestCase):
     def test_local_job_submits_polls_and_archives(self) -> None:
         job = self.service.create(job_body())
         self.assertEqual(job.provider, "local")
+        created_logs = self.service.logs.tail(job.id)["lines"]
+        self.assertTrue(any("任务已创建" in line and "本机 YuE2" in line for line in created_logs))
 
         self.service.run_once()
         self.assertEqual(self.local.submit_calls, 1)
         running = self.service.get(job.id)
         self.assertEqual(running.status, "running")
         self.assertEqual(running.provider_task_id, "local-task")
+        submitted_logs = self.service.logs.tail(job.id)["lines"]
+        self.assertTrue(any("已提交本地引擎" in line for line in submitted_logs))
 
         self.service.run_once()
         self.assertEqual(self.local.status_calls, 1)

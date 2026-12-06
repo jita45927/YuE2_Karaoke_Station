@@ -8,6 +8,7 @@
     submitGenerationProposal,
   } from './assistantApi.ts';
   import { createStreamGuard } from './streamGuard.ts';
+  import JobLogPanel from './JobLogPanel.svelte';
   import { describeToolState, type ToolDisplayState } from './toolViewState.ts';
   import { alignmentNotices } from './playerStore.ts';
   import type {
@@ -662,6 +663,9 @@
                 {#if view.hint}<p class="tool-hint">提示：{view.hint}</p>{/if}
                 {#if view.confirmWords.length > 0}
                   <p class="tool-confirm">可用确认词：{view.confirmWords.join('、')}</p>
+                {/if}
+                {#if view.jobId && tool.tool === 'generate_music'}
+                  <JobLogPanel {backendUrl} jobId={view.jobId} active={view.tone === 'running'} />
                 {/if}
                 {#if tool.proposal && !tool.submitted}
                   <div class="proposal-card" class:proposal-superseded={tool.superseded}>

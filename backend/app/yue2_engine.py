@@ -412,7 +412,7 @@ class Yue2Engine:
         base_url: str | None = None,
         log_path: Path | None = None,
     ) -> None:
-        self.model_dir = model_dir
+        self.model_dir = Path(model_dir).resolve()
         self.engine_dir = resolve_engine_dir(engine_dir)
         port = _default_port()
         configured_url = os.environ.get("KARAOKE_YUE2_ENGINE_URL", "").strip()
@@ -497,16 +497,30 @@ class Yue2Engine:
                 )
             if not self.models_ready():
                 raise LocalModelsMissing("本地模型尚未下载完成，请先在应用设置中等待下载")
-            self._spawn(exe)
+            self._spawn()
 
-    def _spawn(self, exe: Path) -> None:
+    def _engine_args(self) -> tuple[list[str], Path]:
+        """构造引擎启动参数与工作目录。
+
+        yue-server 用 ANSI 文件接口读取模型，路径含中文等非 ASCII 字符时会打不开。
+        此时把工作目录切到模型目录、只传纯 ASCII 文件名，绕开该限制。
+        """
+        exe = self.server_exe
+        if exe is None:
+            raise LocalEngineError("本地引擎运行库缺失")
         model, vae = (self.model_dir / name for name, _ in MODEL_FILES)
+        if str(self.model_dir).isascii():
+            cwd = exe.parent
+            model_arg, vae_arg = str(model), str(vae)
+        else:
+            cwd = self.model_dir
+            model_arg, vae_arg = model.name, vae.name
         args = [
             str(exe),
             "--model",
-            str(model),
+            model_arg,
             "--vae",
-            str(vae),
+            vae_arg,
             "--host",
             "127.0.0.1",
             "--port",
@@ -514,6 +528,10 @@ class Yue2Engine:
             "--max-seq",
             "12288",
         ]
+        return args, cwd
+
+    def _spawn(self) -> None:
+        args, cwd = self._engine_args()
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         if self.log_path is not None:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -524,7 +542,7 @@ class Yue2Engine:
         try:
             self._process = subprocess.Popen(
                 args,
-                cwd=str(exe.parent),
+                cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=subprocess.STDOUT if self._log_handle else subprocess.DEVNULL,
@@ -556,6 +574,26 @@ class Yue2Engine:
         except OSError:
             return ""
         return "：" + " / ".join(line for line in content[-lines:] if line.strip())
+
+    def log_size(self) -> int:
+        if self.log_path is None:
+            return 0
+        try:
+            return self.log_path.stat().st_size
+        except OSError:
+            return 0
+
+    def read_log_since(self, offset: int) -> tuple[str, int]:
+        """读取引擎日志中 offset 之后的新内容；引擎 stderr 无缓冲，可近实时读取。"""
+        if self.log_path is None:
+            return "", offset
+        try:
+            with self.log_path.open("rb") as handle:
+                handle.seek(max(0, offset))
+                data = handle.read()
+                return data.decode("utf-8", errors="replace"), offset + len(data)
+        except OSError:
+            return "", offset
 
     def submit(self, request: GenerationRequest) -> str:
         data = self._call("POST", "/synth", request_payload(request), SUBMIT_TIMEOUT)

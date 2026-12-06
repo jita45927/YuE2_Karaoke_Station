@@ -80,6 +80,32 @@ test('提交成功展示真实任务 ID 与状态', () => {
   assert.equal(view.jobTitle, '深夜归途');
 });
 
+test('运行中状态按引擎显示云端或本地', () => {
+  const local = describeToolState({
+    tool: 'generate_music',
+    status: 'complete',
+    output: {
+      ok: true,
+      state: 'running',
+      job: { id: 'job-local', status: 'running', provider: 'local' },
+    },
+  });
+  assert.equal(local.label, '本地生成中');
+  assert.equal(local.jobStatusLabel, '本地生成中');
+
+  const cloud = describeToolState({
+    tool: 'generate_music',
+    status: 'complete',
+    output: {
+      ok: true,
+      state: 'running',
+      job: { id: 'job-cloud', status: 'running', provider: 'runninghub' },
+    },
+  });
+  assert.equal(cloud.label, '云端生成中');
+  assert.equal(cloud.jobStatusLabel, '云端生成中');
+});
+
 test('任务列表的实时状态覆盖事件里的旧状态', () => {
   const view = describeToolState({
     tool: 'generate_music',

@@ -7,6 +7,7 @@ export type ToolDisplayTone = 'pending' | 'running' | 'success' | 'failure';
 
 export interface ToolJobView {
   id?: string | null;
+  provider?: string | null;
   status?: string | null;
   status_message?: string | null;
   error?: string | null;
@@ -42,7 +43,6 @@ export interface ToolDisplayState {
 export const JOB_STATUS_LABELS: Record<string, string> = {
   queued: '等待提交',
   submitting: '正在提交',
-  running: '云端生成中',
   succeeded: '生成完成',
   failed: '生成失败',
   download_failed: '下载失败（可重试）',
@@ -103,8 +103,11 @@ function normalizeWords(value: unknown): string[] {
   return words;
 }
 
-function jobStatusLabel(status: string): string {
+function jobStatusLabel(status: string, provider = ''): string {
   if (!status) return '';
+  if (status === 'running') {
+    return provider === 'local' ? '本地生成中' : '云端生成中';
+  }
   return JOB_STATUS_LABELS[status] ?? status;
 }
 
@@ -119,6 +122,7 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
 
   const jobId = text(outputJob?.id) || text(liveJob?.id) || text(input.legacyJobId);
   const jobStatus = (text(liveJob?.status) || text(outputJob?.status)).toLowerCase();
+  const jobProvider = text(liveJob?.provider) || text(outputJob?.provider);
   const jobTitle = text(outputJob?.title) || text(outputJob?.song_title);
   const jobError = text(outputJob?.error) || text(liveJob?.error);
   const jobMessage =
@@ -146,10 +150,11 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
       retryable ? '可重试' : state === 'cancelled' || state === 'canceled' ? '已取消' : '失败';
   } else if (RUNNING_STATES.has(state)) {
     tone = 'running';
-    label = jobStatusLabel(jobStatus) || '执行中';
+    label = jobStatusLabel(jobStatus, jobProvider) || '执行中';
   } else if (SUCCESS_STATES.has(state)) {
     tone = 'success';
-    label = jobStatusLabel(jobStatus) || (input.tool === 'generate_music' ? '已登记' : '已完成');
+    label =
+      jobStatusLabel(jobStatus, jobProvider) || (input.tool === 'generate_music' ? '已登记' : '已完成');
   } else {
     // 旧事件没有 state 时沿用原有展示
     tone = 'success';
@@ -170,10 +175,10 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
       }
     } else if (liveStatus === 'succeeded' && tone !== 'failure') {
       tone = 'success';
-      label = jobStatusLabel(liveStatus);
+      label = jobStatusLabel(liveStatus, jobProvider);
     } else if (liveStatus && RUNNING_STATES.has(liveStatus) && tone !== 'failure') {
       tone = 'running';
-      label = jobStatusLabel(liveStatus) || '执行中';
+      label = jobStatusLabel(liveStatus, jobProvider) || '执行中';
     }
   }
 
@@ -194,7 +199,7 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
       jobMessage ||
       note ||
       text(input.legacyDetail) ||
-      jobStatusLabel(jobStatus);
+      jobStatusLabel(jobStatus, jobProvider);
   }
 
   const showJob = Boolean(jobId) && tone !== 'pending';
@@ -211,7 +216,7 @@ export function describeToolState(input: ToolStateInput): ToolDisplayState {
     retryable,
     jobId: showJob ? jobId : '',
     jobStatus: showJob ? jobStatus : '',
-    jobStatusLabel: showJob ? jobStatusLabel(jobStatus) : '',
+    jobStatusLabel: showJob ? jobStatusLabel(jobStatus, jobProvider) : '',
     jobTitle: showJob ? jobTitle : '',
     hasProposal,
   };

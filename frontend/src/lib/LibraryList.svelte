@@ -307,14 +307,14 @@
               class:unknown={song.status === 'unknown'}
               class:active={current && $playback.playing}
               class:pulsing={statusPulsing(song)}
-              title={song.status === 'unknown' ? (song.error ?? '提交结果未知，请核对云端任务') : undefined}
+              title={song.status === 'unknown' ? (song.error ?? '提交结果未知，请核对任务状态') : undefined}
             >{statusLabel(song, current, $playback.playing)}</span>
           </button>
           {#if song.can_retry_download}
             <button
               type="button"
               class="song-retry-download"
-              title="云端已生成，仅重新下载音频，不会重新生成"
+              title="已生成，仅重新取回音频，不会重新生成"
               on:click={(e) => { e.stopPropagation(); void handleRetryDownload(song); }}
             >重试下载</button>
           {/if}

@@ -257,6 +257,16 @@ def create_app(
         except JobNotFoundError as exc:
             raise HTTPException(status_code=404, detail="生成任务不存在") from exc
 
+    @application.get("/api/generation/jobs/{job_id}/logs")
+    def get_generation_job_logs(job_id: str, after: int = 0, limit: int = 300) -> dict:
+        try:
+            job = jobs.get(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="生成任务不存在") from exc
+        payload = jobs.logs.tail(job_id, after=after, limit=limit)
+        payload.update({"job_id": job.id, "provider": job.provider, "status": job.status})
+        return payload
+
     @application.post("/api/generation/jobs/{job_id}/cancel", response_model=GenerationJob)
     def cancel_generation_job(job_id: str) -> GenerationJob:
         try:

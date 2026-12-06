@@ -71,7 +71,7 @@
     ? '当前环境未检测到可用 CUDA，仅能使用 CPU'
     : '歌词分离与识别使用的算力设备'}
 >
-  <span class="compute-caption">算力</span>
+  <span class="compute-caption">歌词对齐</span>
   <span class="compute-option" class:active={!cudaDisabled && state?.device === 'cpu'}>CPU</span>
   <input
     class="compute-slider"
