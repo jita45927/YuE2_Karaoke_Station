@@ -28,6 +28,7 @@
     "appId": "cn.yue2.karaoke.station",
     "productName": "YuE2 Karaoke Station",
     "asar": true,
+    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
