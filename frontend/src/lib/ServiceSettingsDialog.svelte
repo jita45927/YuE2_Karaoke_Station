@@ -3,10 +3,16 @@
   import DesktopLyricsControls from './DesktopLyricsControls.svelte';
   import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
   import { getBackendUrl, responseError } from './playerApi.ts';
-  import type { ServiceSettings, UpdateSettingsRequest } from './types.ts';
+  import type {
+    GenerationEngine,
+    GenerationEngineState,
+    ServiceSettings,
+    UpdateSettingsRequest,
+  } from './types.ts';
 
   const dispatch = createEventDispatcher<{ close: void }>();
   const emptySettings: ServiceSettings = {
+    generation_engine: 'api',
     runninghub_workflow_id: '',
     has_runninghub_key: false,
     llm_base_url: '',
@@ -16,6 +22,10 @@
   };
 
   let settings = emptySettings;
+  let engineState: GenerationEngineState | null = null;
+  let engineError = '';
+  let startingDownload = false;
+  let enginePoller: ReturnType<typeof setInterval> | null = null;
   let runninghubApiKey = '';
   let llmApiKey = '';
   let loading = true;
@@ -48,6 +58,44 @@
     } finally {
       loading = false;
     }
+    await refreshEngineState();
+  }
+
+  async function refreshEngineState(): Promise<void> {
+    engineError = '';
+    try {
+      const response = await fetch(`${await getBackendUrl()}/api/generation/engine`);
+      if (!response.ok) throw await responseError(response, '本地引擎状态读取失败');
+      engineState = (await response.json()) as GenerationEngineState;
+    } catch (error) {
+      if (!isAbortError(error)) {
+        engineError = normalizeNetworkError(error).message;
+      }
+    }
+  }
+
+  async function startModelDownload(): Promise<void> {
+    if (startingDownload) return;
+    startingDownload = true;
+    engineError = '';
+    try {
+      const response = await fetch(
+        `${await getBackendUrl()}/api/generation/engine/models/download`,
+        { method: 'POST' },
+      );
+      if (!response.ok) throw await responseError(response, '模型下载启动失败');
+      engineState = (await response.json()) as GenerationEngineState;
+    } catch (error) {
+      if (!isAbortError(error)) {
+        engineError = normalizeNetworkError(error).message;
+      }
+    } finally {
+      startingDownload = false;
+    }
+  }
+
+  function chooseEngine(engine: GenerationEngine): void {
+    settings = { ...settings, generation_engine: engine };
   }
 
   async function save(): Promise<void> {
@@ -65,6 +113,7 @@
 
     // 工作流 ID 固定展示，不回写，避免旧值覆盖后台配置
     const payload: UpdateSettingsRequest = {
+      generation_engine: settings.generation_engine,
       llm_base_url: settings.llm_base_url.trim(),
       llm_model: settings.llm_model.trim(),
       alignment_model_size: settings.alignment_model_size,
@@ -86,7 +135,11 @@
       settings = (await response.json()) as ServiceSettings;
       runninghubApiKey = '';
       llmApiKey = '';
-      successMessage = '服务设置已安全保存；留空的密钥保持原值。';
+      successMessage =
+        settings.generation_engine === 'local'
+          ? '服务设置已保存；本地模型会在后台下载，完成后即可生成。'
+          : '服务设置已安全保存；留空的密钥保持原值。';
+      await refreshEngineState();
     } catch (error) {
       if (!isAbortError(error)) {
         errorMessage = normalizeNetworkError(error).message;
@@ -130,9 +183,15 @@
     previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialogElement?.focus();
     void load();
+    enginePoller = setInterval(() => {
+      if (settings.generation_engine === 'local' && !engineState?.local.models_ready) {
+        void refreshEngineState();
+      }
+    }, 2000);
   });
   onDestroy(() => {
     controller?.abort();
+    if (enginePoller) clearInterval(enginePoller);
     // 关闭后把焦点还给打开前的元素
     if (previouslyFocused && document.contains(previouslyFocused)) {
       previouslyFocused.focus();
@@ -167,6 +226,92 @@
           <div><h3>服务连接</h3><p>密钥只发送至本机后端，读取时仅返回是否已配置。</p></div>
           <button type="button" class="reload-button" disabled={loading || saving} on:click={() => void load()}>重新读取</button>
         </div>
+
+        <fieldset disabled={loading || saving}>
+          <legend>音乐生成引擎</legend>
+          <div class="engine-choice" role="radiogroup" aria-label="音乐生成引擎">
+            <button
+              type="button"
+              class="engine-option"
+              class:active={settings.generation_engine === 'api'}
+              aria-pressed={settings.generation_engine === 'api'}
+              on:click={() => chooseEngine('api')}
+            >
+              <strong>云端 RunningHub</strong>
+              <small>按固定工作流生成，消耗额度</small>
+            </button>
+            <button
+              type="button"
+              class="engine-option"
+              class:active={settings.generation_engine === 'local'}
+              aria-pressed={settings.generation_engine === 'local'}
+              on:click={() => chooseEngine('local')}
+            >
+              <strong>本机 YuE2</strong>
+              <small>使用本机算力，免费，首次下载模型</small>
+            </button>
+          </div>
+
+          {#if settings.generation_engine === 'local'}
+            <div class="engine-status">
+              {#if engineError}
+                <p class="settings-message error" role="alert">{engineError}</p>
+              {/if}
+              {#if !engineState}
+                <p class="field-hint">正在读取本地引擎状态…</p>
+              {:else if !engineState.local.installed}
+                <p class="settings-message error" role="alert">
+                  当前安装包缺少本地引擎运行库，请使用完整安装包或重新安装。
+                </p>
+              {:else if engineState.local.models_ready}
+                <p class="settings-message success" role="status">
+                  本地模型已就绪。{engineState.local.running ? '引擎正在运行。' : '首次本地生成时会自动启动引擎。'}
+                </p>
+              {:else}
+                <p class="field-hint">{engineState.local.download?.message || '本地模型尚未下载'}</p>
+                {#if engineState.local.download?.state === 'downloading'}
+                  <div
+                    class="download-bar"
+                    role="progressbar"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow={Math.round(engineState.local.download.percent)}
+                  >
+                    <i style={`width:${engineState.local.download.percent}%`}></i>
+                  </div>
+                  <p class="field-hint">
+                    {engineState.local.download.percent.toFixed(1)}%（{(engineState.local.download.downloaded_bytes / 1073741824).toFixed(2)} GB /
+                    {(engineState.local.download.total_bytes / 1073741824).toFixed(2)} GB）
+                  </p>
+                {:else if engineState.local.download?.state === 'failed'}
+                  <p class="settings-message error" role="alert">
+                    {engineState.local.download.error || '模型下载失败'}
+                  </p>
+                  <button
+                    type="button"
+                    class="reload-button"
+                    disabled={startingDownload}
+                    on:click={() => void startModelDownload()}
+                  >
+                    {startingDownload ? '正在重试…' : '重试下载模型'}
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="reload-button"
+                    disabled={startingDownload}
+                    on:click={() => void startModelDownload()}
+                  >
+                    {startingDownload ? '正在启动…' : '开始下载模型'}
+                  </button>
+                {/if}
+              {/if}
+              <p class="field-hint">
+                模型下载到数据目录 models/yue2；保存设置后会自动开始下载，下载完成前不能提交本地生成。
+              </p>
+            </div>
+          {/if}
+        </fieldset>
 
         <fieldset disabled={loading || saving}>
           <legend>RunningHub</legend>
@@ -265,6 +410,16 @@
   input[readonly] { color: #a9a9b3; background: #191920; cursor: default; }
   select { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
   .field-hint { grid-column: 1 / -1; margin: 0; color: #777781; font-size: 9px; line-height: 1.6; }
+  .engine-choice { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .engine-option { display: grid; gap: 4px; padding: 11px 12px; border: 1px solid #303038; border-radius: 8px; color: #9a9aa4; background: #1a1a20; text-align: left; cursor: pointer; }
+  .engine-option strong { color: #c9c9d2; font-size: 11px; font-weight: 600; }
+  .engine-option small { padding: 0; color: #777781; background: transparent; font-size: 9px; line-height: 1.5; }
+  .engine-option.active { border-color: rgba(var(--accent-rgb), .5); background: rgba(var(--accent-rgb), .08); }
+  .engine-option.active strong { color: var(--accent); }
+  .engine-status { grid-column: 1 / -1; display: grid; gap: 8px; padding-top: 4px; }
+  .download-bar { height: 6px; overflow: hidden; border-radius: 999px; background: #26262e; }
+  .download-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
+  @media (max-width: 620px) { .engine-choice { grid-template-columns: 1fr; } }
   .reload-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; color: #8e8e98; background: transparent; font-size: 9px; cursor: pointer; }
   .settings-message { margin: 0; padding: 9px 11px; border-radius: 7px; font-size: 10px; line-height: 1.6; }
   .settings-message.error { color: #d99595; background: rgba(200,90,90,.08); }

@@ -20,7 +20,7 @@ KNOWLEDGE = (
             "歌词用中文分行，[Intro]、[Verse]、[Pre-Chorus]、[Chorus]、[Bridge]、[Outro] "
             "独占一行。主歌写具体场景，副歌给重复钩子。每行约 6–12 字，段落标记不计正文行数。"
             "每行时长可按 480÷BPM 秒估算，可唱窗口约为时长×0.85。"
-            "RunningHub 的 duration_seconds 是 max_duration 上限，唱到词尾会提前收尾；"
+            "生成引擎的 duration_seconds 是时长上限，唱到词尾会提前收尾；"
             "歌词不足时应补足段落，而不是只增大时长数字。"
         ),
     },
@@ -29,8 +29,8 @@ KNOWLEDGE = (
         "keywords": ("完整", "前奏", "间奏", "尾奏", "section", "截断", "不够", "max_duration", "预算", "富余", "余量", "纯器乐", "EDM", "dance", "instrumental"),
         "text": (
             "完整是第一优先级。宁可成品短 10%，也要保证所有 section 有头有尾，不准任何段落中途被截断。"
-            "RunningHub 遇到 max_duration 不够会硬切，遇到歌词唱完还有富余会自然拖长尾奏——前者必须绝对避免。\n"
-            "duration_seconds 固定填 300（RunningHub 5 分钟上限），不按行数/BPM 估算更短的值；"
+            "生成引擎遇到时长上限不够会硬切，遇到歌词唱完还有富余会自然拖长尾奏——前者必须绝对避免。\n"
+            "duration_seconds 固定填 300（统一 5 分钟上限），不按行数/BPM 估算更短的值；"
             "section 预算只用来检查歌词能否在 5 分钟内唱完。\n"
             "唱歌秒数 = (正文唱词行数 × 480) ÷ BPM。只算段落标记之间的唱词行，不计 [xxx] 标记和空行。\n"
             "section 预算（按曲风取精确值，不要自己估）：\n"
@@ -47,42 +47,45 @@ KNOWLEDGE = (
         ),
     },
     {
-        "title": "RunningHub 参数边界",
+        "title": "生成引擎参数边界",
         "keywords": ("参数", "steps", "cfg", "seed", "cot", "abc", "采样", "生成"),
         "text": (
-            "仅使用 RunningHub API 输出 MP3。duration_seconds 为 15–300 秒，steps 为 4–64，"
+            "云端与本机引擎都输出 MP3。duration_seconds 为 15–300 秒，steps 为 4–64，"
             "常用 24–48；cfg 为 1.0–5.0，1.0 最省，大于 1 更贴文本但更慢。"
             "seed 与 lm_seed 范围为 0–2147483647；相同文本和种子有助于复现，但不要承诺跨运行时逐位一致。"
-            "cot 可选 full、melody、off；abc 为空时由云端规划乐谱。参数越界由后端拒绝，不伪报提交。"
+            "cot 可选 full、melody、off；abc 为空时由引擎规划乐谱。参数越界由后端拒绝，不伪报提交。"
         ),
     },
 )
 
 APP_HELP = """一、软件定位
 - 本机点歌台：曲库、播放、桌面歌词、歌词编辑和密钥保存在本地。
-- 歌曲生成固定走 RunningHub 云端工作流，本软件不运行本地 YuE/ComfyUI 音乐生成引擎，也没有手动音乐参数表单。
+- 歌曲生成支持双引擎：云端 RunningHub（付费）与本机 YuE2（本地算力，免费），在“应用设置 → 音乐生成引擎”手动切换；没有手动音乐参数表单。
 - 创作助手对话走用户配置的 OpenAI 兼容大模型接口；歌词自动对齐用本机 Demucs + Faster-Whisper。
 
 二、首次配置（右上角“应用设置”→“服务连接”）
-1. RunningHub
+1. 音乐生成引擎
+   - 云端 RunningHub：需要下方 API Key；按工作流生成。
+   - 本机 YuE2：使用本机显卡/CPU；首次切换会自动下载约 4.4 GB 模型到数据目录，设置页会显示下载进度，失败可重试。下载完成前不能提交本地生成。
+2. RunningHub
    - Workflow ID 已固定，界面只读，不能修改。
    - API Key：登录 RunningHub 控制台创建后填入；留空保存表示保留已存密钥；读取接口只显示“已配置/未配置”，不回显明文。
-2. OpenAI 兼容大模型（只用于助手对话，不参与音乐生成）
+3. OpenAI 兼容大模型（只用于助手对话，不参与音乐生成）
    - Base URL：填服务商的 OpenAI 兼容地址，通常以 /v1 结尾；填到 /chat/completions 也能识别。
    - 模型：按服务商文档填完整模型名。
    - API Key：助手要求三项都填写；本地 OpenAI 兼容服务若不校验鉴权，可填任意占位值。
    - 常见示例（以服务商文档为准）：OpenAI https://api.openai.com/v1；DeepSeek https://api.deepseek.com/v1；Moonshot https://api.moonshot.cn/v1；通义千问兼容模式 https://dashscope.aliyuncs.com/compatible-mode/v1；本地 Ollama http://127.0.0.1:11434/v1；LM Studio http://127.0.0.1:1234/v1。
-3. 未配置服务时：已有本地歌曲仍可播放；创作助手和云端生成不可用。
-4. API 获取：RunningHub 注册/登录后在控制台创建 API Key；大模型在对应服务商控制台创建 API Key，具体菜单名以官网为准。
+4. 未配置服务时：已有本地歌曲仍可播放；创作助手不可用。云端引擎需要 RunningHub API Key；本机引擎需要模型下载完成。
+5. API 获取：RunningHub 注册/登录后在控制台创建 API Key；大模型在对应服务商控制台创建 API Key，具体菜单名以官网为准。
 
 三、模型区别与选择
 - 对话大模型：只影响助手聊天、写词和方案质量；可选任意 OpenAI 兼容模型。模型越大通常越会写，但更慢、费用更高；本地模型速度取决于显卡和内存。
 - 歌词对齐模型：small 约 0.5GB，最快，日常够用；medium 约 1.5GB，识别更准；large-v3 约 3GB，最准但最慢。只下载当前选中的模型，切换后要等下载完成。
-- 音乐生成模型：由固定的 RunningHub 工作流决定，界面不能更换模型或工作流。
+- 音乐生成模型：云端由固定工作流决定；本机使用随应用分发的 YuE2 引擎，模型（Q8 主模型 + VAE，约 4.4GB）在首次切换到本地引擎时自动下载到数据目录。
 
 四、本地算力与云端算力
 - 云端：歌曲生成（RunningHub，付费/消耗额度）；助手对话（你配置的大模型服务，可能是云端）。
-- 本地：播放、曲库、LRC 读写、手动改词/改时间、桌面歌词、歌词自动对齐、设置与密钥保存。
+- 本地：歌曲生成（本机 YuE2 引擎，免费，占用显卡/CPU 与内存）、播放、曲库、LRC 读写、手动改词/改时间、桌面歌词、歌词自动对齐、设置与密钥保存。
 - 对齐设备在顶部滑杆切换 CPU/CUDA；未检测到可用 CUDA 时只能选 CPU。CUDA 明显更快；GPU 失败会自动降级 CPU 重试，CPU 对齐较慢。
 - 自动对齐首次使用会准备应用私有 Python 3.11、安装 torch/demucs/faster_whisper 并下载所选 Whisper 模型，需要联网和足够磁盘空间；失败可在“对齐环境”里重试。
 
@@ -111,14 +114,14 @@ APP_HELP = """一、软件定位
 - 歌词随播放同步并支持卡拉 OK 扫色；没有歌词时先完成对齐或手动编辑。
 
 八、生成与任务
-- 助手不会自己提交付费任务；讨论方案不会提交。当生成条件齐备、你也表达了生成意图时，助手会准备好参数并展示「开始生成」按钮；不需要特定口令，只有你点击按钮才会真正向云端提交。
-- 任务状态：queued 已登记等待、submitting 提交中、running 云端生成中、succeeded 完成、failed/cancelled 失败或取消。
+- 助手不会自己提交任务；讨论方案不会提交。当生成条件齐备、你也表达了生成意图时，助手会准备好参数并展示「开始生成」按钮；只有你点击按钮才会向当前选择的引擎（云端 RunningHub 或本机 YuE2）提交。
+- 任务状态：queued 已登记等待、submitting 提交中、running 生成中、succeeded 完成、failed/cancelled 失败或取消。
 - 重新生成已有歌曲会生成“原名 (2)”新版本，原歌曲不覆盖。
-- duration_seconds 是云端最大时长（15–300 秒；提交时固定 300 秒上限），不是承诺成品正好 5 分钟；歌词唱完可能提前收尾。
+- duration_seconds 是最大时长（15–300 秒；提交时固定 300 秒上限），不是承诺成品正好 5 分钟；歌词唱完可能提前收尾。
 - 参数：steps 4–64（常用 24–48）、cfg 1.0–5.0、seed/lm_seed 0–2147483647、cot 可选 full/melody/off；越界会被后端拒绝。
 
 九、数据、端口与安装
-- 数据目录：开发态 ./data；安装版在 Electron 用户数据目录下的 data（通常在 %APPDATA%/<应用名>/data）；便携版在 exe 同级 YuE2KaraokeData/data。复制该目录可整体迁移/备份；settings.json 含密钥，不要外发。
+- 数据目录：开发态 ./data；安装版在 Electron 用户数据目录下的 data（通常在 %APPDATA%/<应用名>/data）；便携版在 exe 同级 YuE2KaraokeData/data。复制该目录可整体迁移/备份；settings.json 含密钥，不要外发。本地模型也下载在这个数据目录的 models/yue2 下。
 - 后端只监听 127.0.0.1；安装版自动选择空闲端口，不需要手动填端口或放行防火墙。
 - 提示“本机服务未连接”或 Failed to fetch：多为后端未就绪或已退出，稍等自动重连或重启应用。
 - 未配置代码签名，Windows SmartScreen 可能提示“未知发布者”，这不是功能故障。
@@ -126,7 +129,8 @@ APP_HELP = """一、软件定位
 
 十、常见问题
 - 助手不能用：检查 Base URL、模型名、API Key；401/403 多为密钥无效，404 多为地址或模型名不对。
-- 生成失败：检查 RunningHub API Key、额度、网络，并用任务状态查看失败环节。
+- 云端生成失败：检查 RunningHub API Key、额度、网络，并用任务状态查看失败环节。
+- 本机生成不可用：确认“应用设置 → 音乐生成引擎”已选本机、模型下载完成，且显卡驱动支持 Vulkan；日志在数据目录 logs/yue2-engine.log。
 - CUDA 选项灰：本机未检测到可用 CUDA，改用 CPU，或安装匹配的 CUDA 版 torch。
 - 歌词时间乱了：只会向后顺延，不会倒序；历史倒序数据会自动修正。
 - 歌曲不完整：把最大时长留足并保证 Outro 完整；助手固定 300 秒上限。"""

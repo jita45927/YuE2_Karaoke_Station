@@ -1,10 +1,11 @@
 # YuE2 Karaoke Station
 
-本机运行的音乐点歌台：通过 RunningHub 工作流生成歌曲，自动对齐歌词，提供流畅播放与桌面歌词。
+本机运行的音乐点歌台：通过云端 RunningHub 或本机 YuE2 引擎生成歌曲，自动对齐歌词，提供流畅播放与桌面歌词。
 
 ## 功能
 
-- 助手对话生成歌曲：自然语言描述 → 参数校验 → 提交 RunningHub 任务 → 自动下载归档
+- 助手对话生成歌曲：自然语言描述 → 参数校验 → 按设置提交云端 RunningHub 或本机 YuE2 → 自动下载/取回归档
+- 双引擎手动切换：应用设置里选择云端或本机；本机模式首次使用自动下载约 4.4 GB 模型
 - 歌词对齐：Demucs 分离人声 + Faster-Whisper 识别，生成 LRC；可在 CUDA / CPU 之间切换
 - 曲库与播放器：导入 MP3/LRC、播放模式、均衡器、音量与进度恢复
 - 桌面歌词：置顶穿透、拖动定位、字号/透明度/描边/颜色可调
@@ -85,8 +86,11 @@ powershell -ExecutionPolicy Bypass -File scripts\web.ps1
 
 首次启动后在右上角进入“应用设置”，填写：
 
+- 音乐生成引擎：云端 RunningHub 或本机 YuE2（手动切换）
 - RunningHub：Workflow ID、API Key
 - OpenAI 兼容大模型：Base URL、模型名、API Key
+
+选择本机 YuE2 后会自动从 Hugging Face 下载模型到数据目录 `models/yue2`；设置页显示下载进度，失败可重试。模型下载完成前不能提交本地生成。安装包只包含引擎运行库（`yue2-engine`），不包含模型。
 
 密钥只发送到本机后端并保存在本地；读取接口仅返回“是否已配置”，不会回显明文。Windows 下写入后会用 `icacls` 将配置文件权限收紧为当前用户。
 
@@ -121,6 +125,8 @@ npm run dist:win            # release/YuE2-Karaoke-Station-<version>-portable.ex
 npm run dist:win:installer  # release/YuE2-Karaoke-Station-<version>-setup.exe
 ```
 
+打包前会自动执行 `npm run prepare:engine`，把 `yue-server.exe` 与依赖 DLL 复制到 `build/yue2-engine` 并打进安装包。引擎构建产物默认取 `E:\comfyui\_yue2\engines\yue2\build\Release`，可用 `-Source` 或环境变量 `KARAOKE_YUE2_ENGINE_SOURCE` 覆盖。
+
 仅生成解包目录（便于快速冒烟）：
 
 ```powershell
@@ -142,6 +148,9 @@ npx electron-builder --win dir --x64 --publish never
 | `KARAOKE_PYTHON` | 指定后端 Python 解释器 |
 | `KARAOKE_ALIGNER_PYTHON` | 指定歌词对齐的 Python 3.11 解释器 |
 | `KARAOKE_SMOKE` | `1` 跳过单实例锁（打包冒烟使用） |
+| `KARAOKE_YUE2_ENGINE_DIR` | 本地引擎运行库目录（默认 `build/yue2-engine` 或安装包内 `resources/yue2-engine`） |
+| `KARAOKE_YUE2_ENGINE_URL` | 本地引擎地址（默认 `http://127.0.0.1:8087`） |
+| `KARAOKE_YUE2_MODEL_BASE` | 模型下载地址前缀；留空时先走 `hf-mirror.com` 再回落 Hugging Face |
 | `PORTABLE_EXECUTABLE_DIR` | 由 portable 启动器注入，决定便携版数据目录 |
 
 ## 安全说明

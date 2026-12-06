@@ -58,7 +58,7 @@ export interface CreateGenerationJobRequest extends GenerationRequest {
 export interface GenerationJob {
   id: string;
   song_id: string;
-  provider: 'runninghub';
+  provider: 'runninghub' | 'local';
   provider_task_id: string | null;
   status: GenerationJobStatus;
   request_id: string | null;
@@ -232,8 +232,10 @@ export interface AssistantConversation {
 export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promise<void>;
 
 export type AlignmentModelSize = 'small' | 'medium' | 'large-v3';
+export type GenerationEngine = 'api' | 'local';
 
 export interface ServiceSettings {
+  generation_engine: GenerationEngine;
   runninghub_workflow_id: string;
   has_runninghub_key: boolean;
   llm_base_url: string;
@@ -243,12 +245,46 @@ export interface ServiceSettings {
 }
 
 export interface UpdateSettingsRequest {
+  generation_engine?: GenerationEngine;
   runninghub_workflow_id?: string;
   runninghub_api_key?: string;
   llm_base_url?: string;
   llm_model?: string;
   llm_api_key?: string;
   alignment_model_size?: AlignmentModelSize;
+}
+
+export interface LocalEngineDownloadFile {
+  name: string;
+  downloaded: number;
+  total: number;
+  done: boolean;
+}
+
+export interface LocalEngineDownload {
+  state: 'idle' | 'downloading' | 'ready' | 'failed';
+  message: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  files: LocalEngineDownloadFile[];
+  error: string | null;
+  updated_at: string;
+}
+
+export interface LocalEngineState {
+  installed: boolean;
+  running: boolean;
+  models_ready: boolean;
+  url: string;
+  engine_dir: string | null;
+  model_dir: string;
+  download: LocalEngineDownload | null;
+}
+
+export interface GenerationEngineState {
+  selected: GenerationEngine;
+  local: LocalEngineState;
 }
 
 export interface HealthResponse {

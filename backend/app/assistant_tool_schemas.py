@@ -38,7 +38,7 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "generate_music",
             "description": (
-                "准备一次 RunningHub API 音乐生成提案并展示「开始生成」按钮；本工具不会真正登记、"
+                "准备一次当前生成引擎的音乐生成提案并展示「开始生成」按钮；本工具不会真正登记、"
                 "不会扣费，只有用户点击按钮后才会提交。只要你判断生成条件已齐备、用户也表达了生成意图"
                 "（如要一首歌、来一版、按这个方案生成等），就调用；不需要特定确认口令，"
                 "展示提案本身就是向用户确认。讨论方案、询问方法或明确否定生成时不要调用。"
@@ -72,7 +72,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "cancel_generation",
-            "description": "取消指定或当前正在排队的 RunningHub 任务，结果以真实任务状态为准。",
+            "description": "取消指定或当前正在排队的生成任务（云端或本机），结果以真实任务状态为准。",
             "parameters": {
                 "type": "object",
                 "properties": {"job_id": {"type": "string", "description": "可选任务 ID"}},
@@ -118,7 +118,7 @@ TOOL_SCHEMAS = [
             "name": "regenerate_song",
             "description": (
                 "为曲库里已有的一首歌准备重做提案（不提交、不扣费）：默认沿用该歌曲最近一次任务的参数，换新种子，"
-                "由用户点击「开始生成」按钮后才真正提交 RunningHub。"
+                "由用户点击「开始生成」按钮后才真正提交当前选择的生成引擎。"
                 "系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变，绝不覆盖原名。"
                 "如果本轮已经和用户确认过修改后的歌词、风格或时长，必须把确认值通过 lyrics/style/duration_seconds 传入，"
                 "不能只传 song 让系统沿用旧参数。"
@@ -161,7 +161,7 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "retry_lyrics_alignment",
             "description": (
-                "重新计算指定歌曲的歌词时间轴（本地对齐，不提交 RunningHub 任务、不产生费用）。"
+                "重新计算指定歌曲的歌词时间轴（本地对齐，不提交生成任务、不产生费用）。"
                 "用户说重新计算/重新对齐某首歌的歌词、歌词对齐失败要重试、对不太准要重跑时调用。"
                 "song 可为歌名、歌曲 ID 或第 N 首，不能猜测。"
             ),
@@ -205,7 +205,7 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "update_song_lrc",
             "description": (
-                "用新的完整 LRC 文本覆盖指定歌曲的歌词文件（本地保存，不提交 RunningHub、不产生费用）。"
+                "用新的完整 LRC 文本覆盖指定歌曲的歌词文件（本地保存，不提交生成任务、不产生费用）。"
                 "用户明确要求修改/修正 LRC、删除【估算】标记或调整时间轴时调用；"
                 "必须先 get_song_lrc 读取原文，只改用户要求的部分，不要捏造未提供的时间戳。"
             ),

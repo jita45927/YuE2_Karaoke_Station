@@ -125,7 +125,7 @@ class MusicArchive:
             "title": job.request.title,
             "created_at": job.created_at,
             "updated_at": job.updated_at,
-            "provider": "runninghub",
+            "provider": job.provider,
             "job_id": job.id,
             "status": "ready",
             "lyrics_status": "pending",

@@ -93,6 +93,9 @@ function startSidecar() {
       KARAOKE_ALIGNER_WORKER: app.isPackaged
         ? path.join(process.resourcesPath, 'aligner', 'align_worker.py')
         : path.join(projectRoot, 'aligner', 'align_worker.py'),
+      KARAOKE_YUE2_ENGINE_DIR: app.isPackaged
+        ? path.join(process.resourcesPath, 'yue2-engine')
+        : path.join(projectRoot, 'build', 'yue2-engine'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,

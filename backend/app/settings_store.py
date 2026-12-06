@@ -16,6 +16,7 @@ _HARDENED_PATHS: set[str] = set()
 DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2125927455889383426"
 ComputeDevice = Literal["auto", "cpu", "cuda"]
 AlignmentModelSize = Literal["small", "medium", "large-v3"]
+GenerationEngine = Literal["api", "local"]
 
 
 def _is_windows() -> bool:
@@ -75,12 +76,14 @@ class AlignmentSettings(BaseModel):
 
 
 class StoredSettings(BaseModel):
+    generation_engine: GenerationEngine = "api"
     runninghub: RunningHubSettings = Field(default_factory=RunningHubSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
     alignment: AlignmentSettings = Field(default_factory=AlignmentSettings)
 
 
 class ServiceSettings(BaseModel):
+    generation_engine: GenerationEngine = "api"
     runninghub_workflow_id: str = DEFAULT_RUNNINGHUB_WORKFLOW_ID
     has_runninghub_key: bool = False
     llm_base_url: str = ""
@@ -92,6 +95,7 @@ class ServiceSettings(BaseModel):
 class SettingsUpdate(BaseModel):
     model_config = {"extra": "forbid"}
 
+    generation_engine: GenerationEngine | None = None
     runninghub_workflow_id: str | None = Field(default=None, max_length=128)
     runninghub_api_key: SecretStr | None = None
     llm_base_url: str | None = None
@@ -136,6 +140,7 @@ class SettingsStore:
     @staticmethod
     def _public(settings: StoredSettings) -> ServiceSettings:
         return ServiceSettings(
+            generation_engine=settings.generation_engine,
             runninghub_workflow_id=settings.runninghub.workflow_id,
             has_runninghub_key=bool(settings.runninghub.api_key),
             llm_base_url=settings.llm.base_url,
@@ -168,9 +173,16 @@ class SettingsStore:
         with self._lock:
             return self._read().alignment.model_size
 
+    def generation_engine(self) -> str:
+        """返回当前选择的音乐生成引擎：api（云端）或 local（本机）。"""
+        with self._lock:
+            return self._read().generation_engine
+
     def update(self, patch: SettingsUpdate) -> ServiceSettings:
         with self._lock:
             settings = self._read()
+            if patch.generation_engine is not None:
+                settings.generation_engine = patch.generation_engine
             if patch.runninghub_workflow_id is not None:
                 settings.runninghub.workflow_id = patch.runninghub_workflow_id
             if patch.runninghub_api_key is not None:

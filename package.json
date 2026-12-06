@@ -19,8 +19,9 @@
     "test:electron": "node --test electron/tests/desktopLyricsSettings.test.cjs electron/tests/desktopLyrics.test.cjs electron/tests/backendRuntime.test.cjs electron/tests/networkResilience.test.cjs electron/tests/processTree.test.cjs electron/tests/windowErrors.test.cjs electron/tests/runtimePaths.test.cjs",
     "smoke:electron": "electron electron/tests/desktopLyrics.smoke.cjs",
     "build:backend": ".venv\\Scripts\\python.exe -m PyInstaller --noconfirm --clean --onedir --name karaoke-backend --distpath backend-dist --workpath build/pyinstaller --specpath build/pyinstaller --paths backend backend/app/main.py",
-    "dist:win": "npm run build && npm run build:backend && electron-builder --win portable --x64 --publish never",
-    "dist:win:installer": "npm run build && npm run build:backend && electron-builder --win nsis --x64 --publish never",
+    "prepare:engine": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-yue2-engine.ps1",
+    "dist:win": "npm run prepare:engine && npm run build && npm run build:backend && electron-builder --win portable --x64 --publish never",
+    "dist:win:installer": "npm run prepare:engine && npm run build && npm run build:backend && electron-builder --win nsis --x64 --publish never",
     "smoke:packaged": "node electron/tests/packaged.smoke.cjs"
   },
   "build": {
@@ -49,6 +50,10 @@
       {
         "from": "aligner/align_worker.py",
         "to": "aligner/align_worker.py"
+      },
+      {
+        "from": "build/yue2-engine",
+        "to": "yue2-engine"
       }
     ],
     "win": {

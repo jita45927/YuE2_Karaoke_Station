@@ -19,12 +19,34 @@ from app.settings_store import (
 )
 
 
+class FakeLocalEngine:
+    installed = True
+
+    def __init__(self, model_dir: Path) -> None:
+        self.model_dir = model_dir
+
+    def models_ready(self) -> bool:
+        return False
+
+    def snapshot(self, downloader=None) -> dict:
+        return {
+            "installed": True,
+            "running": False,
+            "models_ready": False,
+            "url": "http://127.0.0.1:8087",
+            "engine_dir": "fake",
+            "model_dir": str(self.model_dir),
+            "download": downloader.snapshot() if downloader is not None else None,
+        }
+
+
 class SettingsApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.settings_path = Path(self.temporary_directory.name) / "settings.json"
         self.store = SettingsStore(self.settings_path)
-        self.client = TestClient(create_app(self.store))
+        self.local_engine = FakeLocalEngine(Path(self.temporary_directory.name) / "models")
+        self.client = TestClient(create_app(self.store, local_engine=self.local_engine))
 
     def tearDown(self) -> None:
         self.client.close()
@@ -43,6 +65,7 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(
             response.json(),
             {
+                "generation_engine": "api",
                 "runninghub_workflow_id": DEFAULT_RUNNINGHUB_WORKFLOW_ID,
                 "has_runninghub_key": False,
                 "llm_base_url": "",
@@ -61,6 +84,22 @@ class SettingsApiTests(unittest.TestCase):
         prepare.assert_called_once_with("medium")
 
         rejected = self.client.put("/api/settings", json={"alignment_model_size": "huge"})
+        self.assertEqual(rejected.status_code, 422)
+
+    def test_switching_to_local_engine_starts_model_download(self) -> None:
+        with patch("app.main.ModelDownloader.ensure") as ensure:
+            response = self.client.put("/api/settings", json={"generation_engine": "local"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["generation_engine"], "local")
+        self.assertEqual(self.store.generation_engine(), "local")
+        ensure.assert_called_once()
+
+        with patch("app.main.ModelDownloader.cancel") as cancel:
+            response = self.client.put("/api/settings", json={"generation_engine": "api"})
+        self.assertEqual(response.status_code, 200)
+        cancel.assert_called_once()
+
+        rejected = self.client.put("/api/settings", json={"generation_engine": "gpu"})
         self.assertEqual(rejected.status_code, 422)
 
     def test_settings_save_without_echoing_secrets(self) -> None:

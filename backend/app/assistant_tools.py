@@ -506,8 +506,8 @@ def _build_generation_payload(
     payload.setdefault("lm_seed", seed)
     payload.setdefault("abc", "")
 
-    # 完整优先：duration_seconds 固定为 RunningHub 上限 5 分钟（300 秒）。
-    # 歌词唱完 RunningHub 会自然收尾；只有上限不够才会硬切，固定 300 秒可避免结尾被截断。
+    # 完整优先：duration_seconds 固定为 300 秒（云端与本机引擎统一按 5 分钟上限提交）。
+    # 歌词唱完引擎会自然收尾；只有上限不够才会硬切，固定 300 秒可避免结尾被截断。
     payload["duration_seconds"] = 300.0
 
     # 生成前自审：若用户要求沿用某首歌的歌词，强制核对其磁盘上最新 LRC，
@@ -533,14 +533,14 @@ def _build_generation_payload(
     if explicit_instrumental and not lyrics_str.strip():
         raise ToolError(
             "你生成的是纯器乐歌曲（lyrics 为空），请在 lyrics 字段填写段落标记模板——"
-            "空 lyrics 会让 RunningHub 无法判断 section 边界，大概率在 Outro/Drop 处硬切。"
+            "空 lyrics 会让生成引擎无法判断 section 边界，大概率在 Outro/Drop 处硬切。"
             "模板示例：\n[Intro]\n[Build-up]\n[Drop]\n[Breakdown]\n[Drop 2]\n[Outro]"
         )
     # 有正文歌词的歌曲（包括 EDM 带 vocal 的情况）不强制 cot=full，让 LLM 选
     if explicit_instrumental and body_lines == 0 and payload.get("cot", "") != "full":
         raise ToolError(
             f"纯器乐歌曲 cot 必须设为 full（当前值: cot={payload.get('cot')}）。"
-            "cot=off 会让 RunningHub 忽略段落标记，直接按 duration_seconds 硬切。"
+            "cot=off 会让生成引擎忽略段落标记，直接按 duration_seconds 硬切。"
             "请改为 cot=full 后重试。"
         )
 
@@ -616,27 +616,64 @@ def _song_titles(ctx: ToolContext) -> dict[str, str]:
 def _diagnose_job(job) -> dict:
     message = str(job.status_message or "")
     reason = str(job.error or message or "未知原因")
+    local = str(getattr(job, "provider", "")) == "local"
+    engine_label = "本地" if local else "云端"
     if job.status == "succeeded":
         return {"stage": "完成", "reason": "", "retryable": False, "next_actions": ["可以播放或下载成品"]}
     if job.status == "cancelled":
         return {"stage": "已取消", "reason": message, "retryable": True, "next_actions": ["如需成品可重新提交"]}
     if job.status in {"queued", "submitting", "running"}:
-        stage = {"queued": "排队", "submitting": "提交", "running": "云端生成"}[job.status]
+        stage = {
+            "queued": "排队",
+            "submitting": "提交",
+            "running": f"{engine_label}生成",
+        }[job.status]
         return {"stage": stage, "reason": message, "retryable": False, "next_actions": ["等待处理，不要重复提交"]}
     if job.status == "unknown":
+        actions = (
+            ["查看数据目录 logs/yue2-engine.log，确认本地引擎是否仍在运行"]
+            if local
+            else [
+                "先到 RunningHub 控制台核对是否有对应任务",
+                "确认云端没有在生成后再重新提交，避免重复扣费",
+            ]
+        )
         return {
             "stage": "提交",
             "reason": str(job.error or message or "提交结果未知"),
             "retryable": True,
-            "next_actions": [
-                "先到 RunningHub 控制台核对是否有对应任务",
-                "确认云端没有在生成后再重新提交，避免重复扣费",
-            ],
+            "next_actions": actions,
         }
+    if local:
+        if "模型" in message or "模型" in reason:
+            return {
+                "stage": "模型准备",
+                "reason": reason,
+                "retryable": True,
+                "next_actions": [
+                    "在「应用设置 → 音乐生成引擎」等待本地模型下载完成",
+                    "下载失败时点击重试",
+                ],
+            }
+        if "引擎" in message or "本地" in message:
+            return {
+                "stage": "本地引擎",
+                "reason": reason,
+                "retryable": True,
+                "next_actions": [
+                    "查看数据目录 logs/yue2-engine.log 中的引擎报错",
+                    "确认显卡驱动支持 Vulkan，或在设置中切回云端引擎",
+                ],
+            }
     for marker, stage, actions in _FAILURE_HINTS:
         if marker in message:
             return {"stage": stage, "reason": reason, "retryable": True, "next_actions": actions}
-    return {"stage": "未知", "reason": reason, "retryable": True, "next_actions": ["按错误信息处理后重新提交"]}
+    return {
+        "stage": "未知",
+        "reason": reason,
+        "retryable": True,
+        "next_actions": ["按错误信息处理后重新提交"],
+    }
 
 
 def _job_status_view(job, titles: dict[str, str]) -> dict:

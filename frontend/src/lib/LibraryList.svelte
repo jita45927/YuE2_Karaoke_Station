@@ -97,7 +97,7 @@
 
   async function handleRegenerate(song: Song): Promise<void> {
     closeMenu();
-    if (!confirm(`用相同参数、换新种子重新生成《${song.title}》？新版本会自动在歌名后加编号，旧版本保留。这会提交一次新的 RunningHub 任务，可能产生费用。`)) return;
+    if (!confirm(`用相同参数、换新种子重新生成《${song.title}》？新版本会自动在歌名后加编号，旧版本保留。这会向当前选择的生成引擎提交一次新任务，云端模式可能产生费用。`)) return;
     actionBusy = true;
     try {
       const job = await regenerateSong(song.id);

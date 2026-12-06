@@ -1,0 +1,648 @@
+"""本地 YuE2 引擎客户端与模型下载器。
+
+引擎是随安装包分发的独立 HTTP 服务（yue-server.exe），只监听回环地址；
+模型体积较大，不随安装包分发，切换到本地引擎后按需下载到数据目录。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.models import GenerationRequest
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_PORT = 8087
+HEALTH_TIMEOUT = 2
+SUBMIT_TIMEOUT = 60
+QUERY_TIMEOUT = 15
+RESULT_TIMEOUT = 180
+MAX_RESULT_BYTES = 256 * 1024 * 1024
+START_TIMEOUT = 240
+DOWNLOAD_CHUNK = 1024 * 1024
+DOWNLOAD_TIMEOUT = 60
+HF_REPO = "Serveurperso/YuE2-GGUF"
+MODEL_FILES = (
+    ("YuE2-3B-Q8_0.gguf", 3810232064),
+    ("YuE2-Vae-F32.gguf", 530497344),
+)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# 本地引擎与模型下载都不走系统代理：回环地址被代理劫持会直接失败。
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class LocalEngineError(RuntimeError):
+    """message 直接面向用户。"""
+
+
+class LocalEngineUnavailable(LocalEngineError):
+    pass
+
+
+class LocalEngineNotFound(LocalEngineError):
+    pass
+
+
+class LocalModelsMissing(LocalEngineError):
+    pass
+
+
+class ModelDownloadError(LocalEngineError):
+    pass
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _default_port() -> int:
+    raw = os.environ.get("KARAOKE_YUE2_PORT", "").strip()
+    if raw:
+        try:
+            port = int(raw)
+        except ValueError:
+            port = 0
+        if 0 < port < 65536:
+            return port
+    return DEFAULT_PORT
+
+
+def _candidate_engine_dirs() -> list[Path]:
+    directories: list[Path] = []
+    configured = os.environ.get("KARAOKE_YUE2_ENGINE_DIR", "").strip()
+    if configured:
+        directories.append(Path(configured))
+    directories.append(PROJECT_ROOT / "build" / "yue2-engine")
+    # 开发态兜底：直接复用参考项目的构建产物；打包后由安装包内目录优先。
+    directories.append(Path(r"E:\comfyui\_yue2\engines\yue2\build\Release"))
+    return directories
+
+
+def resolve_engine_dir(engine_dir: Path | str | None = None) -> Path | None:
+    candidates = [Path(engine_dir)] if engine_dir else []
+    candidates.extend(_candidate_engine_dirs())
+    for candidate in candidates:
+        if (candidate / "yue-server.exe").is_file():
+            return candidate.resolve()
+    return None
+
+
+def _parse_multipart(body: bytes, content_type: str) -> list[tuple[str, bytes]]:
+    boundary = ""
+    for token in content_type.split(";"):
+        token = token.strip()
+        if token.lower().startswith("boundary="):
+            boundary = token.split("=", 1)[1].strip('"')
+    if not boundary:
+        raise LocalEngineError("本地引擎返回的结果缺少 multipart 边界")
+    parts: list[tuple[str, bytes]] = []
+    for raw in body.split(b"--" + boundary.encode("utf-8")):
+        if raw.startswith(b"\r\n"):
+            raw = raw[2:]
+        if raw.endswith(b"\r\n"):
+            raw = raw[:-2]
+        if not raw or raw == b"--":
+            continue
+        head, separator, content = raw.partition(b"\r\n\r\n")
+        if not separator:
+            continue
+        parts.append((head.decode("latin-1"), content))
+    return parts
+
+
+def _is_gguf(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(4) == b"GGUF"
+    except OSError:
+        return False
+
+
+def request_payload(request: GenerationRequest) -> dict:
+    """把站内生成参数映射成 yue-server 的 Yue2Request。"""
+    return {
+        "style": request.style,
+        "lyrics": request.lyrics,
+        "abc": request.abc,
+        "cot": request.cot,
+        "duration": request.duration_seconds,
+        "lm_seed": request.lm_seed if request.lm_seed is not None else request.seed,
+        "seed": request.seed,
+        "steps": request.steps,
+        "cfg_scale": request.cfg,
+        "lm_batch_size": 1,
+        "synth_batch_size": 1,
+        "output_format": "mp3",
+    }
+
+
+class ModelDownloader:
+    """后台下载本地模型；支持断点续传、进度快照与失败重试。"""
+
+    def __init__(
+        self,
+        model_dir: Path,
+        *,
+        files: tuple[tuple[str, int], ...] = MODEL_FILES,
+        base_urls: list[str] | None = None,
+        sleep=time.sleep,
+    ) -> None:
+        self.model_dir = model_dir
+        self.files = files
+        self.base_urls = base_urls or self._default_base_urls()
+        self._sleep = sleep
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._state = {
+            "state": "idle",
+            "message": "",
+            "downloaded_bytes": 0,
+            "total_bytes": sum(size for _, size in files),
+            "percent": 0.0,
+            "files": [
+                {"name": name, "downloaded": 0, "total": size, "done": False}
+                for name, size in files
+            ],
+            "error": None,
+            "updated_at": _utc_now(),
+        }
+        self._refresh_idle_state()
+
+    @staticmethod
+    def _default_base_urls() -> list[str]:
+        configured = os.environ.get("KARAOKE_YUE2_MODEL_BASE", "").strip()
+        if configured:
+            return [configured.rstrip("/") + "/"]
+        endpoint = os.environ.get("HF_ENDPOINT", "").strip()
+        if endpoint:
+            bases = [f"{endpoint.rstrip('/')}/{HF_REPO}/resolve/main/"]
+        else:
+            # 国内网络访问 huggingface.co 经常超时，默认先走镜像，再回落官方。
+            bases = [f"https://hf-mirror.com/{HF_REPO}/resolve/main/"]
+        bases.append(f"https://huggingface.co/{HF_REPO}/resolve/main/")
+        return list(dict.fromkeys(bases))
+
+    def _snapshot_locked(self) -> dict:
+        return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def model_paths(self) -> tuple[Path, Path]:
+        return tuple(self.model_dir / name for name, _ in self.files)  # type: ignore[return-value]
+
+    def is_ready(self) -> bool:
+        for name, size in self.files:
+            path = self.model_dir / name
+            if not path.is_file() or path.stat().st_size != size or not _is_gguf(path):
+                return False
+        return True
+
+    def _refresh_idle_state(self) -> None:
+        ready = self.is_ready()
+        with self._lock:
+            if ready:
+                self._state.update(
+                    state="ready",
+                    message="本地模型已就绪",
+                    downloaded_bytes=self._state["total_bytes"],
+                    percent=100.0,
+                    error=None,
+                    updated_at=_utc_now(),
+                )
+            elif self._state["state"] not in {"downloading", "failed"}:
+                self._state["state"] = "idle"
+                self._state["message"] = "本地模型尚未下载"
+                self._state["percent"] = 0.0
+
+    def ensure(self) -> dict:
+        """模型未就绪时启动后台下载；已就绪或正在下载时直接返回快照。"""
+        if self.is_ready():
+            self._refresh_idle_state()
+            return self.snapshot()
+        with self._lock:
+            thread = self._thread
+            if thread is not None and thread.is_alive() and not self._stop.is_set():
+                return self._snapshot_locked()
+        # 上一次下载正在停止：给它一点时间收尾，避免两个线程同时写同一个 .part。
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3)
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                self._state.update(
+                    message="正在停止上一次下载，请稍后重试",
+                    updated_at=_utc_now(),
+                )
+                return self._snapshot_locked()
+            self._stop.clear()
+            self._state.update(
+                state="downloading",
+                message="正在准备下载本地模型",
+                error=None,
+                updated_at=_utc_now(),
+            )
+            self._thread = threading.Thread(
+                target=self._run, name="yue2-model-download", daemon=True
+            )
+            self._thread.start()
+            return self._snapshot_locked()
+
+    def cancel(self) -> dict:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=3)
+        with self._lock:
+            if self._state["state"] == "downloading":
+                self._state.update(
+                    state="idle",
+                    message="模型下载已暂停，切换到本地引擎后会继续",
+                    updated_at=_utc_now(),
+                )
+        return self.snapshot()
+
+    def close(self) -> None:
+        self._stop.set()
+
+    def _set_file_progress(self, index: int, downloaded: int) -> None:
+        with self._lock:
+            files = self._state["files"]
+            files[index]["downloaded"] = downloaded
+            files[index]["done"] = downloaded >= files[index]["total"]
+            total = sum(item["downloaded"] for item in files)
+            expected = max(1, self._state["total_bytes"])
+            self._state["downloaded_bytes"] = total
+            self._state["percent"] = round(min(100.0, total / expected * 100.0), 2)
+            name = files[index]["name"]
+            self._state["message"] = f"正在下载 {name}（{total / 1024**3:.2f} GB / {expected / 1024**3:.2f} GB）"
+            self._state["updated_at"] = _utc_now()
+
+    def _run(self) -> None:
+        try:
+            for index, (name, expected) in enumerate(self.files):
+                if self._stop.is_set():
+                    return
+                if self._is_complete(name, expected):
+                    self._set_file_progress(index, expected)
+                    continue
+                self._download(index, name, expected)
+            if self.is_ready():
+                with self._lock:
+                    self._state.update(
+                        state="ready",
+                        message="本地模型已就绪",
+                        downloaded_bytes=self._state["total_bytes"],
+                        percent=100.0,
+                        error=None,
+                        updated_at=_utc_now(),
+                    )
+            else:
+                raise ModelDownloadError("模型下载完成但校验未通过，请重试")
+        except Exception as exc:
+            if self._stop.is_set():
+                return
+            logger.exception("本地模型下载失败")
+            with self._lock:
+                self._state.update(
+                    state="failed",
+                    message="模型下载失败，可重试",
+                    error=str(getattr(exc, "reason", exc)),
+                    updated_at=_utc_now(),
+                )
+
+    def _is_complete(self, name: str, expected: int) -> bool:
+        path = self.model_dir / name
+        try:
+            return path.is_file() and path.stat().st_size == expected and _is_gguf(path)
+        except OSError:
+            return False
+
+    def _download(self, index: int, name: str, expected: int) -> None:
+        self.model_dir.mkdir(parents=True, exist_ok=True)
+        target = self.model_dir / name
+        part = self.model_dir / f"{name}.part"
+        if part.exists() and part.stat().st_size > expected:
+            part.unlink(missing_ok=True)
+        start = part.stat().st_size if part.exists() else 0
+        if start:
+            self._set_file_progress(index, start)
+
+        last_error: Exception | None = None
+        for base in self.base_urls:
+            url = base + urllib.parse.quote(name)
+            for _ in range(2):
+                if self._stop.is_set():
+                    return
+                start = part.stat().st_size if part.exists() else 0
+                try:
+                    self._stream(url, part, start, expected, index)
+                    if self._stop.is_set():
+                        return
+                    if part.stat().st_size != expected:
+                        raise ModelDownloadError(
+                            f"{name} 下载不完整（{part.stat().st_size}/{expected} 字节）"
+                        )
+                    if not _is_gguf(part):
+                        part.unlink(missing_ok=True)
+                        raise ModelDownloadError(f"{name} 不是有效的 GGUF 模型")
+                    os.replace(part, target)
+                    self._set_file_progress(index, expected)
+                    return
+                except ModelDownloadError as exc:
+                    last_error = exc
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    last_error = exc
+                self._sleep(1)
+        raise ModelDownloadError(
+            f"{name} 下载失败：{last_error or '网络不可用'}"
+        )
+
+    def _stream(self, url: str, part: Path, start: int, expected: int, index: int) -> None:
+        headers = {"Range": f"bytes={start}-"} if start else {}
+        request = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
+            mode = "ab"
+            if start and response.status != 206:
+                start = 0
+                mode = "wb"
+            total = expected
+            content_range = response.headers.get("Content-Range", "")
+            if "/" in content_range:
+                try:
+                    total = int(content_range.rsplit("/", 1)[1])
+                except ValueError:
+                    total = expected
+            part.parent.mkdir(parents=True, exist_ok=True)
+            downloaded = start
+            with part.open(mode) as handle:
+                while True:
+                    if self._stop.is_set():
+                        return
+                    chunk = response.read(DOWNLOAD_CHUNK)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    downloaded += len(chunk)
+                    self._set_file_progress(index, min(downloaded, total))
+            if downloaded < min(total, expected):
+                raise ModelDownloadError("下载连接提前结束")
+
+
+class Yue2Engine:
+    """yue-server.exe 的生命周期与 HTTP 调用封装。"""
+
+    def __init__(
+        self,
+        model_dir: Path,
+        *,
+        engine_dir: Path | str | None = None,
+        base_url: str | None = None,
+        log_path: Path | None = None,
+    ) -> None:
+        self.model_dir = model_dir
+        self.engine_dir = resolve_engine_dir(engine_dir)
+        port = _default_port()
+        configured_url = os.environ.get("KARAOKE_YUE2_ENGINE_URL", "").strip()
+        self.base_url = (base_url or configured_url or f"http://127.0.0.1:{port}").rstrip("/")
+        self.port = _port_from_url(self.base_url, port)
+        self.log_path = log_path
+        self._lock = threading.RLock()
+        self._process: subprocess.Popen | None = None
+        self._log_handle = None
+
+    @property
+    def server_exe(self) -> Path | None:
+        if self.engine_dir is None:
+            return None
+        exe = self.engine_dir / "yue-server.exe"
+        return exe if exe.is_file() else None
+
+    @property
+    def installed(self) -> bool:
+        return self.server_exe is not None
+
+    def models_ready(self) -> bool:
+        for name, size in MODEL_FILES:
+            path = self.model_dir / name
+            try:
+                if not path.is_file() or path.stat().st_size != size or not _is_gguf(path):
+                    return False
+            except OSError:
+                return False
+        return True
+
+    def _call(self, method: str, path: str, payload: dict | None, timeout: int) -> dict:
+        body = None
+        headers: dict[str, str] = {}
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            self.base_url + path, data=body, method=method, headers=headers
+        )
+        try:
+            with _LOCAL_OPENER.open(request, timeout=timeout) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            if exc.code == 404:
+                raise LocalEngineNotFound(f"本地引擎中不存在该任务（HTTP 404）：{detail}") from exc
+            raise LocalEngineError(f"本地引擎返回 HTTP {exc.code}：{detail}") from exc
+        except urllib.error.URLError as exc:
+            raise LocalEngineUnavailable(
+                f"本地引擎未就绪（{self.base_url}）：请确认本地引擎已启动"
+            ) from exc
+        except (TimeoutError, OSError) as exc:
+            raise LocalEngineUnavailable(f"本地引擎请求失败：{exc}") from exc
+        if not raw.strip():
+            return {}
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise LocalEngineError("本地引擎返回格式异常") from exc
+        if not isinstance(data, dict):
+            raise LocalEngineError("本地引擎返回格式异常")
+        if data.get("error"):
+            raise LocalEngineError(str(data["error"]))
+        return data
+
+    def is_available(self) -> bool:
+        try:
+            self._call("GET", "/health", None, HEALTH_TIMEOUT)
+            return True
+        except LocalEngineError:
+            return False
+
+    def start(self) -> None:
+        with self._lock:
+            if self.is_available():
+                return
+            exe = self.server_exe
+            if exe is None:
+                raise LocalEngineError(
+                    "当前安装包未包含本地 YuE2 引擎运行库，请重新安装完整版本"
+                )
+            if not self.models_ready():
+                raise LocalModelsMissing("本地模型尚未下载完成，请先在应用设置中等待下载")
+            self._spawn(exe)
+
+    def _spawn(self, exe: Path) -> None:
+        model, vae = (self.model_dir / name for name, _ in MODEL_FILES)
+        args = [
+            str(exe),
+            "--model",
+            str(model),
+            "--vae",
+            str(vae),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.port),
+            "--max-seq",
+            "12288",
+        ]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        if self.log_path is not None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._log_handle = self.log_path.open("ab", buffering=0)
+            stdout = self._log_handle
+        else:
+            stdout = subprocess.DEVNULL
+        try:
+            self._process = subprocess.Popen(
+                args,
+                cwd=str(exe.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=subprocess.STDOUT if self._log_handle else subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except OSError as exc:
+            self._close_log()
+            raise LocalEngineError(f"无法启动本地引擎：{exc}") from exc
+
+    def wait_until_ready(self, timeout: float = START_TIMEOUT) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.is_available():
+                return
+            process = self._process
+            if process is not None and process.poll() is not None:
+                detail = self._log_tail()
+                raise LocalEngineError(
+                    f"本地引擎启动失败（退出码 {process.returncode}）{detail}"
+                )
+            time.sleep(1)
+        raise LocalEngineError("本地引擎启动超时，请查看数据目录 logs/yue2-engine.log")
+
+    def _log_tail(self, lines: int = 12) -> str:
+        if self.log_path is None or not self.log_path.is_file():
+            return ""
+        try:
+            content = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""
+        return "：" + " / ".join(line for line in content[-lines:] if line.strip())
+
+    def submit(self, request: GenerationRequest) -> str:
+        data = self._call("POST", "/synth", request_payload(request), SUBMIT_TIMEOUT)
+        job_id = str(data.get("id") or "").strip()
+        if not job_id:
+            raise LocalEngineError("本地引擎未返回任务 id")
+        return job_id
+
+    def status(self, job_id: str) -> str:
+        data = self._call(
+            "GET", f"/job?id={urllib.parse.quote(job_id)}", None, QUERY_TIMEOUT
+        )
+        return str(data.get("status") or "unknown")
+
+    def cancel(self, job_id: str) -> None:
+        if not job_id:
+            raise LocalEngineError("没有可取消的本地任务")
+        self._call(
+            "POST",
+            f"/job?id={urllib.parse.quote(job_id)}&cancel=1",
+            None,
+            QUERY_TIMEOUT,
+        )
+
+    def fetch_audio(self, job_id: str) -> bytes:
+        url = f"{self.base_url}/job?id={urllib.parse.quote(job_id)}&result=1"
+        request = urllib.request.Request(url)
+        try:
+            with _LOCAL_OPENER.open(request, timeout=RESULT_TIMEOUT) as response:
+                content_type = response.headers.get("Content-Type", "")
+                body = response.read(MAX_RESULT_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            if exc.code == 404:
+                raise LocalEngineNotFound(f"本地引擎结果尚未就绪（HTTP 404）：{detail}") from exc
+            raise LocalEngineError(f"本地引擎返回 HTTP {exc.code}：{detail}") from exc
+        except urllib.error.URLError as exc:
+            raise LocalEngineUnavailable(f"本地引擎未就绪：{exc}") from exc
+        except (TimeoutError, OSError) as exc:
+            raise LocalEngineError(f"本地引擎结果读取失败：{exc}") from exc
+        if len(body) > MAX_RESULT_BYTES:
+            raise LocalEngineError("本地引擎返回的音频过大")
+        for head, content in _parse_multipart(body, content_type):
+            if "audio/" in head.lower():
+                return content
+        raise LocalEngineError("本地引擎结果中没有音频")
+
+    def snapshot(self, downloader: ModelDownloader | None = None) -> dict:
+        running = self.is_available()
+        return {
+            "installed": self.installed,
+            "running": running,
+            "models_ready": self.models_ready(),
+            "url": self.base_url,
+            "engine_dir": str(self.engine_dir) if self.engine_dir else None,
+            "model_dir": str(self.model_dir),
+            "download": downloader.snapshot() if downloader is not None else None,
+        }
+
+    def close(self) -> None:
+        with self._lock:
+            process = self._process
+            self._process = None
+            if process is not None and process.poll() is None:
+                try:
+                    process.terminate()
+                    process.wait(timeout=5)
+                except Exception:
+                    try:
+                        process.kill()
+                    except Exception:
+                        pass
+            self._close_log()
+
+    def _close_log(self) -> None:
+        handle = self._log_handle
+        self._log_handle = None
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+
+def _port_from_url(url: str, fallback: int) -> int:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return parsed.port or fallback
+    except ValueError:
+        return fallback

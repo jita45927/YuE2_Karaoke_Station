@@ -719,7 +719,7 @@
       placeholder="描述你的音乐灵感；明确说“生成 / 开始 / 来一版”后，确认参数并点「开始生成」…"
     ></textarea>
     <div class="composer-footer">
-      <span><i></i> 仅 RunningHub API 音乐生成</span>
+      <span><i></i> 本机 YuE2 / RunningHub 双引擎</span>
       <button type="submit" class="send-message" disabled={busy || !draft.trim()} aria-label="发送消息">
         {#if busy}
           <span class="sending"></span>

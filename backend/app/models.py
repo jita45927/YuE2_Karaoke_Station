@@ -33,7 +33,7 @@ class CreateGenerationJobRequest(GenerationRequest):
 class GenerationJob(BaseModel):
     id: str
     song_id: str
-    provider: Literal["runninghub"] = "runninghub"
+    provider: Literal["runninghub", "local"] = "runninghub"
     provider_task_id: str | None = None
     status: Literal[
         "queued",

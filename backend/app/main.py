@@ -52,6 +52,7 @@ from app.models import (
 )
 from app.runninghub_client import RunningHubClient, RunningHubError
 from app.settings_store import ServiceSettings, SettingsStore, SettingsUpdate
+from app.yue2_engine import ModelDownloader, Yue2Engine
 
 
 class HealthResponse(BaseModel):
@@ -69,6 +70,8 @@ def create_app(
     data_dir: Path | None = None,
     job_service: GenerationJobService | None = None,
     runninghub_client: RunningHubClient | None = None,
+    local_engine: Yue2Engine | None = None,
+    model_downloader: ModelDownloader | None = None,
     alignment_service: LyricsAlignmentService | None = None,
     alignment_setup_service: AlignmentSetupService | None = None,
     assistant_service: AssistantService | None = None,
@@ -81,7 +84,14 @@ def create_app(
         )
     )
     store = settings_store or SettingsStore(data_dir / "settings.json")
-    jobs = job_service or GenerationJobService(data_dir, store, runninghub_client)
+    local = local_engine or Yue2Engine(
+        data_dir / "models" / "yue2",
+        log_path=data_dir / "logs" / "yue2-engine.log",
+    )
+    downloader = model_downloader or ModelDownloader(local.model_dir)
+    jobs = job_service or GenerationJobService(
+        data_dir, store, runninghub_client, local_engine=local
+    )
     setup = alignment_setup_service or AlignmentSetupService(
         data_dir,
         model_size_provider=store.alignment_model,
@@ -114,12 +124,17 @@ def create_app(
     async def lifespan(_: FastAPI):
         if auto_setup:
             setup.start()
+        if store.generation_engine() == "local" and local.installed:
+            # 已选本地引擎但模型不完整时，启动即续传下载。
+            downloader.ensure()
         alignment.start()
         jobs.start()
         try:
             yield
         finally:
             jobs.close()
+            downloader.close()
+            local.close()
             alignment.close()
             setup.close()
 
@@ -135,6 +150,8 @@ def create_app(
     application.state.lyrics_alignment = alignment
     application.state.alignment_setup = setup
     application.state.assistant_service = assistant
+    application.state.local_engine = local
+    application.state.model_downloader = downloader
     application.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=["127.0.0.1", "localhost", "testserver"],
@@ -198,11 +215,36 @@ def create_app(
         if updated.alignment_model_size != previous_model:
             # 只在用户选中新模型后下载该模型，其余模型不预下载
             setup.prepare_model(updated.alignment_model_size)
+        if updated.generation_engine == "local":
+            # 切换到本地引擎后自动准备模型；已就绪时立即返回。
+            if local.installed:
+                downloader.ensure()
+        else:
+            downloader.cancel()
         return updated
+
+    @application.get("/api/generation/engine")
+    def get_generation_engine() -> dict:
+        return {
+            "selected": store.generation_engine(),
+            "local": local.snapshot(downloader),
+        }
+
+    @application.post("/api/generation/engine/models/download")
+    def download_local_models() -> dict:
+        if local.installed:
+            downloader.ensure()
+        return {
+            "selected": store.generation_engine(),
+            "local": local.snapshot(downloader),
+        }
 
     @application.post("/api/generation/jobs", response_model=GenerationJob)
     def create_generation_job(body: CreateGenerationJobRequest) -> GenerationJob:
-        return jobs.create(body)
+        try:
+            return jobs.create(body)
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.get("/api/generation/jobs", response_model=list[GenerationJob])
     def list_generation_jobs() -> list[GenerationJob]:
@@ -250,6 +292,8 @@ def create_app(
                 status_code=404,
                 detail="这首歌没有可重用的生成参数（例如导入歌曲），无法重新生成",
             ) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @application.post("/api/songs/{song_id}/retry-download", response_model=GenerationJob)
     def retry_song_download(song_id: str) -> GenerationJob:
@@ -514,6 +558,8 @@ def create_app(
             )
         except AssistantError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except JobNotFoundError as exc:
             raise HTTPException(
                 status_code=404, detail="源歌曲没有可重用的生成记录，无法重新生成"
