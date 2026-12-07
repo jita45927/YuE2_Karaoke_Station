@@ -74,6 +74,7 @@
   let messageList: HTMLDivElement;
   // 用户向上翻看历史时不要被新内容强行拉回底部
   let stickToBottom = true;
+  let showScrollButton = false;
   let activeController: AbortController | null = null;
   let restoreController: AbortController | null = null;
   const streamGuard = createStreamGuard();
@@ -83,6 +84,15 @@
     if (!messageList) return;
     const distance = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight;
     stickToBottom = distance < 48;
+    // 稍微向上滚动后再显示按钮，避免边界抖动
+    showScrollButton = distance > 96;
+  }
+
+  function scrollToLatest(): void {
+    if (!messageList) return;
+    stickToBottom = true;
+    showScrollButton = false;
+    messageList.scrollTop = messageList.scrollHeight;
   }
 
   function cancelActiveStream(): void {
@@ -336,6 +346,7 @@
       conversationId = stored.id;
       messages = hydrateMessages(stored.messages);
       stickToBottom = true;
+      showScrollButton = false;
       onConversationChanged(stored.id);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -398,6 +409,7 @@
       messages = [];
       jobs = [];
       stickToBottom = true;
+      showScrollButton = false;
       errorMessage = '';
       draft = '';
     }
@@ -504,6 +516,7 @@
     messages = [...messages, localMessage('user', text, `user-${requestId()}`)];
     // 主动发送新消息时恢复跟随最新内容
     stickToBottom = true;
+    showScrollButton = false;
     busy = true;
     activeController = new AbortController();
     const turn = streamGuard.begin();
@@ -550,6 +563,7 @@
     currentAssistantId = '';
     messages = [];
     jobs = [];
+    showScrollButton = false;
     errorMessage = '';
     draft = '';
     // 通知父级清空当前会话，并触发历史列表刷新，让上一轮对话立即可见
@@ -611,13 +625,14 @@
     </div>
   {/if}
 
-  <div
-    class="chat-messages"
-    bind:this={messageList}
-    aria-label="助手对话"
-    aria-live="polite"
-    on:scroll={handleMessageScroll}
-  >
+  <div class="messages-area">
+    <div
+      class="chat-messages"
+      bind:this={messageList}
+      aria-label="助手对话"
+      aria-live="polite"
+      on:scroll={handleMessageScroll}
+    >
     {#if loading}
       <div class="chat-empty"><p>正在读取本机会话…</p></div>
     {:else if messages.length === 0}
@@ -705,6 +720,19 @@
         {/if}
       </article>
     {/each}
+    </div>
+
+    {#if showScrollButton}
+      <button
+        type="button"
+        class="scroll-bottom"
+        title="回到最新对话"
+        aria-label="回到最新对话"
+        on:click={scrollToLatest}
+      >
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+      </button>
+    {/if}
   </div>
 
   {#if errorMessage}
@@ -745,7 +773,16 @@
   .new-chat { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #9a9aa4; font-size: 10px; background: rgba(255,255,255,.018); cursor: pointer; }
   .new-chat:hover:not(:disabled) { color: var(--accent); border-color: rgba(var(--accent-rgb), .25); }
   .new-chat:disabled { opacity: .45; cursor: default; }
+  .messages-area { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .chat-messages { flex: 1; min-height: 0; overflow-y: auto; margin: 15px -6px 12px 0; padding: 4px 10px 4px 0; scrollbar-width: thin; scrollbar-color: #34343d transparent; }
+  .scroll-bottom { position: absolute; left: 50%; bottom: 22px; z-index: 2; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid #3a3a42; border-radius: 50%; color: #c2c2cc; background: #1a1a1f; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); cursor: pointer; transform: translateX(-50%); animation: scroll-bottom-in .16s ease-out; transition: color .15s ease, border-color .15s ease, background .15s ease; }
+  .scroll-bottom:hover { color: #fff; border-color: rgba(var(--accent-rgb), .55); background: #222228; }
+  .scroll-bottom:focus-visible { outline: 2px solid rgba(var(--accent-rgb), .6); outline-offset: 2px; }
+  .scroll-bottom svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  @keyframes scroll-bottom-in {
+    from { opacity: 0; transform: translate(-50%, 6px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+  }
   .alignment-notices { flex: 0 0 auto; display: grid; gap: 6px; margin-top: 12px; }
   .alignment-notice { position: relative; padding: 9px 30px 9px 11px; border: 1px solid rgba(214, 170, 80, 0.28); border-radius: 9px; color: #d9c48b; background: rgba(214, 170, 80, 0.07); font-size: 10px; line-height: 1.55; }
   .alignment-notice strong { display: block; margin-bottom: 2px; color: #e8d49a; font-size: 10px; }
