@@ -164,6 +164,9 @@ _POSITIVE = re.compile(
     r"(?:重新|再次|再)(?:提交|生成|跑|来|做|写|出)(?:一版|一次|一遍|一首)?|"
     r"重跑(?:一版|一次|一遍)?|"
     r"跑吧|开跑|跑起来|直接跑|现在跑|就按这个跑|"
+    r"就用这版跑|用这版跑|按这版跑|就按这版跑|照这版跑|"
+    r"就按这版生成|按这版生成|用这版生成|照这版生成|"
+    r"就用这个跑|用这个跑|按这个跑|"
     r"^开始$|^生成$|^提交$|提交吧|^开始[，。！？!?,；;]|^生成[，。！？!?,；;])"
 )
 # 只要求歌词草稿：此时只输出歌词，不提交生成任务
@@ -177,7 +180,10 @@ _LYRICS_ONLY = re.compile(
 # 用户说“重新生成一首…帮我写歌词和歌名”时仍应先出草稿等待确认。
 _SUBMIT_COMMAND = re.compile(
     r"提交|开始生成|直接生成|立即生成|马上生成|现在就?生成|生成吧|"
-    r"来一版|跑一版|出一版|重跑(?:一版|一次|一遍)?|跑吧|开跑|^开始$|^生成$"
+    r"来一版|跑一版|出一版|重跑(?:一版|一次|一遍)?|跑吧|开跑|"
+    r"就用这版跑|用这版跑|按这版跑|就按这版跑|照这版跑|"
+    r"就按这版生成|按这版生成|用这版生成|照这版生成|"
+    r"就用这个跑|用这个跑|按这个跑|^开始$|^生成$"
 )
 # 上一轮助手明确请求确认后，用户用“好/可以/跑吧/提交吧”等短句同意也算明确指令
 _AFFIRMATIVE = re.compile(
@@ -273,6 +279,8 @@ class ToolContext:
     user_text: str = ""
     previous_assistant_text: str | None = None
     conversation_text: str = ""
+    # 本轮模型已生成的回复文本，用于校验工具参数与回复中展示的歌词是否一致
+    current_assistant_text: str = ""
 
 
 def _dump(model) -> dict:
@@ -318,10 +326,19 @@ _SONG_TITLE_REF = re.compile(r"《([^》\n]{1,60})》")
 _LYRICS_MENTION = re.compile(r"歌词|lrc", re.IGNORECASE)
 # 当前轮（用户输入 + 上一轮助手）是否表达了“用某首歌的歌词来生成”的意图
 _SOURCE_INTENT = re.compile(
-    r"(?:用|读取|读|按|根据|拿|取|沿用|复用|照着|用回|的)[^。！？!?\n]{0,16}(?:歌词|lrc)"
-    r"|(?:歌词|lrc)[^。！？!?\n]{0,10}(?:来|去|生成|做|写|出|跑|沿用|用)",
+    r"(?:用|使用|采用|沿用|复用|用回|按|根据|依照|依据|以|拿|取|读取|读|照着|参考)"
+    r"[^。！？!?\n]{0,16}(?:歌词|lrc)"
+    r"|(?:歌词|lrc)[^。！？!?\n]{0,10}(?:来|去|生成|做|写|出|跑)",
     re.IGNORECASE,
 )
+# 否定/纠正表述：即使包含“歌词”也不能当作沿用歌词的意图
+_SOURCE_NEGATION = re.compile(
+    r"不要|不用|别用|别按|别参考|不参考|无需|不需|不必|不按|"
+    r"不是|不对|有误|错了|错误|改成新|换成新|重新写|新写|全新"
+)
+# 用户用“上次/那一首”等指代时，才允许从整段对话回退寻找歌名
+_PREVIOUS_SONG_REF = re.compile(r"上次|上一首|上一个|刚才|前面|之前|这首|那首|该歌|同一首")
+_CLAUSE_SPLIT = re.compile(r"[。！？!?，,；;\n]")
 
 
 def _normalize_lyric_line(text: str) -> str:
@@ -381,22 +398,59 @@ def _read_source_lrc_body(ctx: ToolContext, song: Song) -> list[str]:
     return body
 
 
+def _source_intent_clause(text: str) -> str | None:
+    """返回第一个“明确要求沿用歌词”的分句；带否定的分句直接跳过。"""
+    for clause in _CLAUSE_SPLIT.split(text or ""):
+        clause = clause.strip()
+        if not clause or _SOURCE_NEGATION.search(clause):
+            continue
+        if _SOURCE_INTENT.search(clause):
+            return clause
+    return None
+
+
+def _song_ref_in(text: str) -> str | None:
+    ids = _SONG_ID_REF.findall(text or "")
+    if ids:
+        return ids[-1]
+    titles = _SONG_TITLE_REF.findall(text or "")
+    if titles:
+        return titles[-1]
+    return None
+
+
 def _detect_source_song_query(ctx: ToolContext) -> str | None:
     """从对话上下文推断用户是否要求沿用某首歌的歌词；返回歌名或歌曲 ID。"""
     user_text = getattr(ctx, "user_text", "") or ""
     previous = getattr(ctx, "previous_assistant_text", None) or ""
-    exchange = " ".join(part for part in (user_text, previous) if part)
-    if not _SOURCE_INTENT.search(exchange):
+    conversation = getattr(ctx, "conversation_text", "") or ""
+
+    clause = _source_intent_clause(user_text)
+    intent_text = user_text
+    if clause is None:
+        # 只有用户用很短的确认/生成口令回复时，才参考上一轮助手的歌词上下文
+        normalized = " ".join(user_text.strip().lower().split())
+        if len(normalized) <= 12 and (
+            _AFFIRMATIVE.fullmatch(normalized) or _SUBMIT_COMMAND.search(normalized)
+        ):
+            clause = _source_intent_clause(previous)
+            intent_text = previous
+    if clause is None or not _LYRICS_MENTION.search(clause):
         return None
-    text = getattr(ctx, "conversation_text", "") or exchange
-    if not _LYRICS_MENTION.search(text):
-        return None
-    ids = _SONG_ID_REF.findall(text)
+
+    ref = _song_ref_in(clause)
+    if ref:
+        return ref
+    # 分句里没有歌名时，优先从当前意图文本找 ID，再找歌名
+    ids = _SONG_ID_REF.findall(intent_text + "\n" + conversation)
     if ids:
         return ids[-1]
-    titles = _SONG_TITLE_REF.findall(text)
-    if titles:
-        return titles[-1]
+    ref = _song_ref_in(intent_text)
+    if ref:
+        return ref
+    # 只有“上次/那一首”等明确指代，才从整段对话回退到最近提到的歌曲
+    if _PREVIOUS_SONG_REF.search(clause):
+        return _song_ref_in(conversation)
     return None
 
 
@@ -486,6 +540,115 @@ def _audit_lyrics_payload(
     return audit, corrected
 
 
+# ── 生成前一致性：本轮回复里展示的歌词/歌名必须与工具参数一致 ──────────────
+_SECTION_LINE = re.compile(r"^\[([^\]]{1,30})\]$")
+_ALLOWED_SECTIONS = {
+    "intro",
+    "verse",
+    "prechorus",
+    "chorus",
+    "bridge",
+    "outro",
+    "buildup",
+    "drop",
+    "breakdown",
+    "climax",
+    "hook",
+    "interlude",
+    "instrumental",
+    "rap",
+    "refrain",
+}
+_PROSE_LINE = re.compile(
+    r"^(?:已|请|如需|注意|参数|风格|时长|歌名|步骤|BPM)|"
+    r"提案|按钮|尚未提交|点击|核对|调整|重新生成|包含完整|为你生成"
+)
+# 歌名后面可能跟 “｜76 BPM …” 这类元信息，遇到分隔符即截断，避免把风格当歌名
+_REPLY_TITLE = re.compile(r"歌名\s*[:：]\s*《?([^》\n*（(|｜,，;；、]{1,60})")
+_COMPARE_STRIP = re.compile(r"[\s，。！？、,.!?;；:：\"'“”‘’（）()《》\[\]【】…—\-]")
+
+
+def _compare_key(text: str) -> str:
+    return _COMPARE_STRIP.sub("", text or "")
+
+
+def _section_key(label: str) -> str:
+    key = re.sub(r"[\s_-]+", "", (label or "").strip().lower())
+    return re.sub(r"\d+$", "", key)
+
+
+def _parse_lyric_sections(text: str, *, stop_at_prose: bool) -> list[tuple[str, list[str]]]:
+    """按标准段落标记切分歌词；stop_at_prose 用于解析助手回复，遇到说明文字即停止当前段。"""
+    sections: list[list[Any]] = []
+    current: list[Any] | None = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        marker = _SECTION_LINE.fullmatch(line)
+        if marker:
+            key = _section_key(marker.group(1))
+            if key in _ALLOWED_SECTIONS:
+                current = [key, []]
+                sections.append(current)
+            else:
+                current = None
+            continue
+        if current is None or not line:
+            continue
+        if stop_at_prose and (
+            len(line) > 50
+            or line.startswith(("**", "- ", "* ", "> ", "#"))
+            or _PROSE_LINE.search(line)
+        ):
+            current = None
+            continue
+        normalized = _normalize_lyric_line(line)
+        if normalized:
+            current[1].append(normalized)
+    return [(str(key), lines) for key, lines in sections if lines]
+
+
+def _reply_consistency_issues(lyrics: str, title: str, reply: str) -> list[str]:
+    """比对本轮回复中展示的歌名/歌词与工具参数，返回不一致项。"""
+    issues: list[str] = []
+    reply_titles = [item.strip() for item in _REPLY_TITLE.findall(reply or "") if item.strip()]
+    if reply_titles and _compare_key(title) not in {_compare_key(item) for item in reply_titles}:
+        issues.append(f"回复歌名《{reply_titles[-1]}》与提案歌名《{title}》不一致")
+
+    reply_sections = _parse_lyric_sections(reply, stop_at_prose=True)
+    if not reply_sections:
+        return issues
+    tool_lines: dict[str, list[str]] = {}
+    for key, lines in _parse_lyric_sections(lyrics, stop_at_prose=False):
+        tool_lines.setdefault(key, []).extend(lines)
+    for key, lines in reply_sections:
+        if len(lines) < 2:
+            continue
+        candidates = tool_lines.get(key) or []
+        if not candidates:
+            issues.append(f"[{key}] 段落未出现在提案歌词中")
+            break
+        candidate_set = {_compare_key(line) for line in candidates}
+        hits = sum(1 for line in lines if _compare_key(line) in candidate_set)
+        if hits / len(lines) < 0.6:
+            issues.append(f"[{key}] 段落的歌词与提案不一致")
+            break
+    return issues
+
+
+def _assert_reply_consistency(lyrics: str, title: str, ctx: ToolContext) -> None:
+    reply = getattr(ctx, "current_assistant_text", "") or ""
+    if not reply.strip() or not (lyrics or "").strip():
+        return
+    issues = _reply_consistency_issues(lyrics, title, reply)
+    if issues:
+        raise ToolError(
+            "生成前一致性检查未通过："
+            + "；".join(issues[:2])
+            + "。本轮回复中展示的歌词/歌名与工具参数不一致，可能复用了上一轮旧歌词；"
+            "请重新写一版与回复一致的新歌词后再调用，不要沿用旧版。"
+        )
+
+
 def _build_generation_payload(
     args: dict, ctx: ToolContext
 ) -> tuple[CreateGenerationJobRequest, dict]:
@@ -549,6 +712,8 @@ def _build_generation_payload(
         body = CreateGenerationJobRequest.model_validate(payload)
     except ValidationError as exc:
         raise ToolError(_validation_message(exc)) from exc
+    # 模型可能在回复里写了新歌词，工具参数却复制了上一轮旧歌词；提交前强制对齐
+    _assert_reply_consistency(body.lyrics, body.title, ctx)
     return body, audit
 
 
@@ -853,10 +1018,13 @@ def _build_regenerate_overrides(
     audit, verified_lyrics = _audit_lyrics_payload(args, ctx, current_lyrics)
     if audit["checked"]:
         overrides["lyrics"] = verified_lyrics
-    elif isinstance(args.get("lyrics"), str):
+    elif isinstance(args.get("lyrics"), str) and args["lyrics"].strip():
+        # 空字符串代表模型没给新歌词，不能覆盖成空歌词；交给任务服务沿用原歌词
         overrides["lyrics"] = args["lyrics"]
     # 完整优先：固定用 RunningHub 上限 5 分钟（300 秒），歌词唱完会自然收尾
     overrides["duration_seconds"] = 300.0
+    if isinstance(overrides.get("lyrics"), str):
+        _assert_reply_consistency(overrides["lyrics"], song.title, ctx)
     return song, overrides, audit
 
 
@@ -864,8 +1032,28 @@ def _regenerate(args: dict, ctx: ToolContext) -> dict:
     # 无论用户有没有明确生成指令，都不做“提交”动作；参数齐全就直接出重做提案、展示按钮。
     # 按钮本身就是用户确认，未点击不会提交、不会扣费，因此这里不再用规则硬拦。
     song, overrides, audit = _build_regenerate_overrides(args, ctx)
+    # 没有显式覆盖歌词/风格时，重做会沿用源歌曲最近一次任务的歌词与风格；
+    # 提案卡片必须展示这份真实沿用值，不能显示空风格或 0 行歌词。
+    source_job = None
+    try:
+        candidates = [job for job in ctx.jobs.list() if job.song_id == song.id]
+        if candidates:
+            source_job = max(candidates, key=lambda job: job.created_at)
+    except Exception:
+        source_job = None
+    source_style = (
+        str(source_job.request.style or "")
+        if source_job is not None
+        else str(getattr(song, "style", "") or "")
+    )
+    source_lyrics = str(source_job.request.lyrics or "") if source_job is not None else ""
+    lyrics_for_summary = (
+        str(overrides.get("lyrics"))
+        if "lyrics" in overrides
+        else source_lyrics
+    )
     lyrics_lines = sum(
-        1 for line in str(overrides.get("lyrics") or "").splitlines()
+        1 for line in lyrics_for_summary.splitlines()
         if line.strip() and not line.strip().startswith("[")
     )
     params = dict(overrides)
@@ -874,7 +1062,6 @@ def _regenerate(args: dict, ctx: ToolContext) -> dict:
     if lyrics_from_song is not None:
         params["lyrics_from_song"] = lyrics_from_song
     params["song"] = song.id
-    source_style = str(getattr(song, "style", "") or "")
     summary = {
         "title": song.title,
         "song_id": song.id,

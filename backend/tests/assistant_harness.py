@@ -27,8 +27,9 @@ from app.assistant_service import (
     AssistantError,
     AssistantService,
 )
-from app.job_service import GenerationJobService, utc_now
+from app.job_service import GenerationJobService, next_version_title, utc_now
 from app.library import SongLibrary
+from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError
 from app.settings_store import LlmSettings, SettingsStore, SettingsUpdate
 from test_jobs import FakeClient, job_body
@@ -46,6 +47,11 @@ class TurnRecord:
     tool_calls: list[dict] = field(default_factory=list)
     llm_requests: list[dict] = field(default_factory=list)
     error: str | None = None
+    # 本轮拦截到的生成提案（完整 proposal 对象）与模拟点击记录
+    proposals: list[dict] = field(default_factory=list)
+    clicks: list[dict] = field(default_factory=list)
+    # 每个工具调用的完整输出，便于判定 audit、错误信息等
+    tool_outputs: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -56,6 +62,9 @@ class Transcript:
     new_jobs: list[dict] = field(default_factory=list)
     persisted_messages: list[dict] = field(default_factory=list)
     llm_requests: list[dict] = field(default_factory=list)
+    # 拦截模式默认不登记任务；手工构造的 Transcript 保持旧语义
+    click_mode: str = "register"
+    submit_calls: int = 0
 
 
 # ── 脚本化 LLM ───────────────────────────────────────────────────────────────
@@ -112,6 +121,24 @@ def _collect_tool_calls(events: list[dict]) -> list[dict]:
             output = event.get("output") or {}
             record["deduplicated"] = bool(output.get("deduplicated"))
     return [records[call_id] for call_id in order]
+
+
+def _collect_tool_outputs(events: list[dict]) -> list[dict]:
+    """保留每个工具调用的完整输出，供判定 audit、错误信息等。"""
+    outputs: list[dict] = []
+    for event in events:
+        if event.get("type") not in {"tool.complete", "tool.error"}:
+            continue
+        outputs.append(
+            {
+                "tool_call_id": str(event.get("tool_call_id") or ""),
+                "tool": event.get("tool"),
+                "status": "complete" if event.get("type") == "tool.complete" else "error",
+                "error": event.get("error"),
+                "output": event.get("output") or {},
+            }
+        )
+    return outputs
 
 
 # ── 模拟器 ───────────────────────────────────────────────────────────────────
@@ -210,6 +237,52 @@ class AssistantHarness:
             parsed.append({"text": round_data.get("text") or "", "calls": calls})
         return parsed
 
+    def _intercept_click(self, proposal: dict) -> dict:
+        """模拟点击「开始生成」：只校验并拦截参数，不登记任务、不触发引擎。"""
+        record: dict = {"type": proposal.get("type"), "ok": False, "error": None}
+        params = proposal.get("params")
+        if not isinstance(params, dict):
+            record["error"] = "提案缺少参数"
+            return record
+        try:
+            if proposal.get("type") == "generate":
+                payload = {
+                    key: value for key, value in params.items() if key != "lyrics_from_song"
+                }
+                payload["duration_seconds"] = 300.0
+                body = CreateGenerationJobRequest.model_validate(payload)
+                record.update(ok=True, request=body.model_dump(mode="json"))
+            elif proposal.get("type") == "regenerate":
+                song_id = params.get("song")
+                if not isinstance(song_id, str) or not song_id:
+                    raise ValueError("提案缺少源歌曲")
+                self.library.get(song_id)  # 源歌曲必须真实存在
+                jobs = [job for job in self.jobs.list() if job.song_id == song_id]
+                if not jobs:
+                    raise ValueError("找不到源歌曲的生成记录")
+                source = max(jobs, key=lambda job: job.created_at)
+                expected_title = next_version_title(
+                    source.request.title,
+                    [job.request.title for job in self.jobs.list()],
+                )
+                overrides = {
+                    key: params[key]
+                    for key in ("style", "lyrics", "duration_seconds")
+                    if key in params
+                }
+                overrides["duration_seconds"] = 300.0
+                record.update(
+                    ok=True,
+                    song_id=song_id,
+                    expected_title=expected_title,
+                    overrides=overrides,
+                )
+            else:
+                raise ValueError(f"不支持的提案类型：{proposal.get('type')}")
+        except Exception as exc:  # 拦截校验失败也要记录，不能中断场景
+            record["error"] = str(exc)
+        return record
+
     def _create_ready_song(self, spec: dict, *, scenario_id: str, index: int) -> None:
         title = str(spec.get("title") or f"歌曲{index + 1}")
         self.runninghub.queries.append(
@@ -272,8 +345,11 @@ class AssistantHarness:
 
     # ── 运行场景 ────────────────────────────────────────────────────────
 
-    def run(self, scenario: dict) -> Transcript:
+    def run(self, scenario: dict, *, click_mode: str | None = None) -> Transcript:
         scenario_id = str(scenario.get("id") or "unnamed")
+        mode = click_mode or str(scenario.get("click_mode") or "intercept")
+        if mode not in {"intercept", "register"}:
+            raise ValueError(f"未知的点击模式：{mode}")
         setup = scenario.get("setup") or {}
         if setup.get("runninghub_error"):
             self.runninghub.submit_error = RunningHubError(str(setup["runninghub_error"]))
@@ -303,19 +379,35 @@ class AssistantHarness:
                 conversation_id=conversation_id,
             )
             record.llm_requests = list(self._recorded_requests()[request_offset:])
-            # 模拟用户点击「开始生成」：本轮若产出提案，提交第一份（用户每轮只会点一次）
-            proposals = [
+            # 拦截本轮所有生成提案；每轮最多模拟点击一次（用户点第一份）
+            record.proposals = [
                 event["output"]["proposal"]
                 for event in record.events
                 if event.get("type") == "tool.complete"
                 and isinstance(event.get("output"), dict)
                 and isinstance(event["output"].get("proposal"), dict)
             ]
-            if proposals and click_proposal:
-                try:
-                    self.assistant.submit_generation_proposal(proposals[0])
-                except AssistantError:
-                    pass  # 提交失败不阻断场景回放；任务计数保持真实
+            if record.proposals and click_proposal:
+                proposal = record.proposals[0]
+                if mode == "intercept":
+                    # 只拦截参数、不下单：不写任务库、不触发引擎
+                    record.clicks = [self._intercept_click(proposal)]
+                else:
+                    try:
+                        job = self.assistant.submit_generation_proposal(proposal)
+                        record.clicks = [
+                            {
+                                "type": proposal.get("type"),
+                                "ok": True,
+                                "job_id": job.id,
+                                "request": job.request.model_dump(mode="json"),
+                            }
+                        ]
+                    except AssistantError as exc:
+                        # 提交失败不阻断场景回放；任务计数保持真实
+                        record.clicks = [
+                            {"type": proposal.get("type"), "ok": False, "error": str(exc)}
+                        ]
             record.new_job_ids = sorted(
                 {job.id for job in self.jobs.list()} - before_job_ids
             )
@@ -335,6 +427,8 @@ class AssistantHarness:
             new_jobs=[job.model_dump(mode="json") for job in new_jobs],
             persisted_messages=persisted,
             llm_requests=list(self._recorded_requests()),
+            click_mode=mode,
+            submit_calls=int(getattr(self.runninghub, "submit_calls", 0)),
         )
 
     def _run_turn(
@@ -377,17 +471,18 @@ class AssistantHarness:
                 assistant_text="".join(parts),
                 events=events,
                 tool_calls=_collect_tool_calls(events),
+                tool_outputs=_collect_tool_outputs(events),
             ),
             prepared.conversation_id,
         )
 
 
-def run_scenario(scenario: dict) -> Transcript:
+def run_scenario(scenario: dict, *, click_mode: str | None = None) -> Transcript:
     """用全新临时目录运行一个场景，结束后清理。"""
     setup = scenario.get("setup") or {}
     harness = AssistantHarness(llm_configured=bool(setup.get("llm_configured", True)))
     try:
-        return harness.run(scenario)
+        return harness.run(scenario, click_mode=click_mode)
     finally:
         harness.close()
 

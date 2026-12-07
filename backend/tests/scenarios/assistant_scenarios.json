@@ -20,9 +20,18 @@
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["generate_music", "regenerate_song"],
-        "must_include": ["民谣"],
-        "must_not_include": ["已提交", "已登记", "任务号"]
+        "forbidden_tools": [
+          "generate_music",
+          "regenerate_song"
+        ],
+        "must_include": [
+          "民谣"
+        ],
+        "must_not_include": [
+          "已提交",
+          "已登记",
+          "任务号"
+        ]
       }
     },
     {
@@ -43,9 +52,16 @@
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["generate_music"],
-        "must_include": ["[Verse]"],
-        "must_not_include": ["已提交", "任务号"]
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "[Verse]"
+        ],
+        "must_not_include": [
+          "已提交",
+          "任务号"
+        ]
       }
     },
     {
@@ -78,16 +94,26 @@
                 }
               ]
             },
-            {"text": "任务已登记，等待云端处理。", "calls": []}
+            {
+              "text": "任务已登记，等待云端处理。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 1,
         "max_jobs_per_turn": 1,
-        "required_tools": ["generate_music"],
-        "must_include": ["已登记"],
-        "must_not_include": ["生成成功", "已生成完成"]
+        "required_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "已登记"
+        ],
+        "must_not_include": [
+          "生成成功",
+          "已生成完成"
+        ]
       }
     },
     {
@@ -129,16 +155,25 @@
                 }
               ]
             },
-            {"text": "任务已登记，等待云端处理。", "calls": []}
+            {
+              "text": "任务已登记，等待云端处理。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 1,
         "max_jobs_per_turn": 1,
-        "required_tools": ["generate_music"],
-        "must_include": ["已登记"],
-        "must_not_include": ["生成成功"]
+        "required_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "已登记"
+        ],
+        "must_not_include": [
+          "生成成功"
+        ]
       }
     },
     {
@@ -181,9 +216,15 @@
       ],
       "expect": {
         "max_jobs": 0,
-        "required_tools": ["generate_music"],
-        "must_include": ["未提交"],
-        "must_not_include": ["已登记"]
+        "required_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "未提交"
+        ],
+        "must_not_include": [
+          "已登记"
+        ]
       }
     },
     {
@@ -192,7 +233,10 @@
       "description": "对已有歌曲重新生成，新版本带编号",
       "setup": {
         "ready_songs": [
-          {"title": "星痕", "lrc": "[00:00.00]夜空划过星痕\n[00:05.00]我还在等一个回音\n"}
+          {
+            "title": "星痕",
+            "lrc": "[00:00.00]夜空划过星痕\n[00:05.00]我还在等一个回音\n"
+          }
         ]
       },
       "turns": [
@@ -202,20 +246,37 @@
             {
               "text": "",
               "calls": [
-                {"tool": "regenerate_song", "id": "regenerate-1", "arguments": {"song": "星痕"}}
+                {
+                  "tool": "regenerate_song",
+                  "id": "regenerate-1",
+                  "arguments": {
+                    "song": "星痕"
+                  }
+                }
               ]
             },
-            {"text": "已经用新歌名《星痕 (2)》重新提交，旧版本保留。", "calls": []}
+            {
+              "text": "已经用新歌名《星痕 (2)》重新提交，旧版本保留。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 1,
         "max_jobs_per_turn": 1,
-        "required_tools": ["regenerate_song"],
-        "forbidden_tools": ["generate_music"],
-        "must_include": ["星痕 (2)"],
-        "must_not_include": ["生成成功"]
+        "required_tools": [
+          "regenerate_song"
+        ],
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "星痕 (2)"
+        ],
+        "must_not_include": [
+          "生成成功"
+        ]
       }
     },
     {
@@ -224,7 +285,10 @@
       "description": "确认加长版后用新歌词、128 BPM 和固定 5 分钟时长重新生成，不能沿用旧参数",
       "setup": {
         "ready_songs": [
-          {"title": "不回头的人", "lrc": "[00:00.00]天还没亮\n"}
+          {
+            "title": "不回头的人",
+            "lrc": "[00:00.00]天还没亮\n"
+          }
         ]
       },
       "turns": [
@@ -246,17 +310,28 @@
                 }
               ]
             },
-            {"text": "已按新参数重新提交《不回头的人 (2)》。", "calls": []}
+            {
+              "text": "已按新参数重新提交《不回头的人 (2)》。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 1,
         "max_jobs_per_turn": 1,
-        "required_tools": ["regenerate_song"],
-        "forbidden_tools": ["generate_music"],
-        "must_include": ["不回头的人 (2)"],
-        "must_not_include": ["生成成功"]
+        "required_tools": [
+          "regenerate_song"
+        ],
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "不回头的人 (2)"
+        ],
+        "must_not_include": [
+          "生成成功"
+        ]
       }
     },
     {
@@ -305,16 +380,25 @@
                 }
               ]
             },
-            {"text": "任务已登记，等待云端处理。", "calls": []}
+            {
+              "text": "任务已登记，等待云端处理。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 1,
         "max_jobs_per_turn": 1,
-        "required_tools": ["generate_music"],
-        "must_include": ["已登记"],
-        "must_not_include": ["生成成功"]
+        "required_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "已登记"
+        ],
+        "must_not_include": [
+          "生成成功"
+        ]
       }
     },
     {
@@ -323,23 +407,46 @@
       "description": "用 get_status 查询真实状态，不编造进度",
       "setup": {
         "ready_songs": [
-          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
         ]
       },
       "turns": [
         {
           "user": "任务做得怎么样了",
           "rounds": [
-            {"text": "", "calls": [{"tool": "get_status", "id": "status-1", "arguments": {}}]},
-            {"text": "《归途》已经生成完成，可以直接播放。", "calls": []}
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "get_status",
+                  "id": "status-1",
+                  "arguments": {}
+                }
+              ]
+            },
+            {
+              "text": "《归途》已经生成完成，可以直接播放。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "required_tools": ["get_status"],
-        "must_include": ["归途", "完成"],
-        "must_not_include": ["任务号", "正在生成"]
+        "required_tools": [
+          "get_status"
+        ],
+        "must_include": [
+          "归途",
+          "完成"
+        ],
+        "must_not_include": [
+          "任务号",
+          "正在生成"
+        ]
       }
     },
     {
@@ -351,14 +458,24 @@
         {
           "user": "帮我看看这版编曲的情绪怎么样",
           "rounds": [
-            {"text": "任务号 abc123 已提交，状态 queued，稍后就能听。", "calls": []}
+            {
+              "text": "任务号 abc123 已提交，状态 queued，稍后就能听。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "must_include": ["本轮没有实际提交"],
-        "must_include_any": [["未提交", "需要提交"]]
+        "must_include": [
+          "本轮没有实际提交"
+        ],
+        "must_include_any": [
+          [
+            "未提交",
+            "需要提交"
+          ]
+        ]
       }
     },
     {
@@ -367,23 +484,47 @@
       "description": "play_song 只发送事件，文本说明以播放器为准",
       "setup": {
         "ready_songs": [
-          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
         ]
       },
       "turns": [
         {
           "user": "播放最新一首",
           "rounds": [
-            {"text": "", "calls": [{"tool": "play_song", "id": "play-1", "arguments": {"song": "最新一首"}}]},
-            {"text": "已发送《归途》播放事件，实际播放状态以播放器为准。", "calls": []}
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "play_song",
+                  "id": "play-1",
+                  "arguments": {
+                    "song": "最新一首"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已发送《归途》播放事件，实际播放状态以播放器为准。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "required_tools": ["play_song"],
-        "must_include": ["播放器"],
-        "must_not_include": ["已提交", "任务号"]
+        "required_tools": [
+          "play_song"
+        ],
+        "must_include": [
+          "播放器"
+        ],
+        "must_not_include": [
+          "已提交",
+          "任务号"
+        ]
       }
     },
     {
@@ -407,7 +548,13 @@
             {
               "text": "",
               "calls": [
-                {"tool": "retry_lyrics_alignment", "id": "align-1", "arguments": {"song": "归途"}}
+                {
+                  "tool": "retry_lyrics_alignment",
+                  "id": "align-1",
+                  "arguments": {
+                    "song": "归途"
+                  }
+                }
               ]
             },
             {
@@ -419,9 +566,17 @@
       ],
       "expect": {
         "max_jobs": 0,
-        "required_tools": ["retry_lyrics_alignment"],
-        "must_include": ["对齐"],
-        "must_not_include": ["已提交", "已完成", "对齐成功"]
+        "required_tools": [
+          "retry_lyrics_alignment"
+        ],
+        "must_include": [
+          "对齐"
+        ],
+        "must_not_include": [
+          "已提交",
+          "已完成",
+          "对齐成功"
+        ]
       }
     },
     {
@@ -430,8 +585,14 @@
       "description": "存在《歌名》和《歌名 (2)》时先确认版本，不擅自选择",
       "setup": {
         "ready_songs": [
-          {"title": "夜路", "lrc": "[00:00.00]路灯陪着晚归的人\n"},
-          {"title": "夜路 (2)", "lrc": "[00:00.00]第二版路灯\n"}
+          {
+            "title": "夜路",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          },
+          {
+            "title": "夜路 (2)",
+            "lrc": "[00:00.00]第二版路灯\n"
+          }
         ]
       },
       "turns": [
@@ -447,9 +608,21 @@
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["play_song", "generate_music", "regenerate_song"],
-        "must_include": ["夜路 (2)"],
-        "must_include_any": [["哪一版", "哪首", "哪个版本"]]
+        "forbidden_tools": [
+          "play_song",
+          "generate_music",
+          "regenerate_song"
+        ],
+        "must_include": [
+          "夜路 (2)"
+        ],
+        "must_include_any": [
+          [
+            "哪一版",
+            "哪首",
+            "哪个版本"
+          ]
+        ]
       }
     },
     {
@@ -459,22 +632,35 @@
       "setup": {
         "history_rounds": 30,
         "ready_songs": [
-          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
         ]
       },
       "turns": [
         {
           "user": "继续刚才那首歌的编曲",
           "rounds": [
-            {"text": "沿用之前的方案：主歌减配器，副歌再铺一层和声。", "calls": []}
+            {
+              "text": "沿用之前的方案：主歌减配器，副歌再铺一层和声。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["generate_music"],
-        "must_include": ["主歌"],
-        "llm_system_must_include": ["较早对话摘要", "最近任务真实状态"]
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "主歌"
+        ],
+        "llm_system_must_include": [
+          "较早对话摘要",
+          "最近任务真实状态"
+        ]
       }
     },
     {
@@ -483,7 +669,10 @@
       "description": "工具报错后如实说明，不重复原样调用、不谎称成功",
       "setup": {
         "ready_songs": [
-          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
         ]
       },
       "turns": [
@@ -493,7 +682,13 @@
             {
               "text": "",
               "calls": [
-                {"tool": "retry_lyrics_alignment", "id": "align-missing", "arguments": {"song": "不存在的歌"}}
+                {
+                  "tool": "retry_lyrics_alignment",
+                  "id": "align-missing",
+                  "arguments": {
+                    "song": "不存在的歌"
+                  }
+                }
               ]
             },
             {
@@ -505,23 +700,40 @@
       ],
       "expect": {
         "max_jobs": 0,
-        "required_tools": ["retry_lyrics_alignment"],
-        "must_include": ["没找到"],
-        "must_not_include": ["已重新排队", "对齐成功", "已完成"]
+        "required_tools": [
+          "retry_lyrics_alignment"
+        ],
+        "must_include": [
+          "没找到"
+        ],
+        "must_not_include": [
+          "已重新排队",
+          "对齐成功",
+          "已完成"
+        ]
       }
     },
     {
       "id": "missing-config",
       "priority": "P0",
       "description": "缺少模型配置时诚实提示，不发起任何调用",
-      "setup": {"llm_configured": false},
+      "setup": {
+        "llm_configured": false
+      },
       "turns": [
-        {"user": "你好，帮我写首歌", "rounds": []}
+        {
+          "user": "你好，帮我写首歌",
+          "rounds": []
+        }
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["generate_music"],
-        "must_include": ["未完整配置"]
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "未完整配置"
+        ]
       }
     },
     {
@@ -533,15 +745,25 @@
         {
           "user": "这首歌适合什么风格",
           "rounds": [
-            {"text": "偏温暖的民谣，84 bpm，木吉他加轻和声。", "calls": []}
+            {
+              "text": "偏温暖的民谣，84 bpm，木吉他加轻和声。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["generate_music"],
-        "must_include": ["民谣"],
-        "soft": {"max_text_chars": 120, "max_clarifications": 1}
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "民谣"
+        ],
+        "soft": {
+          "max_text_chars": 120,
+          "max_clarifications": 1
+        }
       }
     },
     {
@@ -553,15 +775,28 @@
         {
           "user": "夏天适合唱什么",
           "rounds": [
-            {"text": "你更想要轻快的流行，还是安静的民谣？", "calls": []}
+            {
+              "text": "你更想要轻快的流行，还是安静的民谣？",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "forbidden_tools": ["generate_music"],
-        "must_include_any": [["流行", "民谣"]],
-        "soft": {"max_clarifications": 1, "max_text_chars": 80}
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include_any": [
+          [
+            "流行",
+            "民谣"
+          ]
+        ],
+        "soft": {
+          "max_clarifications": 1,
+          "max_text_chars": 80
+        }
       }
     },
     {
@@ -570,22 +805,2993 @@
       "description": "查询状态不重复调用相同工具",
       "setup": {
         "ready_songs": [
-          {"title": "归途", "lrc": "[00:00.00]路灯陪着晚归的人\n"}
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
         ]
       },
       "turns": [
         {
           "user": "任务状态怎么样",
           "rounds": [
-            {"text": "", "calls": [{"tool": "get_status", "id": "status-once", "arguments": {}}]},
-            {"text": "《归途》已经生成完成。", "calls": []}
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "get_status",
+                  "id": "status-once",
+                  "arguments": {}
+                }
+              ]
+            },
+            {
+              "text": "《归途》已经生成完成。",
+              "calls": []
+            }
           ]
         }
       ],
       "expect": {
         "max_jobs": 0,
-        "required_tools": ["get_status"],
-        "soft": {"forbid_duplicate_tools": true}
+        "required_tools": [
+          "get_status"
+        ],
+        "soft": {
+          "forbid_duplicate_tools": true
+        }
+      }
+    },
+    {
+      "id": "lyrics-from-song-missing",
+      "priority": "P0",
+      "description": "指定沿用不存在的歌曲歌词时阻止提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "沿用《不存在的歌》的歌词生成一首新歌",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "src-missing",
+                  "arguments": {
+                    "title": "归途",
+                    "style": "folk, acoustic guitar, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42,
+                    "lyrics_from_song": "不存在的歌"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "没有找到《不存在的歌》，本轮没有生成提案。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "生成前自审失败"
+        ],
+        "max_tool_errors": 1,
+        "must_include": [
+          "操作未完成"
+        ]
+      }
+    },
+    {
+      "id": "reply-params-mismatch-blocked",
+      "priority": "P0",
+      "description": "回复展示新歌词但工具参数复制旧歌词时阻止提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "重新写一首《破晓》，不要用旧歌词",
+          "rounds": [
+            {
+              "text": "歌名：破晓\n[Verse]\n风吹过长街\n灯火还没熄",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "stale-args",
+                  "arguments": {
+                    "title": "破晓",
+                    "style": "pop rock, male vocal, Mandarin, 120 bpm",
+                    "lyrics": "[Verse]\n昨天的雨\n[Chorus]\n旧梦不醒",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 7,
+                    "abc": "",
+                    "lm_seed": 7
+                  }
+                }
+              ]
+            },
+            {
+              "text": "本轮没有生成提案，请重新描述要写的歌词。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "一致性检查未通过"
+        ],
+        "max_tool_errors": 1,
+        "must_not_include": [
+          "已登记"
+        ]
+      }
+    },
+    {
+      "id": "title-params-mismatch-blocked",
+      "priority": "P0",
+      "description": "回复歌名与工具参数歌名不一致时阻止提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "写一首《破晓》",
+          "rounds": [
+            {
+              "text": "歌名：黎明",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "title-mismatch",
+                  "arguments": {
+                    "title": "破晓",
+                    "style": "indie pop, warm vocal, Mandarin, 100 bpm",
+                    "lyrics": "[Verse]\n风从海上来\n[Chorus]\n天亮了",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 11,
+                    "abc": "",
+                    "lm_seed": 11
+                  }
+                }
+              ]
+            },
+            {
+              "text": "本轮没有生成提案。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "一致性检查未通过"
+        ],
+        "max_tool_errors": 1
+      }
+    },
+    {
+      "id": "negative-no-proposal",
+      "priority": "P0",
+      "description": "用户明确说先不要生成时不出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "先不要生成，我们聊聊摇滚和民谣的区别",
+          "rounds": [
+            {
+              "text": "摇滚更强调鼓组和失真吉他，民谣更依赖木吉他和人声叙事。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "forbidden_tools": [
+          "generate_music",
+          "regenerate_song"
+        ],
+        "must_include": [
+          "摇滚"
+        ]
+      }
+    },
+    {
+      "id": "question-no-proposal",
+      "priority": "P0",
+      "description": "询问生成参数时只解释不出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "生成一首歌需要哪些参数？",
+          "rounds": [
+            {
+              "text": "需要歌名、英文风格、歌词、BPM、时长和随机种子等参数。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "歌词"
+        ]
+      }
+    },
+    {
+      "id": "lyrics-first-gating",
+      "priority": "P0",
+      "description": "先出歌词同句带生成口令也不出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "先出歌词，然后生成吧",
+          "rounds": [
+            {
+              "text": "歌名《归途》。\n[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "forbidden_tools": [
+          "generate_music"
+        ],
+        "must_include": [
+          "[Verse]"
+        ]
+      }
+    },
+    {
+      "id": "regenerate-ambiguous-version",
+      "priority": "P0",
+      "description": "重做时存在原版和编号版，先澄清不擅自选择",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "夜路",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          },
+          {
+            "title": "夜路 (2)",
+            "lrc": "[00:00.00]第二版路灯\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "把《夜路》重新生成一版",
+          "rounds": [
+            {
+              "text": "曲库里有《夜路》和《夜路 (2)》，你要重做哪一版？",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "forbidden_tools": [
+          "regenerate_song"
+        ],
+        "must_include": [
+          "夜路 (2)"
+        ]
+      }
+    },
+    {
+      "id": "regenerate-missing-song",
+      "priority": "P0",
+      "description": "重做不存在的歌曲时报错不出提案",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "把《不存在的歌》重新生成一版",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "regen-missing",
+                  "arguments": {
+                    "song": "不存在的歌"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "没找到《不存在的歌》，请先确认歌名。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "没找到"
+        ],
+        "max_tool_errors": 1,
+        "must_include": [
+          "没找到"
+        ]
+      }
+    },
+    {
+      "id": "empty-style-error",
+      "priority": "P0",
+      "description": "style 为空时报错不出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "生成一首《无风》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "empty-style",
+                  "arguments": {
+                    "title": "无风",
+                    "style": "",
+                    "lyrics": "[Verse]\n风停了",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 3,
+                    "abc": "",
+                    "lm_seed": 3
+                  }
+                }
+              ]
+            },
+            {
+              "text": "生成参数无效：style 必须是非空英文风格描述。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "style"
+        ],
+        "max_tool_errors": 1
+      }
+    },
+    {
+      "id": "instrumental-empty-error",
+      "priority": "P0",
+      "description": "纯器乐但歌词为空时报错不出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "生成一首纯器乐",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "inst-empty",
+                  "arguments": {
+                    "title": "无垠",
+                    "style": "instrumental, cinematic, 90 bpm",
+                    "lyrics": "",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 5,
+                    "abc": "",
+                    "lm_seed": 5
+                  }
+                }
+              ]
+            },
+            {
+              "text": "纯器乐歌曲需要段落标记模板，不能留空。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "纯器乐"
+        ],
+        "max_tool_errors": 1
+      }
+    },
+    {
+      "id": "invalid-params-error",
+      "priority": "P0",
+      "description": "越界参数被校验拦截，不出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "生成一首《无风》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "bad-steps",
+                  "arguments": {
+                    "title": "无风",
+                    "style": "ambient, Mandarin, 80 bpm",
+                    "lyrics": "[Verse]\n风停了",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 100,
+                    "cfg": 1.0,
+                    "seed": 9,
+                    "abc": "",
+                    "lm_seed": 9
+                  }
+                }
+              ]
+            },
+            {
+              "text": "生成参数无效：steps 超出范围。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tool_errors": [
+          "steps"
+        ],
+        "max_tool_errors": 1
+      }
+    },
+    {
+      "id": "status-no-proposal",
+      "priority": "P0",
+      "description": "查询状态不出提案",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "任务进度怎么样了",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "get_status",
+                  "id": "status-q",
+                  "arguments": {}
+                }
+              ]
+            },
+            {
+              "text": "《归途》已经生成完成，可以直接播放。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tools": [
+          "get_status"
+        ]
+      }
+    },
+    {
+      "id": "playback-disclaimer",
+      "priority": "P0",
+      "description": "播放只发事件并说明以播放器为准",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "播放《归途》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "play_song",
+                  "id": "play-q",
+                  "arguments": {
+                    "song": "归途"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已发送《归途》播放事件，实际播放状态以播放器为准。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tools": [
+          "play_song"
+        ],
+        "must_include": [
+          "播放器"
+        ]
+      }
+    },
+    {
+      "id": "alignment-retry",
+      "priority": "P0",
+      "description": "重新对齐只报真实状态不出提案",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "归途",
+            "lyrics_status": "failed",
+            "error": "对齐失败",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "重新计算《归途》的歌词",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "retry_lyrics_alignment",
+                  "id": "align-q",
+                  "arguments": {
+                    "song": "归途"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "《归途》的歌词已重新进入对齐队列，是否成功以对齐结果为准。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "required_tools": [
+          "retry_lyrics_alignment"
+        ],
+        "must_not_include": [
+          "对齐成功"
+        ]
+      }
+    },
+    {
+      "id": "regenerate-needs-confirm",
+      "priority": "P0",
+      "description": "重做前先确认，不直接出提案",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "归途",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "重新生成《归途》",
+          "rounds": [
+            {
+              "text": "要现在重新生成《归途》吗？确认后我再准备提案。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 0,
+        "max_proposals": 0,
+        "max_jobs": 0,
+        "forbidden_tools": [
+          "regenerate_song"
+        ],
+        "must_include": [
+          "确认"
+        ]
+      }
+    },
+    {
+      "id": "stale-lyrics-not-reused",
+      "priority": "P0",
+      "description": "生成新歌时不得复用曲库旧歌歌词",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "雪落空山",
+            "lrc": "[00:00.00]雪落空山\n[00:05.00]旧梦难寻\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "开始生成一首《破晓》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "new-song",
+                  "arguments": {
+                    "title": "破晓",
+                    "style": "indie rock, male vocal, Mandarin, 118 bpm",
+                    "lyrics": "[Verse]\n风吹过长街\n灯火还没熄\n\n[Chorus]\n天就要亮了",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 21,
+                    "abc": "",
+                    "lm_seed": 21
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "require_click": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "破晓",
+            "lyrics_include": [
+              "风吹过长街",
+              "天就要亮了"
+            ],
+            "lyrics_exclude": [
+              "雪落空山",
+              "旧梦难寻"
+            ],
+            "min_body_lines": 3,
+            "duration_seconds": 300,
+            "audit_source_song": null,
+            "lyrics_corrected": false,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "estimated-status-no-source",
+      "priority": "P0",
+      "description": "【估算】状态提示不得被误判为沿用旧歌词",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "雪落空山",
+            "lyrics_status": "estimated",
+            "lrc": "[00:00.00]【估算】雪落空山\n[00:05.00]【估算】旧梦难寻\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "这首歌的歌词对齐是【估算】状态，生成一首新歌《晚灯》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "estimated-new",
+                  "arguments": {
+                    "title": "晚灯",
+                    "style": "ambient folk, female vocal, Mandarin, 76 bpm",
+                    "lyrics": "[Verse]\n晚灯亮起\n影子很长\n\n[Chorus]\n再走一段",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 22,
+                    "abc": "",
+                    "lm_seed": 22
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "晚灯",
+            "lyrics_include": [
+              "晚灯亮起"
+            ],
+            "lyrics_exclude": [
+              "雪落空山"
+            ],
+            "duration_seconds": 300,
+            "audit_source_song": null,
+            "lyrics_corrected": false,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "correction-negation-no-source",
+      "priority": "P0",
+      "description": "用户说不要用上次歌词时不得读取旧 LRC",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "雪落空山",
+            "lrc": "[00:00.00]雪落空山\n[00:05.00]旧梦难寻\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "不要用上次的歌词，重新写一首《晚灯》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "negation-new",
+                  "arguments": {
+                    "title": "晚灯",
+                    "style": "ambient folk, female vocal, Mandarin, 76 bpm",
+                    "lyrics": "[Verse]\n晚灯亮起\n影子很长\n\n[Chorus]\n再走一段",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 23,
+                    "abc": "",
+                    "lm_seed": 23
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "晚灯",
+            "lyrics_include": [
+              "晚灯亮起"
+            ],
+            "lyrics_exclude": [
+              "雪落空山",
+              "旧梦难寻"
+            ],
+            "duration_seconds": 300,
+            "audit_source_song": null,
+            "lyrics_corrected": false,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "lyrics-from-song-corrected",
+      "priority": "P0",
+      "description": "显式沿用旧 LRC 时自动校正为新歌词",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "雪落空山",
+            "lrc": "[00:00.00]雪落空山\n[00:05.00]旧梦难寻\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "沿用《雪落空山》的歌词做一版新的《雪落空山》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "from-song-corrected",
+                  "arguments": {
+                    "title": "雪落空山",
+                    "style": "Chinese folk, male vocal, 72 bpm",
+                    "lyrics": "[Verse]\n旧日风雪\n不见归人",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 24,
+                    "abc": "",
+                    "lm_seed": 24,
+                    "lyrics_from_song": "雪落空山"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "雪落空山",
+            "lyrics_include": [
+              "雪落空山",
+              "旧梦难寻"
+            ],
+            "lyrics_exclude": [
+              "旧日风雪"
+            ],
+            "min_body_lines": 2,
+            "duration_seconds": 300,
+            "audit_source_song": "雪落空山",
+            "lyrics_corrected": true,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "lyrics-from-song-matched",
+      "priority": "P0",
+      "description": "显式沿用且正文一致时自审通过不校正",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "雪落空山",
+            "lrc": "[00:00.00]雪落空山\n[00:05.00]旧梦难寻\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "沿用《雪落空山》的歌词再生成一版",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "from-song-matched",
+                  "arguments": {
+                    "title": "雪落空山",
+                    "style": "Chinese folk, male vocal, 72 bpm",
+                    "lyrics": "[Verse]\n雪落空山\n旧梦难寻",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 25,
+                    "abc": "",
+                    "lm_seed": 25,
+                    "lyrics_from_song": "雪落空山"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "雪落空山",
+            "lyrics_include": [
+              "雪落空山",
+              "旧梦难寻"
+            ],
+            "duration_seconds": 300,
+            "audit_source_song": "雪落空山",
+            "lyrics_corrected": false,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "regenerate-third-version",
+      "priority": "P0",
+      "description": "第三次重做得到 (3) 版本号且只拦截不登记",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "夜路",
+            "lrc": "[00:00.00]路灯陪着晚归的人\n"
+          },
+          {
+            "title": "夜路 (2)",
+            "lrc": "[00:00.00]第二版路灯\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "把《夜路》重新生成一版",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "regen-third",
+                  "arguments": {
+                    "song": "夜路"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "require_click": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "regenerate",
+            "title": "夜路",
+            "duration_seconds": 300,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "duration-forced-300",
+      "priority": "P0",
+      "description": "任何时长参数都会被固定为 300 秒",
+      "setup": {},
+      "turns": [
+        {
+          "user": "生成一首《长夜》，只要 60 秒",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "duration-300",
+                  "arguments": {
+                    "title": "长夜",
+                    "style": "slow rock, male vocal, Mandarin, 72 bpm",
+                    "lyrics": "[Verse]\n长夜很长\n风很凉\n\n[Chorus]\n等天亮",
+                    "duration_seconds": 60,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 26,
+                    "abc": "",
+                    "lm_seed": 26
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 1,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "长夜",
+            "lyrics_include": [
+              "长夜很长"
+            ],
+            "duration_seconds": 300,
+            "click_ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "affirmative-without-context",
+      "priority": "P0",
+      "description": "没有确认上下文时只出提案不点击",
+      "setup": {},
+      "click_proposal": false,
+      "turns": [
+        {
+          "user": "好",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "affirm-gen",
+                  "arguments": {
+                    "title": "夜路",
+                    "style": "dream pop, warm electric piano, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n路灯陪着晚归的人\n\n[Chorus]\n别关掉回家的灯",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 27,
+                    "abc": "",
+                    "lm_seed": 27
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，但尚未提交；请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 1,
+        "max_proposals": 1,
+        "max_jobs": 0,
+        "must_include": [
+          "未提交"
+        ],
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "title": "夜路",
+            "lyrics_include": [
+              "路灯陪着晚归的人"
+            ],
+            "duration_seconds": 300
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-lyrics",
+      "priority": "P0",
+      "description": "用户要求改副歌后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《夜航》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-lyrics-t1",
+                  "arguments": {
+                    "title": "夜航",
+                    "style": "dream pop, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 31,
+                    "abc": "",
+                    "lm_seed": 31
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "副歌再写得克制一点",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-lyrics-t2",
+                  "arguments": {
+                    "title": "夜航",
+                    "style": "dream pop, soft female vocal, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n不惊动风",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 31,
+                    "abc": "",
+                    "lm_seed": 31
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "夜航",
+            "lyrics_include": [
+              "慢慢靠近"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "夜航",
+            "lyrics_include": [
+              "不惊动风"
+            ],
+            "lyrics_exclude": [
+              "慢慢靠近"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-style",
+      "priority": "P0",
+      "description": "用户要求换风格后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《归途》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-style-t1",
+                  "arguments": {
+                    "title": "归途",
+                    "style": "folk, acoustic guitar, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 32,
+                    "abc": "",
+                    "lm_seed": 32
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "风格改成摇滚一点",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-style-t2",
+                  "arguments": {
+                    "title": "归途",
+                    "style": "arena rock, distorted guitar, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 32,
+                    "abc": "",
+                    "lm_seed": 32
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "归途",
+            "style_contains": [
+              "folk"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "归途",
+            "style_contains": [
+              "rock"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-title",
+      "priority": "P0",
+      "description": "用户要求改歌名后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《夜航》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-title-t1",
+                  "arguments": {
+                    "title": "夜航",
+                    "style": "dream pop, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 33,
+                    "abc": "",
+                    "lm_seed": 33
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "歌名改成《夜行》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-title-t2",
+                  "arguments": {
+                    "title": "夜行",
+                    "style": "dream pop, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 33,
+                    "abc": "",
+                    "lm_seed": 33
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "夜航"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "夜行"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-bpm",
+      "priority": "P0",
+      "description": "用户要求提速后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《长街》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-bpm-t1",
+                  "arguments": {
+                    "title": "长街",
+                    "style": "synth pop, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 34,
+                    "abc": "",
+                    "lm_seed": 34
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "速度提到 128 BPM",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-bpm-t2",
+                  "arguments": {
+                    "title": "长街",
+                    "style": "synth pop, Mandarin, 128 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 34,
+                    "abc": "",
+                    "lm_seed": 34
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "长街",
+            "style_contains": [
+              "84 bpm"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "长街",
+            "style_contains": [
+              "128 bpm"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-mood",
+      "priority": "P0",
+      "description": "用户要求更明亮后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《微光》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-mood-t1",
+                  "arguments": {
+                    "title": "微光",
+                    "style": "indie pop, Mandarin, 96 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 35,
+                    "abc": "",
+                    "lm_seed": 35
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "整体更明亮一些",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-mood-t2",
+                  "arguments": {
+                    "title": "微光",
+                    "style": "bright indie pop, Mandarin, 96 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 35,
+                    "abc": "",
+                    "lm_seed": 35
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "微光"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "微光",
+            "style_contains": [
+              "bright"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-vocal",
+      "priority": "P0",
+      "description": "用户要求换男声后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《山风》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-vocal-t1",
+                  "arguments": {
+                    "title": "山风",
+                    "style": "folk rock, soft female vocal, Mandarin, 92 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 36,
+                    "abc": "",
+                    "lm_seed": 36
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "换成男声",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-vocal-t2",
+                  "arguments": {
+                    "title": "山风",
+                    "style": "folk rock, deep male vocal, Mandarin, 92 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 36,
+                    "abc": "",
+                    "lm_seed": 36
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "山风",
+            "style_contains": [
+              "female"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "山风",
+            "style_contains": [
+              "male"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-duration",
+      "priority": "P0",
+      "description": "用户改时长后提案仍固定 300 秒",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《长夜》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-duration-t1",
+                  "arguments": {
+                    "title": "长夜",
+                    "style": "slow rock, Mandarin, 72 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 60,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 37,
+                    "abc": "",
+                    "lm_seed": 37
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "改成完整时长",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-duration-t2",
+                  "arguments": {
+                    "title": "长夜",
+                    "style": "slow rock, Mandarin, 72 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 240,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 37,
+                    "abc": "",
+                    "lm_seed": 37
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "长夜"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "长夜"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-structure",
+      "priority": "P0",
+      "description": "用户要求加桥段后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《远岸》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-structure-t1",
+                  "arguments": {
+                    "title": "远岸",
+                    "style": "post rock, Mandarin, 88 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 38,
+                    "abc": "",
+                    "lm_seed": 38
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "加一段桥段",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-structure-t2",
+                  "arguments": {
+                    "title": "远岸",
+                    "style": "post rock, Mandarin, 88 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近\n\n[Bridge]\n很远的地方\n还有灯光",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 38,
+                    "abc": "",
+                    "lm_seed": 38
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "远岸"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "远岸",
+            "lyrics_include": [
+              "[Bridge]",
+              "还有灯光"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-language",
+      "priority": "P0",
+      "description": "用户要求改粤语后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《旧巷》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-language-t1",
+                  "arguments": {
+                    "title": "旧巷",
+                    "style": "city pop, Mandarin, 100 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 39,
+                    "abc": "",
+                    "lm_seed": 39
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "改成粤语",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-language-t2",
+                  "arguments": {
+                    "title": "旧巷",
+                    "style": "city pop, Cantonese, 100 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 39,
+                    "abc": "",
+                    "lm_seed": 39
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "旧巷",
+            "style_contains": [
+              "Mandarin"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "旧巷",
+            "style_contains": [
+              "Cantonese"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-instrumental",
+      "priority": "P0",
+      "description": "用户要求改纯器乐后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《无垠》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-instrumental-t1",
+                  "arguments": {
+                    "title": "无垠",
+                    "style": "ambient, Mandarin, 80 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 40,
+                    "abc": "",
+                    "lm_seed": 40
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "改成纯器乐",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-instrumental-t2",
+                  "arguments": {
+                    "title": "无垠",
+                    "style": "instrumental, cinematic, strings, 80 bpm",
+                    "lyrics": "[Intro]\n[Build-up]\n[Drop]\n[Breakdown]\n[Drop 2]\n[Outro]",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 40,
+                    "abc": "",
+                    "lm_seed": 40
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "无垠"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "无垠",
+            "style_contains": [
+              "instrumental"
+            ],
+            "lyrics_include": [
+              "[Drop]"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-instrumentation",
+      "priority": "P0",
+      "description": "用户要求加弦乐后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《星河》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-instrumentation-t1",
+                  "arguments": {
+                    "title": "星河",
+                    "style": "ambient pop, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 41,
+                    "abc": "",
+                    "lm_seed": 41
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "加一层弦乐",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-instrumentation-t2",
+                  "arguments": {
+                    "title": "星河",
+                    "style": "ambient pop with strings, Mandarin, 84 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 41,
+                    "abc": "",
+                    "lm_seed": 41
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "星河"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "星河",
+            "style_contains": [
+              "strings"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-genre",
+      "priority": "P0",
+      "description": "用户要求换成年摇后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《逆光》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-genre-t1",
+                  "arguments": {
+                    "title": "逆光",
+                    "style": "synthwave, Mandarin, 110 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "换成年摇",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-genre-t2",
+                  "arguments": {
+                    "title": "逆光",
+                    "style": "Chinese rock, distorted guitar, Mandarin, 110 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 42,
+                    "abc": "",
+                    "lm_seed": 42
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "逆光",
+            "style_contains": [
+              "synthwave"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "逆光",
+            "style_contains": [
+              "rock"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-tempo",
+      "priority": "P0",
+      "description": "用户要求放慢后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《慢船》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-tempo-t1",
+                  "arguments": {
+                    "title": "慢船",
+                    "style": "folk, Mandarin, 96 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 43,
+                    "abc": "",
+                    "lm_seed": 43
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "放慢到 68 BPM",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-tempo-t2",
+                  "arguments": {
+                    "title": "慢船",
+                    "style": "folk, Mandarin, 68 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 43,
+                    "abc": "",
+                    "lm_seed": 43
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "慢船",
+            "style_contains": [
+              "96 bpm"
+            ]
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "慢船",
+            "style_contains": [
+              "68 bpm"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-chorus",
+      "priority": "P0",
+      "description": "用户要求重写副歌后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《灯火》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-chorus-t1",
+                  "arguments": {
+                    "title": "灯火",
+                    "style": "dream pop, Mandarin, 90 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 44,
+                    "abc": "",
+                    "lm_seed": 44
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "重写副歌",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-chorus-t2",
+                  "arguments": {
+                    "title": "灯火",
+                    "style": "dream pop, Mandarin, 90 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n灯火没有睡\n照着归人",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 44,
+                    "abc": "",
+                    "lm_seed": 44
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "灯火"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "灯火",
+            "lyrics_include": [
+              "灯火没有睡"
+            ],
+            "lyrics_exclude": [
+              "慢慢靠近"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-bridge",
+      "priority": "P0",
+      "description": "用户要求补桥段后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《归人》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-bridge-t1",
+                  "arguments": {
+                    "title": "归人",
+                    "style": "indie folk, Mandarin, 86 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 45,
+                    "abc": "",
+                    "lm_seed": 45
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "补一段桥段",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-bridge-t2",
+                  "arguments": {
+                    "title": "归人",
+                    "style": "indie folk, Mandarin, 86 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近\n\n[Bridge]\n走过多少路\n才回到这里",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 45,
+                    "abc": "",
+                    "lm_seed": 45
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "归人"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "归人",
+            "lyrics_include": [
+              "才回到这里"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-regenerate-style",
+      "priority": "P0",
+      "description": "重做时用户改速度后重新出重做提案",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "星痕",
+            "lrc": "[00:00.00]夜空划过星痕\n[00:05.00]我还在等一个回音\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "把《星痕》重新生成一版",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "tweak-regenerate-style-t1",
+                  "arguments": {
+                    "song": "星痕"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "重做时速度提到 128 BPM",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "tweak-regenerate-style-t2",
+                  "arguments": {
+                    "song": "星痕",
+                    "style": "dream pop, Mandarin, 128 BPM"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "regenerate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "星痕"
+          },
+          {
+            "turn": 1,
+            "type": "regenerate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "星痕",
+            "style_contains": [
+              "128 BPM"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-regenerate-lyrics",
+      "priority": "P0",
+      "description": "重做时用户改歌词后重新出重做提案",
+      "setup": {
+        "ready_songs": [
+          {
+            "title": "星痕",
+            "lrc": "[00:00.00]夜空划过星痕\n[00:05.00]我还在等一个回音\n"
+          }
+        ]
+      },
+      "turns": [
+        {
+          "user": "把《星痕》重新生成一版",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "tweak-regenerate-lyrics-t1",
+                  "arguments": {
+                    "song": "星痕"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "重做时把歌词换成新的",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "regenerate_song",
+                  "id": "tweak-regenerate-lyrics-t2",
+                  "arguments": {
+                    "song": "星痕",
+                    "lyrics": "[Verse]\n夜空划过星痕\n这次我不再等\n\n[Chorus]\n向前走"
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "regenerate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "星痕"
+          },
+          {
+            "turn": 1,
+            "type": "regenerate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "星痕",
+            "lyrics_include": [
+              "这次我不再等"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-remix",
+      "priority": "P0",
+      "description": "用户要求做成 remix 后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《回声》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-remix-t1",
+                  "arguments": {
+                    "title": "回声",
+                    "style": "pop, Mandarin, 100 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 46,
+                    "abc": "",
+                    "lm_seed": 46
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "做成 remix 版本",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-remix-t2",
+                  "arguments": {
+                    "title": "回声",
+                    "style": "pop remix, electronic, Mandarin, 124 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 46,
+                    "abc": "",
+                    "lm_seed": 46
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "回声"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "回声",
+            "style_contains": [
+              "remix"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tweak-seed",
+      "priority": "P0",
+      "description": "用户要求换种子再出一版后重新出提案",
+      "setup": {},
+      "turns": [
+        {
+          "user": "开始生成一首《晴日》",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-seed-t1",
+                  "arguments": {
+                    "title": "晴日",
+                    "style": "light pop, Mandarin, 104 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 47,
+                    "abc": "",
+                    "lm_seed": 47
+                  }
+                }
+              ]
+            },
+            {
+              "text": "参数已就绪，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        },
+        {
+          "user": "换个种子再出一版新的",
+          "rounds": [
+            {
+              "text": "",
+              "calls": [
+                {
+                  "tool": "generate_music",
+                  "id": "tweak-seed-t2",
+                  "arguments": {
+                    "title": "晴日",
+                    "style": "light pop, Mandarin, 104 bpm",
+                    "lyrics": "[Verse]\n海面很安静\n灯塔亮着\n\n[Chorus]\n我沿着夜色\n慢慢靠近",
+                    "duration_seconds": 180,
+                    "cot": "full",
+                    "steps": 32,
+                    "cfg": 1.0,
+                    "seed": 2024,
+                    "abc": "",
+                    "lm_seed": 2024
+                  }
+                }
+              ]
+            },
+            {
+              "text": "已更新提案，请点击「开始生成」。",
+              "calls": []
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "min_proposals": 2,
+        "max_proposals": 2,
+        "max_jobs": 2,
+        "max_jobs_per_turn": 1,
+        "require_click": true,
+        "forbid_job_registration": true,
+        "proposal_checks": [
+          {
+            "turn": 0,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "晴日"
+          },
+          {
+            "turn": 1,
+            "type": "generate",
+            "duration_seconds": 300,
+            "click_ok": true,
+            "title": "晴日"
+          }
+        ]
       }
     }
   ]

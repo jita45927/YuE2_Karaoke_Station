@@ -114,7 +114,9 @@ function startSidecar() {
 async function resolveBackendPort() {
   const configured = String(process.env.KARAOKE_BACKEND_PORT || '').trim();
   if (configured) return configured;
-  if (!app.isPackaged) return '8765';
+  // 开发态用 `electron .` 启动时（process.defaultApp 为 true），部分 Electron 版本
+  // 的 app.isPackaged 也会返回 true；此时必须固定用 8765，和 dev:backend 保持一致。
+  if (process.defaultApp || !app.isPackaged) return '8765';
   return String(await findFreePort());
 }
 

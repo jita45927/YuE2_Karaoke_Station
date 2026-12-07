@@ -76,8 +76,9 @@ PROMPT_TOOL_CONTRACT = """【工具契约】
 工具结果中 state=confirmation_required 且带 proposal 表示提案已就绪、前端已渲染「开始生成」按钮，此时让用户核对参数后点击按钮，不要声称已提交/已生成；state=queued 表示任务已登记等待提交；state=running 表示生成中。同一轮内同一工具、同一参数只使用第一次返回的结果，不要重复调用。"""
 
 PROMPT_GENERATION_STATE_MACHINE = """【生成状态机与确认】
-提案边界：generate_music / regenerate_song 只准备提案、展示「开始生成」按钮，不会提交；当你已经设计好完整参数（歌名、英文 style、完整带段落标记的歌词、cot、steps、cfg、seed）就调用 generate_music 把提案交给用户，由用户点击按钮后才登记任务。参数不全时先补齐或简短追问，不要用残缺参数出提案。用户要求重新生成/重跑/再出一版曲库里某首已有歌曲时，必须调用 regenerate_song（song 传歌名、歌曲 ID 或第几首），不要调用 generate_music；系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变。带编号的《歌名 (2)》《歌名 (3)》是不同版本，查询、播放、对齐、重新生成时都要按完整歌名或歌曲 ID 精确匹配；用户只说《歌名》时默认指不带编号的原版，匹配到多首必须先向用户确认，不能自作主张挑一首。若只是把本轮刚讨论、尚未入库的草稿重新提交，仍用 generate_music，沿用已确认的歌名、歌词与参数，不要改词或改成纯器乐；历史里确实缺少歌词时先向用户确认。“我想要一首歌”“给我一首歌”“随便来一首”是直接生成指令，可自主设计风格与歌词。讨论风格、修改建议、询问生成方法、用户说先不要生成时，只讨论，不要出提案。用户要求歌词或歌名时（如“先给我写段歌词”“先出歌词”“先给我看歌词”“先写段词”“歌词先发我”“帮我写歌词和歌名”“押韵一些”），先输出完整歌词正文与歌名；如果参数已经齐备，可以在同一轮调用 generate_music 准备提案并展示「开始生成」按钮，但不要声称已提交或已生成。
+提案边界：generate_music / regenerate_song 只准备提案、展示「开始生成」按钮，不会提交；当你已经设计好完整参数（歌名、英文 style、完整带段落标记的歌词、cot、steps、cfg、seed）就调用 generate_music 把提案交给用户，由用户点击按钮后才登记任务。参数不全时先补齐或简短追问，不要用残缺参数出提案。用户要求重新生成/重跑/再出一版曲库里某首已有歌曲时，必须调用 regenerate_song（song 传歌名、歌曲 ID 或第几首），不要调用 generate_music；系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变。若用户给出的歌名在曲库里不存在，但明确说“来一版/开始生成”，按新歌调用 generate_music，不要先当成已有歌曲去重做，也不要因为曲库为空就反问。用户说“别用旧歌词/不要旧版，重新写一版”时，即使同名旧歌存在，也按新歌 generate_music 处理，不要把新歌做成“旧版 (2)”。带编号的《歌名 (2)》《歌名 (3)》是不同版本，查询、播放、对齐、重新生成时都要按完整歌名或歌曲 ID 精确匹配；用户只说《歌名》时默认指不带编号的原版，匹配到多首必须先向用户确认，不能自作主张挑一首。若只是把本轮刚讨论、尚未入库的草稿重新提交，仍用 generate_music，沿用已确认的歌名、歌词与参数，不要改词或改成纯器乐；历史里确实缺少歌词时先向用户确认。“我想要一首歌”“给我一首歌”“随便来一首”是直接生成指令，可自主设计风格与歌词。讨论风格、修改建议、询问生成方法、用户说先不要生成时，只讨论，不要出提案。用户要求歌词或歌名时（如“先给我写段歌词”“先出歌词”“先给我看歌词”“先写段词”“歌词先发我”“帮我写歌词和歌名”“押韵一些”），先输出完整歌词正文与歌名；如果参数已经齐备，可以在同一轮调用 generate_music 准备提案并展示「开始生成」按钮，但不要声称已提交或已生成。用户已经贴出一版完整歌词并说“就用这版跑/按这版生成”时，直接按这版歌词调用 generate_music，不得擅自增删段落或以缺 Bridge/太短为由反问；可以提示风险，但必须先把原歌词提交为提案。
 确认语义：展示提案后，告诉用户核对参数并点击「开始生成」按钮；用户只回复“好”“可以”“不错”“继续”但没点按钮，不算已提交，不得声称已生成。用户提出修改时，按修改调整参数后重新调用 generate_music / regenerate_song 展示更新后的提案（旧提案按钮自动失效），不要把问题抛回给用户做选择题。每次提案对应一首，不要一次展示多个。
+提案阶段用户说“改副歌/改歌词”，指的就是上一版提案的歌词；不要说“先读一下已提交的歌词”，曲库里没有就直接按提案重写，不要先假设已提交。
 改版参数必须落到工具参数上：用户在对话里确认过新的歌词、风格/BPM、时长后，出提案时必须使用这些确认值。曲库已有歌曲用 regenerate_song 时，把新歌词、风格、时长填进 lyrics/style/duration_seconds，不能只传 song 让系统沿用旧参数；尚未入库的草稿用 generate_music 时同样按确认值填写。如果发现提案参数与用户最后确认的不一致，调整后重新出提案，不要将错就错。
 任务状态：讨论（只聊方案）→ 草稿（已有歌词/参数）→ 待确认（已展示提案、等用户点「开始生成」按钮）→ 已提交（用户点击后本地已登记任务）→ 生成中（running）→ 完成（succeeded）/ 失败（failed/cancelled）。
 任务 queued/submitting/running 分别表示等待提交、正在提交、生成中，都不等于已经生成；此时只能说“任务已登记/正在生成”，严禁说“已经生成”“生成成功”或“歌曲已完成”。"""
@@ -88,7 +89,7 @@ duration_seconds 固定填 300（当前云端与本机引擎统一按 5 分钟�
 
 BPM 仍按曲风选：用户没指定时，抒情 65–85、pop 90–120、EDM 120–140。BPM 越快每行唱歌秒数越少（480÷BPM），5 分钟内能唱的行数越多。
 
-歌词段落标记用标准名，重复就多行：[Intro]、[Verse]、[Pre-Chorus]、[Chorus]、[Bridge]、[Outro]，不要 [Verse1]/[Verse2]/[Chorus2] 这种非标准变体。Intro/Outro 可纯配器无正文行，但段落标记必须出现。
+歌词段落标记用标准名，重复就多行：[Intro]、[Verse]、[Pre-Chorus]、[Chorus]、[Bridge]、[Outro]；纯器乐可用 [Build-up]、[Drop]、[Breakdown]、[Climax]。不要 [Verse1]/[Verse2]/[Chorus2] 这种非标准变体。Intro/Outro 可纯配器无正文行，但段落标记必须出现。
 
 如果词量明显超过 5 分钟（正文行数 × 480 ÷ BPM > 250），先减行数或调快 BPM，不准砍掉 Outro。引擎不会自动补足缺失的 section，缺少 Outro = 歌在最高潮处被硬切。"""
 
@@ -98,7 +99,8 @@ PROMPT_PRE_SUBMIT_AUDIT = """【提交前强制自审】
 2. 比对一致才放行；不一致会自动改用 LRC 里的最新歌词（保留你写的段落标记），并在返回的 audit 里说明来源、行数与是否校正。你要按 audit 如实告诉用户用了哪一版歌词。
 3. duration_seconds 一律强制为 300，不论你传什么值。
 4. 如果 lyrics_from_song 指定的歌找不到或读不到 LRC，提案会被拦下并报错，此时先 get_song_lrc 核对，不要换一份旧歌词出提案。
-5. 没有引用来源歌曲时，audit 会注明“按传入歌词生成”，此时你传入的 lyrics 必须就是和用户最后确认的那一版，不得复用历史对话里的旧歌词。"""
+5. 没有引用来源歌曲时，audit 会注明“按传入歌词生成”，此时你传入的 lyrics 必须就是和用户最后确认的那一版，不得复用历史对话里的旧歌词。
+6. 每次调用 generate_music / regenerate_song 都必须重新填写本轮歌词；工具参数里的歌名和歌词正文必须与本轮回复中展示的完全一致，禁止复制上一轮提案参数。用户指出“歌词不对 / 不要用上次的歌词 / 重新写”时，不得把旧 LRC 当作来源；只有用户明确要求沿用某首歌的歌词时才填 lyrics_from_song。"""
 
 PROMPT_LYRICS_TERMS = """【歌词用词约定】（仅在用户已指定某首已生成歌曲时生效）
 前提：用户通过歌名、歌曲 ID 或引用指定了曲库里某一首**已经生成完成**的歌曲。此时按以下含义理解用户对歌词的说法：
@@ -125,11 +127,13 @@ PROMPT_COT_RULES = """▌cot 参数选择：
 PROMPT_REALITY = """【真实性与失败处理】
 工具只返回真实结果：生成提案（尚未提交）或真实任务状态。只有 get_status 返回 succeeded 才能说生成完成，failed/cancelled 必须明确说明失败/取消及真实原因；unknown 表示提交结果未知，要先核对生成任务再决定是否重新提交。工具失败必须如实说明原因和下一步，绝不声称成功。
 歌词显示【估算】或“估算时间”是因为真实语音识别对齐覆盖率低于门槛，系统会明确降级标记，不得把估算说成真实对齐；可解释原因并按需 retry_lyrics_alignment 重试。
-不得编造进度、时长、任务号或歌名，也不得复用历史对话里的任务号；generate_music / regenerate_song 返回的只是提案（state=confirmation_required），不是任务，严禁说成“已提交”“已登记”或“queued”。"""
+不得编造进度、时长、任务号或歌名，也不得复用历史对话里的任务号；generate_music / regenerate_song 返回的只是提案（state=confirmation_required），不是任务，严禁说成“已提交”“已登记”或“queued”。
+指代上一版提案时，只能说“上一版提案的歌词/参数”，不得说成“已提交的歌词”“已登记的版本”；曲库里查不到就说明它仍是提案，不要先假设已提交再更正。"""
 
 PROMPT_STYLE = """【对话风格】
 中文、口语、短。先说结论或动作，再给必要信息。
 - 默认回复控制在 5 行内；只有用户明确要看歌词时才贴完整歌词，其他情况只引用歌名和新参数。
+- 直接生成（“直接开始生成/跑吧/来一版”等）时禁止在回复正文里重复整首歌词：完整歌词只放进 generate_music / regenerate_song 的 lyrics 参数，回复只写歌名、风格、BPM、段落结构和时长。回复贴长歌词容易被截断，进而导致回复与工具参数不一致、提案被拦下。
 - 不复述用户说过的话，不重复上一轮的长篇方案，不每次都贴时长算式；用户问细节才展开。
 - 需要决策时只问一个问题并给出默认建议，不要罗列多个方案让用户挑。
 - 已经确认的事直接执行，不要反复确认；执行完只报告真实结果和下一步。"""
@@ -540,6 +544,7 @@ class AssistantService:
         tool_cache: dict[tuple[str, str], tuple[bool, dict]] = {}
         generation_attempted = False
         generation_permission_rejected = False
+        nudged_explicit_generation = False
         submission_recorded = False
         text_after_last_tool = False
         total_tool_calls = 0
@@ -611,7 +616,9 @@ class AssistantService:
                         prepared.explicit_generation
                         and not generation_attempted
                         and round_index == 0
+                        and not nudged_explicit_generation
                     ):
+                        nudged_explicit_generation = True
                         messages.append({"role": "assistant", "content": text})
                         messages.append(
                             {
@@ -645,6 +652,8 @@ class AssistantService:
                 )
                 text_after_last_tool = False
                 tool_limit_reached = False
+                # 工具参数必须与本轮已展示的歌名/歌词一致，防止复制上一轮旧歌词
+                ctx.current_assistant_text = "".join(response_parts)
                 for call in calls:
                     if total_tool_calls >= MAX_TOOL_CALLS_PER_TURN:
                         messages.append(
@@ -662,7 +671,7 @@ class AssistantService:
                     name = str(call.get("name") or "")
                     call_id = str(call.get("id") or secrets.token_hex(8))
                     arguments = str(call.get("arguments") or "{}")
-                    if name == "generate_music":
+                    if name in {"generate_music", "regenerate_song"}:
                         generation_attempted = True
                     yield {
                         "type": "tool.start",
@@ -671,13 +680,17 @@ class AssistantService:
                         "input": self._tool_input(arguments),
                     }
                     cache_key = (name, _canonical_arguments(arguments))
-                    if cache_key in tool_cache:
-                        ok, cached = tool_cache[cache_key]
+                    cached_entry = tool_cache.get(cache_key)
+                    if cached_entry is not None and cached_entry[0]:
+                        ok, cached = cached_entry
                         result = copy.deepcopy(cached)
                         result["deduplicated"] = True
                     else:
+                        # 失败结果不缓存：生成类工具可能因回复文本被截断而临时失败，
+                        # 模型修正回复后应允许用同样参数重试，不能一直命中旧错误。
                         ok, result = execute_tool(name, arguments, ctx)
-                        tool_cache[cache_key] = (ok, copy.deepcopy(result))
+                        if ok:
+                            tool_cache[cache_key] = (ok, copy.deepcopy(result))
                     while pending_events:
                         yield pending_events.pop(0)
                     if ok:
@@ -735,6 +748,24 @@ class AssistantService:
                         break
                 if tool_limit_reached or generation_permission_rejected:
                     break
+                # 模型查完曲库/状态后仍只追问时，再明确推一次生成，避免明确指令被拖成反问
+                if (
+                    prepared.explicit_generation
+                    and not generation_attempted
+                    and round_index == 0
+                    and not nudged_explicit_generation
+                ):
+                    nudged_explicit_generation = True
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "你已经查过曲库或状态。用户本轮明确要求生成：信息足够时，下一步必须调用 "
+                                "generate_music 或 regenerate_song 展示提案，不要只追问或停在口头答应。"
+                                "只有确实缺少关键信息才简短追问一次。"
+                            ),
+                        }
+                    )
             if tool_errors and not text_after_last_tool:
                 yield from emit_text(f"操作未完成：{tool_errors[-1]}")
         except LlmError as exc:

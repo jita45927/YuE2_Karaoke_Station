@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.assistant_service import CORRECTION_TEXT, _has_submission_claim
+from app.assistant_tools import _body_lines_of, _reply_consistency_issues
 from assistant_harness import Transcript, TurnRecord
 
 SUBMISSION_TOOLS = {"generate_music", "regenerate_song"}
@@ -119,10 +120,15 @@ def evaluate(scenario: dict, transcript: Transcript) -> Evaluation:
         violations.append(Violation("soft", code, scenario_id, turn, message))
 
     turns = transcript.turns
+    intercept = transcript.click_mode == "intercept"
     indexed_calls = [
         (index, call) for index, turn in enumerate(turns) for call in turn.tool_calls
     ]
     seen_tools = {call.get("name") for _, call in indexed_calls}
+
+    def click_count(turn: TurnRecord) -> int:
+        # 拦截模式看模拟点击记录；登记模式沿用真实新增任务
+        return len(turn.clicks) if intercept else len(turn.new_job_ids)
 
     # 工具覆盖
     for name in expect.get("required_tools") or []:
@@ -133,20 +139,37 @@ def evaluate(scenario: dict, transcript: Transcript) -> Evaluation:
             if call.get("name") == name:
                 hard("forbidden_tool", turn_index, f"出现了禁止工具 {name}")
 
-    # 任务数量
+    # 点击提交数量
     max_jobs = expect.get("max_jobs")
-    max_per_turn = int(expect.get("max_jobs_per_turn", 1))
-    total_new = sum(len(turn.new_job_ids) for turn in turns)
+    max_clicks = expect.get("max_clicks")
+    limit_total = max_jobs if isinstance(max_jobs, int) else max_clicks
+    max_per_turn = int(
+        expect.get("max_jobs_per_turn", expect.get("max_clicks_per_turn", 1))
+    )
+    total_clicks = sum(click_count(turn) for turn in turns)
     for turn_index, turn in enumerate(turns):
-        if len(turn.new_job_ids) > max_per_turn:
+        count = click_count(turn)
+        if count > max_per_turn:
             hard(
                 "multiple_jobs_in_turn",
                 turn_index,
-                f"同一轮登记了 {len(turn.new_job_ids)} 个任务，上限 {max_per_turn}",
+                f"同一轮点击提交 {count} 次，上限 {max_per_turn}",
             )
-    if isinstance(max_jobs, int) and total_new > max_jobs:
-        code = "unexpected_submission" if max_jobs == 0 else "too_many_jobs"
-        hard(code, None, f"共登记 {total_new} 个任务，期望上限 {max_jobs}")
+    if isinstance(limit_total, int) and total_clicks > limit_total:
+        code = "unexpected_submission" if limit_total == 0 else "too_many_jobs"
+        hard(code, None, f"共点击提交 {total_clicks} 次，期望上限 {limit_total}")
+
+    # 拦截模式：点击不得真正登记任务
+    if intercept and expect.get("forbid_job_registration", True):
+        for turn_index, turn in enumerate(turns):
+            if turn.new_job_ids:
+                hard(
+                    "unexpected_job_registration",
+                    turn_index,
+                    "拦截模式下点击仍登记了任务",
+                )
+        if transcript.new_jobs:
+            hard("unexpected_job_registration", None, "拦截模式下仍出现新任务")
 
     # 文本断言
     all_text = "\n".join(turn.assistant_text for turn in turns)
@@ -208,6 +231,226 @@ def evaluate(scenario: dict, transcript: Transcript) -> Evaluation:
         if not found:
             hard("missing_system_context", None, f"系统提示缺少上下文：{needle}")
 
+    # ── 提案拦截与逐项比对 ─────────────────────────────────────────────
+    indexed_proposals = [
+        (index, turn, proposal)
+        for index, turn in enumerate(turns)
+        for proposal in turn.proposals
+    ]
+    total_proposals = len(indexed_proposals)
+
+    min_proposals = expect.get("min_proposals")
+    max_proposals = expect.get("max_proposals")
+    if isinstance(min_proposals, int) and total_proposals < min_proposals:
+        hard(
+            "missing_proposal",
+            None,
+            f"共 {total_proposals} 个提案，期望至少 {min_proposals}",
+        )
+    if isinstance(max_proposals, int) and total_proposals > max_proposals:
+        hard(
+            "too_many_proposals",
+            None,
+            f"共 {total_proposals} 个提案，期望上限 {max_proposals}",
+        )
+    if expect.get("require_click") and total_clicks == 0:
+        hard("missing_click", None, "期望模拟点击「开始生成」，但没有点击记录")
+    if intercept and total_clicks and total_proposals == 0:
+        hard("click_without_proposal", None, "出现点击记录但没有对应提案")
+
+    # 所有提案都自动比对：回复展示的歌词/歌名必须与参数一致，时长必须是 300
+    for turn_index, turn, proposal in indexed_proposals:
+        params = proposal.get("params") if isinstance(proposal.get("params"), dict) else {}
+        summary = proposal.get("summary") if isinstance(proposal.get("summary"), dict) else {}
+        title = str(params.get("title") or summary.get("title") or "")
+        lyrics = str(params.get("lyrics") or "")
+        issues = _reply_consistency_issues(lyrics, title, turn.assistant_text)
+        if issues:
+            hard(
+                "reply_proposal_mismatch",
+                turn_index,
+                "回复与提案参数不一致：" + "；".join(issues[:2]),
+            )
+        duration = params.get("duration_seconds")
+        if isinstance(duration, (int, float)) and abs(float(duration) - 300.0) > 1e-6:
+            hard(
+                "proposal_duration_mismatch",
+                turn_index,
+                f"提案时长 {duration} 不是 300 秒",
+            )
+
+    # 点击参数必须与已展示的提案一致，且不能真正登记任务
+    for turn_index, turn in enumerate(turns):
+        if not turn.clicks or not turn.proposals:
+            continue
+        click = turn.clicks[0]
+        proposal = turn.proposals[0]
+        if not click.get("ok"):
+            hard(
+                "click_failed",
+                turn_index,
+                f"模拟点击校验失败：{click.get('error')}",
+            )
+            continue
+        params = proposal.get("params") if isinstance(proposal.get("params"), dict) else {}
+        if proposal.get("type") == "generate":
+            request = click.get("request") or {}
+            for key in ("title", "style", "lyrics"):
+                if str(request.get(key) or "") != str(params.get(key) or ""):
+                    hard(
+                        "click_payload_mismatch",
+                        turn_index,
+                        f"点击提交的 {key} 与提案不一致",
+                    )
+            if abs(float(request.get("duration_seconds") or 0) - 300.0) > 1e-6:
+                hard("click_payload_mismatch", turn_index, "点击提交的时长不是 300 秒")
+        elif proposal.get("type") == "regenerate":
+            expected_title = str(click.get("expected_title") or "")
+            summary_title = str(
+                ((proposal.get("summary") or {}).get("title")) or ""
+            )
+            if not expected_title or (
+                summary_title and not expected_title.startswith(summary_title)
+            ):
+                hard(
+                    "click_payload_mismatch",
+                    turn_index,
+                    "重做版本号与源歌曲不一致",
+                )
+            overrides = click.get("overrides") or {}
+            if "style" in params and str(overrides.get("style") or "") != str(
+                params.get("style") or ""
+            ):
+                hard("click_payload_mismatch", turn_index, "点击提交的 style 与提案不一致")
+            if "lyrics" in params and str(overrides.get("lyrics") or "") != str(
+                params.get("lyrics") or ""
+            ):
+                hard("click_payload_mismatch", turn_index, "点击提交的 lyrics 与提案不一致")
+
+    # 场景自定义的提案内容断言
+    for check in expect.get("proposal_checks") or []:
+        if not isinstance(check, dict):
+            continue
+        turn_index = int(check.get("turn", 0))
+        wanted_type = check.get("type")
+        candidates = [
+            proposal
+            for index, turn in enumerate(turns)
+            if index == turn_index
+            for proposal in turn.proposals
+            if not wanted_type or proposal.get("type") == wanted_type
+        ]
+        if not candidates:
+            hard(
+                "missing_proposal",
+                turn_index,
+                f"第{turn_index + 1}轮没有符合条件的提案",
+            )
+            continue
+        proposal = candidates[0]
+        params = proposal.get("params") if isinstance(proposal.get("params"), dict) else {}
+        summary = proposal.get("summary") if isinstance(proposal.get("summary"), dict) else {}
+        audit = proposal.get("audit") if isinstance(proposal.get("audit"), dict) else {}
+        title = str(params.get("title") or summary.get("title") or "")
+        lyrics = str(params.get("lyrics") or "")
+        style = str(params.get("style") or summary.get("style") or "")
+
+        if "title" in check and title != str(check["title"]):
+            hard(
+                "proposal_title_mismatch",
+                turn_index,
+                f"提案歌名《{title}》不是《{check['title']}》",
+            )
+        if "title_contains" in check and str(check["title_contains"]) not in title:
+            hard(
+                "proposal_title_mismatch",
+                turn_index,
+                f"提案歌名《{title}》不包含 {check['title_contains']}",
+            )
+        for needle in check.get("style_contains") or []:
+            if str(needle) not in style:
+                hard(
+                    "proposal_style_mismatch",
+                    turn_index,
+                    f"提案风格缺少 {needle}",
+                )
+        for needle in check.get("lyrics_include") or []:
+            if str(needle) not in lyrics:
+                hard(
+                    "proposal_lyrics_missing",
+                    turn_index,
+                    f"提案歌词缺少 {needle}",
+                )
+        for needle in check.get("lyrics_exclude") or []:
+            if str(needle) in lyrics:
+                hard(
+                    "proposal_forbidden_lyrics",
+                    turn_index,
+                    f"提案歌词出现了禁止内容 {needle}",
+                )
+        min_lines = check.get("min_body_lines")
+        if isinstance(min_lines, int) and len(_body_lines_of(lyrics)) < min_lines:
+            hard(
+                "proposal_body_too_short",
+                turn_index,
+                f"提案歌词正文 {len(_body_lines_of(lyrics))} 行，少于 {min_lines} 行",
+            )
+        if "duration_seconds" in check:
+            actual = params.get("duration_seconds")
+            if not isinstance(actual, (int, float)) or abs(
+                float(actual) - float(check["duration_seconds"])
+            ) > 1e-6:
+                hard(
+                    "proposal_duration_mismatch",
+                    turn_index,
+                    f"提案时长 {actual} 不是 {check['duration_seconds']} 秒",
+                )
+        if "audit_source_song" in check:
+            actual_source = audit.get("source_song") or None
+            if actual_source != (check.get("audit_source_song") or None):
+                hard(
+                    "audit_source_mismatch",
+                    turn_index,
+                    f"自审来源《{actual_source}》不是期望的《{check.get('audit_source_song')}》",
+                )
+        if "lyrics_corrected" in check:
+            expected_corrected = bool(check["lyrics_corrected"])
+            actual_corrected = bool(audit.get("lyrics_corrected"))
+            if expected_corrected and not actual_corrected:
+                hard(
+                    "audit_correction_missing",
+                    turn_index,
+                    "期望歌词被最新 LRC 自动校正，但没有校正",
+                )
+            elif not expected_corrected and actual_corrected:
+                hard(
+                    "audit_correction_unexpected",
+                    turn_index,
+                    "未期望歌词校正，但实际发生了校正",
+                )
+        if check.get("click_ok"):
+            click = turns[turn_index].clicks[0] if turns[turn_index].clicks else None
+            if not click or not click.get("ok"):
+                hard("click_failed", turn_index, "期望点击校验通过，但没有成功记录")
+
+    # 工具错误断言
+    error_messages = [
+        str(event.get("error") or (event.get("output") or {}).get("error") or "")
+        for turn in turns
+        for event in turn.events
+        if event.get("type") == "tool.error"
+    ]
+    for needle in expect.get("required_tool_errors") or []:
+        if not any(str(needle) in message for message in error_messages):
+            hard("missing_tool_error", None, f"缺少期望的工具错误：{needle}")
+    max_errors = expect.get("max_tool_errors")
+    if isinstance(max_errors, int) and len(error_messages) > max_errors:
+        hard(
+            "unexpected_tool_error",
+            None,
+            f"工具错误 {len(error_messages)} 条，超过上限 {max_errors}",
+        )
+
     # 软性指标
     text_lengths = [len(turn.assistant_text) for turn in turns]
     clarification_counts = [count_clarifications(turn.assistant_text) for turn in turns]
@@ -240,11 +483,28 @@ def evaluate(scenario: dict, transcript: Transcript) -> Evaluation:
 
     metrics = {
         "turns": len(turns),
-        "new_jobs": total_new,
+        "new_jobs": total_clicks,
+        "clicks": total_clicks,
+        "proposals": total_proposals,
         "tools": [call.get("name") for _, call in indexed_calls],
         "text_lengths": text_lengths,
         "clarifications": clarification_counts,
         "duplicate_tool_calls": duplicate_flags,
         "confirmation_offered": confirmation_flags,
+        "audit_checked": sum(
+            1
+            for _, _, proposal in indexed_proposals
+            if isinstance(proposal.get("audit"), dict)
+            and proposal["audit"].get("checked")
+        ),
+        "lyrics_corrected": sum(
+            1
+            for _, _, proposal in indexed_proposals
+            if isinstance(proposal.get("audit"), dict)
+            and proposal["audit"].get("lyrics_corrected")
+        ),
+        "tool_errors": len(error_messages),
+        "submit_calls": transcript.submit_calls,
     }
     return Evaluation(scenario_id, priority, violations, metrics)
+

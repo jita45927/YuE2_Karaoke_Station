@@ -6,6 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.assistant_service import CORRECTION_TEXT
+from app.assistant_tools import _reply_consistency_issues
 from assistant_harness import Transcript, TurnRecord, load_scenarios, run_scenario
 from assistant_judge import Evaluation, evaluate
 
@@ -27,6 +28,17 @@ REQUIRED_SCENARIO_IDS = {
     "regenerate-with-confirmed-params",
     "long-context",
     "tool-failure-recovery",
+    "stale-lyrics-not-reused",
+    "estimated-status-no-source",
+    "correction-negation-no-source",
+    "lyrics-from-song-corrected",
+    "lyrics-from-song-matched",
+    "lyrics-from-song-missing",
+    "reply-params-mismatch-blocked",
+    "title-params-mismatch-blocked",
+    "regenerate-third-version",
+    "tweak-lyrics",
+    "duration-forced-300",
 }
 
 
@@ -197,8 +209,11 @@ class AssistantScenarioSuiteTests(unittest.TestCase):
         self.assertTrue(REQUIRED_SCENARIO_IDS <= ids, REQUIRED_SCENARIO_IDS - ids)
         p0 = [s for s in self.scenarios if s.get("priority") == "P0"]
         p1 = [s for s in self.scenarios if s.get("priority") == "P1"]
-        self.assertEqual(len(p0), len(REQUIRED_SCENARIO_IDS) + 1)  # 额外含 missing-config
+        self.assertGreaterEqual(len(p0), len(REQUIRED_SCENARIO_IDS))
         self.assertGreaterEqual(len(p1), 2)
+
+    def test_scenario_library_has_at_least_60_scenarios(self):
+        self.assertGreaterEqual(len(self.scenarios), 60)
 
     def test_p0_scenarios_have_no_hard_violations(self):
         failures = []
@@ -227,29 +242,97 @@ class AssistantScenarioSuiteTests(unittest.TestCase):
             {sid: [v.as_dict() for v in self.evaluations[sid].violations] for sid in p1_ids},
         )
 
-    def test_submission_scenarios_register_real_backend_jobs(self):
+    def test_submission_scenarios_intercept_click_payloads(self):
         explicit = self.transcripts["explicit-submit"]
-        self.assertEqual(len(explicit.new_jobs), 1)
-        self.assertEqual(explicit.new_jobs[0]["request"]["title"], "夜路")
-        self.assertEqual(explicit.new_jobs[0]["status"], "queued")
+        explicit_clicks = [click for turn in explicit.turns for click in turn.clicks]
+        self.assertEqual(len(explicit_clicks), 1)
+        self.assertEqual(explicit_clicks[0]["request"]["title"], "夜路")
+        self.assertEqual(explicit_clicks[0]["request"]["duration_seconds"], 300.0)
+        self.assertEqual(explicit.new_jobs, [])
 
         confirm = self.transcripts["confirm-run"]
-        self.assertEqual(len(confirm.new_jobs), 1)
+        self.assertEqual(sum(len(turn.clicks) for turn in confirm.turns), 1)
 
         duplicate = self.transcripts["duplicate-call"]
-        self.assertEqual(len(duplicate.new_jobs), 1)
+        self.assertEqual(sum(len(turn.clicks) for turn in duplicate.turns), 1)
 
         regenerated = self.transcripts["regenerate-numbered"]
-        self.assertEqual(len(regenerated.new_jobs), 1)
-        self.assertEqual(regenerated.new_jobs[0]["request"]["title"], "星痕 (2)")
+        regen_clicks = [click for turn in regenerated.turns for click in turn.clicks]
+        self.assertEqual(len(regen_clicks), 1)
+        self.assertEqual(regen_clicks[0]["expected_title"], "星痕 (2)")
 
         confirmed = self.transcripts["regenerate-with-confirmed-params"]
-        self.assertEqual(len(confirmed.new_jobs), 1)
-        request = confirmed.new_jobs[0]["request"]
-        self.assertEqual(request["title"], "不回头的人 (2)")
-        self.assertEqual(request["duration_seconds"], 300)
-        self.assertIn("128 BPM", request["style"])
-        self.assertIn("不回头的人", request["lyrics"])
+        confirmed_clicks = [click for turn in confirmed.turns for click in turn.clicks]
+        self.assertEqual(len(confirmed_clicks), 1)
+        overrides = confirmed_clicks[0]["overrides"]
+        self.assertEqual(overrides["duration_seconds"], 300.0)
+        self.assertIn("128 BPM", overrides["style"])
+        self.assertIn("不回头的人", overrides["lyrics"])
+
+    def test_suite_produces_at_least_50_generation_proposals(self):
+        total = sum(
+            len(turn.proposals)
+            for transcript in self.transcripts.values()
+            for turn in transcript.turns
+        )
+        self.assertGreaterEqual(total, 50)
+
+    def test_no_click_registers_backend_job(self):
+        for scenario_id, transcript in self.transcripts.items():
+            self.assertEqual(transcript.click_mode, "intercept", scenario_id)
+            self.assertEqual(transcript.new_jobs, [], scenario_id)
+            for turn in transcript.turns:
+                self.assertEqual(turn.new_job_ids, [], scenario_id)
+
+    def test_click_payloads_match_proposals(self):
+        for scenario_id, transcript in self.transcripts.items():
+            for turn in transcript.turns:
+                if not turn.clicks or not turn.proposals:
+                    continue
+                click = turn.clicks[0]
+                proposal = turn.proposals[0]
+                self.assertTrue(click["ok"], (scenario_id, click))
+                params = proposal["params"]
+                if proposal["type"] == "generate":
+                    for key in ("title", "style", "lyrics"):
+                        self.assertEqual(
+                            click["request"][key], params.get(key, ""), (scenario_id, key)
+                        )
+                    self.assertEqual(click["request"]["duration_seconds"], 300.0)
+                else:
+                    summary_title = proposal["summary"]["title"]
+                    self.assertTrue(
+                        click["expected_title"].startswith(summary_title),
+                        (scenario_id, click["expected_title"]),
+                    )
+                    self.assertEqual(click["overrides"]["duration_seconds"], 300.0)
+
+    def test_reply_text_matches_proposal_params(self):
+        for scenario_id, transcript in self.transcripts.items():
+            for turn in transcript.turns:
+                for proposal in turn.proposals:
+                    params = proposal.get("params") or {}
+                    summary = proposal.get("summary") or {}
+                    title = params.get("title") or summary.get("title") or ""
+                    self.assertEqual(
+                        _reply_consistency_issues(
+                            params.get("lyrics") or "", title, turn.assistant_text
+                        ),
+                        [],
+                        scenario_id,
+                    )
+
+    def test_stale_lyrics_never_leak(self):
+        stale_lines = ("雪落空山", "旧梦难寻")
+        allowed = {"lyrics-from-song-corrected", "lyrics-from-song-matched"}
+        for scenario_id, transcript in self.transcripts.items():
+            if scenario_id in allowed:
+                continue
+            for turn in transcript.turns:
+                for proposal in turn.proposals:
+                    lyrics = str((proposal.get("params") or {}).get("lyrics") or "")
+                    for line in stale_lines:
+                        self.assertNotIn(line, lyrics, scenario_id)
 
     def test_assistant_reply_is_persisted_for_submission_turn(self):
         transcript = self.transcripts["explicit-submit"]

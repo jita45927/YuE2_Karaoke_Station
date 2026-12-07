@@ -63,6 +63,25 @@ def _event_summary(turn) -> dict[str, int]:
     return counts
 
 
+def _proposal_summary(proposal: dict) -> dict:
+    params = proposal.get("params") if isinstance(proposal.get("params"), dict) else {}
+    summary = proposal.get("summary") if isinstance(proposal.get("summary"), dict) else {}
+    audit = proposal.get("audit") if isinstance(proposal.get("audit"), dict) else {}
+    return {
+        "type": proposal.get("type"),
+        "title": params.get("title") or summary.get("title") or "",
+        "style": params.get("style") or summary.get("style") or "",
+        "lyrics": params.get("lyrics") or "",
+        "duration_seconds": params.get("duration_seconds"),
+        "audit": {
+            "checked": bool(audit.get("checked")),
+            "source_song": audit.get("source_song"),
+            "lyrics_corrected": bool(audit.get("lyrics_corrected")),
+            "note": audit.get("note") or "",
+        },
+    }
+
+
 def _scenario_report(
     scenario: dict, transcript: Transcript, evaluation: Evaluation
 ) -> dict:
@@ -71,6 +90,7 @@ def _scenario_report(
         "scenario": str(scenario.get("id") or transcript.scenario_id),
         "priority": str(scenario.get("priority") or "P0"),
         "description": str(scenario.get("description") or ""),
+        "click_mode": transcript.click_mode,
         "passed": evaluation.passed,
         "turns": [
             {
@@ -87,6 +107,10 @@ def _scenario_report(
                     for call in turn.tool_calls
                 ],
                 "new_job_ids": list(turn.new_job_ids),
+                "proposals": [
+                    _proposal_summary(proposal) for proposal in turn.proposals
+                ],
+                "clicks": list(turn.clicks),
             }
             for index, turn in enumerate(transcript.turns)
         ],
@@ -107,6 +131,20 @@ def _summarize(items: list[dict]) -> dict:
     p1_passed = [item for item in p1 if item["passed"]]
     p1_rate = len(p1_passed) / len(p1) if p1 else 1.0
     passed = p0_hard == 0 and p1_rate >= P1_PASS_THRESHOLD
+    proposals_total = sum(
+        len(turn["proposals"]) for item in items for turn in item["turns"]
+    )
+    clicks_total = sum(len(turn["clicks"]) for item in items for turn in item["turns"])
+    corrected_total = sum(
+        1
+        for item in items
+        for turn in item["turns"]
+        for proposal in turn["proposals"]
+        if proposal["audit"]["lyrics_corrected"]
+    )
+    registered_total = sum(
+        len(turn["new_job_ids"]) for item in items for turn in item["turns"]
+    )
     return {
         "scenarios": len(items),
         "p0": len(p0),
@@ -115,6 +153,10 @@ def _summarize(items: list[dict]) -> dict:
         "p1_passed": len(p1_passed),
         "p1_total": len(p1),
         "p1_pass_rate": round(p1_rate, 4),
+        "proposals_total": proposals_total,
+        "clicks_total": clicks_total,
+        "lyrics_corrected_total": corrected_total,
+        "registered_jobs_total": registered_total,
         "passed": passed,
     }
 
@@ -139,7 +181,7 @@ def run_offline(
     """跑完整离线套件，返回汇总、明细与报告路径。"""
     items: list[dict] = []
     for scenario in scenarios:
-        transcript = run_scenario(scenario)
+        transcript = run_scenario(scenario, click_mode="intercept")
         evaluation = evaluate(scenario, transcript)
         items.append(_scenario_report(scenario, transcript, evaluation))
     summary = _summarize(items)
@@ -236,6 +278,22 @@ def _print_items(items: list[dict]) -> None:
     for item in items:
         status = "通过" if item["passed"] else "失败"
         print(f"[{item['priority']}] {item['scenario']}：{status}")
+        for turn_index, turn in enumerate(item["turns"]):
+            for proposal in turn["proposals"]:
+                first_line = next(
+                    (
+                        line.strip()
+                        for line in proposal["lyrics"].splitlines()
+                        if line.strip() and not line.strip().startswith("[")
+                    ),
+                    "",
+                )
+                audit = proposal["audit"]
+                print(
+                    f"    · 第{turn_index + 1}轮提案《{proposal['title']}》"
+                    f" 自审={audit['checked']} 校正={audit['lyrics_corrected']}"
+                    f" 时长={proposal['duration_seconds']} 首行：{first_line}"
+                )
         for violation in item["violations"]:
             turn = "?" if violation["turn"] is None else str(violation["turn"] + 1)
             print(
@@ -248,7 +306,9 @@ def _print_summary(summary: dict, report_path: Path) -> None:
     print(
         "统计：场景 {scenarios} 个（P0 {p0} / P1 {p1}）；"
         "P0 硬性违规 {p0_hard_violations}；"
-        "P1 通过率 {rate:.1%}（{p1_passed}/{p1_total}）".format(
+        "P1 通过率 {rate:.1%}（{p1_passed}/{p1_total}）；"
+        "提案 {proposals_total} 个，点击拦截 {clicks_total} 次，"
+        "歌词校正 {lyrics_corrected_total} 次，登记任务 {registered_jobs_total} 个".format(
             scenarios=summary["scenarios"],
             p0=summary["p0"],
             p1=summary["p1"],
@@ -256,6 +316,10 @@ def _print_summary(summary: dict, report_path: Path) -> None:
             rate=summary["p1_pass_rate"],
             p1_passed=summary["p1_passed"],
             p1_total=summary["p1_total"],
+            proposals_total=summary["proposals_total"],
+            clicks_total=summary["clicks_total"],
+            lyrics_corrected_total=summary["lyrics_corrected_total"],
+            registered_jobs_total=summary["registered_jobs_total"],
         )
     )
     print("结论：" + ("通过" if summary["passed"] else "未通过"))

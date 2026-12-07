@@ -26,6 +26,7 @@ from app.assistant_tools import (
     _detect_source_song_query,
     _generate,
     _rebuild_lyrics_with_source_body,
+    _reply_consistency_issues,
     has_explicit_generation_intent,
     is_lyrics_only_request,
 )
@@ -1369,6 +1370,64 @@ class LyricsAuditUnitTests(unittest.TestCase):
             conversation_text="《归途》歌词",
         )
         self.assertIsNone(_detect_source_song_query(ctx))
+
+    def test_detect_source_ignores_negative_or_correction(self):
+        for text in (
+            "不要用上次《月光下的温柔》的歌词，这次写全新的",
+            "《月光下的温柔》的歌词不对，改成新的",
+        ):
+            ctx = SimpleNamespace(
+                user_text=text,
+                previous_assistant_text="《月光下的温柔》的歌词如下",
+                conversation_text=text,
+            )
+            self.assertIsNone(_detect_source_song_query(ctx), text)
+
+    def test_reply_consistency_flags_stale_tool_lyrics(self):
+        reply = (
+            "**歌名：温暖时光**\n\n[Intro]\n阳光洒在窗台\n温暖缓缓入心怀\n\n"
+            "[Verse1]\n全新的第一句\n全新的第二句"
+        )
+        lyrics = (
+            "[Intro]\n月光轻轻洒在窗前\n温暖时光慢慢流淌\n\n"
+            "[Verse1]\n旧的第一句\n旧的第二句"
+        )
+        issues = _reply_consistency_issues(lyrics, "温暖时光", reply)
+        self.assertTrue(issues)
+        self.assertTrue(any("歌词" in issue for issue in issues))
+
+    def test_reply_consistency_accepts_matching_lyrics(self):
+        lyrics = "[Intro]\n相同的开场白\n相同的第二行\n\n[Chorus]\n相同的副歌一\n相同的副歌二"
+        reply = f"**歌名：温暖时光**\n\n{lyrics}"
+        self.assertEqual(_reply_consistency_issues(lyrics, "温暖时光", reply), [])
+
+    def test_reply_consistency_flags_title_mismatch(self):
+        lyrics = "[Intro]\n相同的开场白\n相同的第二行"
+        reply = f"**歌名：心灵港湾**\n\n{lyrics}"
+        issues = _reply_consistency_issues(lyrics, "温暖时光", reply)
+        self.assertTrue(any("歌名" in issue for issue in issues))
+
+    def test_generate_blocks_when_tool_lyrics_differ_from_reply(self):
+        reply = (
+            "**歌名：温暖时光**\n\n[Intro]\n阳光洒在窗台\n温暖缓缓入心怀\n\n"
+            "[Verse1]\n全新的第一句\n全新的第二句"
+        )
+        args = {
+            "title": "温暖时光",
+            "style": "pop, 90 BPM",
+            "lyrics": "[Intro]\n月光轻轻洒在窗前\n温暖时光慢慢流淌\n\n[Verse1]\n旧的第一句\n旧的第二句",
+            "cot": "full",
+        }
+        ctx = SimpleNamespace(
+            current_assistant_text=reply,
+            generation_request_id="req-consistency",
+            user_text="新写一首",
+            previous_assistant_text=None,
+            conversation_text="",
+        )
+        with self.assertRaises(ToolError) as caught:
+            _generate(args, ctx)
+        self.assertIn("一致性检查", str(caught.exception))
 
     def test_audit_no_source_keeps_lyrics_unchanged(self):
         ctx = SimpleNamespace(user_text="", previous_assistant_text=None, conversation_text="")
