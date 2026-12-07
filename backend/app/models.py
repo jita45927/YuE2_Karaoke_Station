@@ -71,6 +71,9 @@ class Song(BaseModel):
     updated_at: str
     error: str | None = None
     lyrics_error: str | None = None
+    # 生成中任务的实时进度与阶段，供歌曲列表显示
+    progress: float | None = None
+    status_message: str | None = None
     # 云端已生成但音频下载失败：前端据此提供「重试下载」，不重新生成
     can_retry_download: bool = False
 

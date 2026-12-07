@@ -755,5 +755,17 @@ class AlignerCandidateDiscoveryTests(unittest.TestCase):
         self.assertIsInstance(candidates, list)
 
 
+class ClipTimestampsTests(unittest.TestCase):
+    def test_empty_ranges_returns_empty_list(self) -> None:
+        # faster-whisper 1.2.1 不能接收 None，否则短视频对齐会崩溃
+        self.assertEqual(align_worker.clip_timestamps_arg([]), [])
+
+    def test_ranges_are_joined(self) -> None:
+        self.assertEqual(
+            align_worker.clip_timestamps_arg([(0.0, 30.0), (28.0, 45.0)]),
+            "0.0,30.0,28.0,45.0",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

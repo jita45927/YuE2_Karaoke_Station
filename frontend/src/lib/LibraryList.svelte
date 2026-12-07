@@ -34,7 +34,10 @@
   $: failedCount = $songs.filter((s) => s.status === 'failed').length;
 
   function statusLabel(song: Song, current: boolean, playing: boolean): string {
-    if (song.status === 'generating') return '生成中';
+    if (song.status === 'generating') {
+      const percent = typeof song.progress === 'number' ? ` ${Math.round(song.progress)}%` : '';
+      return `生成中${percent}`;
+    }
     if (song.status === 'unknown') return '提交待核对';
     if (song.status === 'failed') return song.can_retry_download ? '下载失败' : '生成失败';
     // 歌词排队/对齐优先于播放状态，重新计算后能立即看到进度反馈
@@ -300,14 +303,25 @@
             on:click={() => void toggleSongById(song.id)}
             on:contextmenu={(event) => openMenu(event, song)}
           >
-            <span class="song-title">{song.title}</span>
+            <span class="song-main-text">
+              <span class="song-title">{song.title}</span>
+              {#if song.status === 'generating' && typeof song.progress === 'number'}
+                <span class="song-progress" aria-hidden="true">
+                  <span style={`width:${Math.max(2, Math.min(100, song.progress))}%`}></span>
+                </span>
+              {/if}
+            </span>
             <span
               class="song-status"
               class:failed={song.status === 'failed'}
               class:unknown={song.status === 'unknown'}
               class:active={current && $playback.playing}
               class:pulsing={statusPulsing(song)}
-              title={song.status === 'unknown' ? (song.error ?? '提交结果未知，请核对任务状态') : undefined}
+              title={song.status === 'generating'
+                ? (song.status_message ?? '本地生成中')
+                : song.status === 'unknown'
+                  ? (song.error ?? '提交结果未知，请核对任务状态')
+                  : undefined}
             >{statusLabel(song, current, $playback.playing)}</span>
           </button>
           {#if song.can_retry_download}
@@ -702,6 +716,13 @@
     cursor: default;
   }
 
+  .song-main-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
   .song-title {
     min-width: 0;
     overflow: hidden;
@@ -709,6 +730,23 @@
     font-weight: 500;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  .song-progress {
+    display: block;
+    width: 100%;
+    height: 2px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .song-progress > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width 300ms ease;
   }
 
   .song-status {

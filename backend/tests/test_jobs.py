@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,9 @@ from app.job_service import (
     GenerationJobService,
     JobConflictError,
     JobNotFoundError,
+    parse_local_progress,
 )
+from app.assistant_tools import duration_cap
 from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError, UnknownSubmissionError
 from app.settings_store import SettingsStore
@@ -423,6 +426,89 @@ class JobServiceTests(unittest.TestCase):
             with self.assertLogs("app.job_service", level="ERROR"):
                 self.service._worker()
         self.assertGreaterEqual(len(calls), 2)
+
+
+class LocalProgressTests(unittest.TestCase):
+    def test_parse_known_stages(self) -> None:
+        cases = (
+            ("[AR] Score 100/4096", 2.0 + 8.0 * 100 / 4096, "旋律生成"),
+            ("[AR] Semantic 1125/2250", 20.0, "编曲生成"),
+            ("[NAR] Step 8/16", 60.0, "音频生成"),
+            ("[VAE] Tiled decode done: 3 tiles", 98.0, "音频解码完成"),
+            ("[Pipeline] Done: 1 tracks", 99.5, "生成完成，准备取回"),
+        )
+        for line, expected, stage in cases:
+            parsed = parse_local_progress(line)
+            self.assertIsNotNone(parsed)
+            progress, label = parsed
+            self.assertAlmostEqual(progress, expected, places=1)
+            self.assertEqual(label, stage)
+
+    def test_parse_ignores_unrelated_lines(self) -> None:
+        self.assertIsNone(parse_local_progress("[Server] Listening on 127.0.0.1:8087"))
+
+
+class FakeLocalEngine:
+    """只提供日志读取的本地引擎桩，用于测试进度合并。"""
+
+    def __init__(self) -> None:
+        self.text = ""
+
+    def log_size(self) -> int:
+        return len(self.text)
+
+    def read_log_since(self, offset: int) -> tuple[str, int]:
+        return self.text[offset:], len(self.text)
+
+    def models_ready(self) -> bool:
+        return True
+
+
+class LocalProgressMonotonicTests(unittest.TestCase):
+    def test_stage_reset_does_not_move_progress_backwards(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data"
+            settings = SettingsStore(data_dir / "settings.json")
+            engine = FakeLocalEngine()
+            service = GenerationJobService(
+                data_dir, settings, FakeClient(), poll_interval=0, local_engine=engine
+            )
+            try:
+                job = service.create(job_body())
+                engine.text = "[AR] Semantic 2250/2250\n"
+                service._drain_local_log(job)  # 首次只对齐日志游标
+                self.assertNotIn(job.id, service._local_progress)
+
+                engine.text += "[NAR] Step 4/16\n"
+                service._drain_local_log(job)
+                self.assertEqual(service._local_progress[job.id], (45.0, "音频生成"))
+
+                # 引擎在阶段切换时重复输出低百分比的行，进度必须保持 45%
+                engine.text += "[Store] Load NAR\n"
+                service._drain_local_log(job)
+                self.assertEqual(service._local_progress[job.id], (45.0, "加载音频模型"))
+
+                engine.text += "[VAE] Track decode\n"
+                service._drain_local_log(job)
+                self.assertEqual(service._local_progress[job.id], (90.0, "音频解码"))
+            finally:
+                service.close()
+
+
+class DurationCapTests(unittest.TestCase):
+    def test_default_is_300(self) -> None:
+        with patch.dict(os.environ, {"YUE2_TEST_DURATION_SECONDS": ""}):
+            self.assertEqual(duration_cap(), 300.0)
+
+    def test_test_mode_shortens(self) -> None:
+        with patch.dict(os.environ, {"YUE2_TEST_DURATION_SECONDS": "60"}):
+            self.assertEqual(duration_cap(), 60.0)
+
+    def test_clamped_to_valid_range(self) -> None:
+        with patch.dict(os.environ, {"YUE2_TEST_DURATION_SECONDS": "5"}):
+            self.assertEqual(duration_cap(), 15.0)
+        with patch.dict(os.environ, {"YUE2_TEST_DURATION_SECONDS": "999"}):
+            self.assertEqual(duration_cap(), 300.0)
 
 
 if __name__ == "__main__":

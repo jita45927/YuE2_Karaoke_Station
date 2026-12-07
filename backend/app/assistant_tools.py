@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 from collections.abc import Callable
@@ -18,6 +19,16 @@ from app.lrc import parse_lrc, serialize_lrc
 from app.models import CreateGenerationJobRequest, GenerationJob, Song
 from app.runninghub_client import RunningHubError
 from app.assistant_tool_schemas import TOOL_NAMES, TOOL_SCHEMAS
+
+
+def duration_cap() -> float:
+    """生产固定 300 秒；测试模式可用环境变量缩短，便于跑完整真实链路。"""
+    raw = os.environ.get("YUE2_TEST_DURATION_SECONDS", "").strip()
+    try:
+        value = float(raw) if raw else 300.0
+    except ValueError:
+        value = 300.0
+    return max(15.0, min(300.0, value))
 
 
 class ToolError(RuntimeError):
@@ -836,9 +847,8 @@ def _build_generation_payload(
     payload.setdefault("lm_seed", seed)
     payload.setdefault("abc", "")
 
-    # 完整优先：duration_seconds 固定为 300 秒（云端与本机引擎统一按 5 分钟上限提交）。
-    # 歌词唱完引擎会自然收尾；只有上限不够才会硬切，固定 300 秒可避免结尾被截断。
-    payload["duration_seconds"] = 300.0
+    # 完整优先：生产固定 300 秒；测试模式允许用环境变量缩短时长上限。
+    payload["duration_seconds"] = duration_cap()
 
     # 生成前自审：若用户要求沿用某首歌的歌词，强制核对其磁盘上最新 LRC，
     # 传入歌词过旧/未修改时自动改用最新 LRC 歌词。会从 payload 弹出 lyrics_from_song。
@@ -1188,8 +1198,8 @@ def _build_regenerate_overrides(
     elif isinstance(args.get("lyrics"), str) and args["lyrics"].strip():
         # 空字符串代表模型没给新歌词，不能覆盖成空歌词；交给任务服务沿用原歌词
         overrides["lyrics"] = args["lyrics"]
-    # 完整优先：固定用 RunningHub 上限 5 分钟（300 秒），歌词唱完会自然收尾
-    overrides["duration_seconds"] = 300.0
+    # 完整优先：生产固定 300 秒；测试模式允许缩短。
+    overrides["duration_seconds"] = duration_cap()
     if isinstance(overrides.get("lyrics"), str):
         _assert_reply_consistency(overrides["lyrics"], song.title, ctx)
     return song, overrides, audit

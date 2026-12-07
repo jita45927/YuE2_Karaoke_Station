@@ -22,6 +22,9 @@ export interface Song {
   updated_at: ISODateTime;
   error: string | null;
   lyrics_error?: string | null;
+  /** 生成中任务的实时进度百分比与阶段说明 */
+  progress?: number | null;
+  status_message?: string | null;
   /** 已生成但音频取回失败：可只重试下载，不重新生成 */
   can_retry_download?: boolean;
 }

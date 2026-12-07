@@ -33,6 +33,38 @@ _TITLE_VERSION = re.compile(r"\s*[（(](\d+)[)）]\s*$")
 # 引擎日志里的请求 JSON（含歌词）不进入任务日志，避免刷屏和泄露内容
 _ENGINE_LOG_SKIP = re.compile(r'^\s{2,}"|^\[Server\] Job ')
 
+_LOCAL_PROGRESS_STAGES = (
+    (re.compile(r"\[AR\] Score (\d+)/(\d+)"), 2.0, 8.0, "旋律生成"),
+    (re.compile(r"\[AR\] Semantic (\d+)/(\d+)"), 10.0, 20.0, "编曲生成"),
+    (re.compile(r"\[NAR\] Step (\d+)/(\d+)"), 30.0, 60.0, "音频生成"),
+)
+
+
+def parse_local_progress(line: str) -> tuple[float, str] | None:
+    """把本地引擎日志行解析成整体进度百分比与阶段名。"""
+    for pattern, base, span, label in _LOCAL_PROGRESS_STAGES:
+        match = pattern.search(line)
+        if not match:
+            continue
+        current, total = int(match.group(1)), int(match.group(2))
+        ratio = min(1.0, max(0.0, current / total)) if total else 0.0
+        return round(base + span * ratio, 1), label
+    if "[Store] Load LM" in line:
+        return 1.0, "加载语言模型"
+    if "[Store] Load NAR" in line:
+        return 2.0, "加载音频模型"
+    if "[Store] Load VAE" in line:
+        return 3.0, "加载声码器"
+    if "[VAE] Track" in line:
+        return 90.0, "音频解码"
+    if "[VAE] Tiled decode done" in line:
+        return 98.0, "音频解码完成"
+    if "[MP3]" in line:
+        return 99.0, "编码 MP3"
+    if "[Pipeline] Done" in line:
+        return 99.5, "生成完成，准备取回"
+    return None
+
 
 def title_base(title: str) -> str:
     """去掉结尾的版本编号，得到基础歌名。"""
@@ -88,6 +120,7 @@ class GenerationJobService:
         self.archive = MusicArchive(data_dir / "music")
         self.logs = JobLogStore(data_dir / "logs" / "jobs")
         self._engine_log_offsets: dict[str, int] = {}
+        self._local_progress: dict[str, tuple[float, str]] = {}
         self.poll_interval = poll_interval
         self._on_audio_ready = on_audio_ready
         self._lock = threading.RLock()
@@ -350,6 +383,7 @@ class GenerationJobService:
         job.status_message = message
         del self._jobs[job_id]
         self._engine_log_offsets.pop(job_id, None)
+        self._local_progress.pop(job_id, None)
         self.logs.remove(job_id)
         self._save_locked()
         self._condition.notify_all()
@@ -724,10 +758,14 @@ class GenerationJobService:
                 job.id, expected="running", status="cancelled", status_message="本地任务已取消"
             )
         else:
+            progress, stage = self._local_progress.get(
+                job.id, (job.progress, "生成中")
+            )
             self._set_status(
                 job.id,
                 expected="running",
-                status_message="本地 YuE2 生成中",
+                status_message=f"本地 YuE2 生成中 · {stage}",
+                progress=progress,
                 query_failures=0,
             )
 
@@ -750,6 +788,12 @@ class GenerationJobService:
             if not line or line in {"}", "},"}:
                 continue
             lines.append(line)
+            parsed = parse_local_progress(line)
+            if parsed is not None:
+                # 引擎会在阶段切换时重复输出 [Store] Load 等低百分比行，
+                # 进度只允许前进，避免前端进度条在 19% → 2% 之间倒退。
+                previous = self._local_progress.get(job.id, (0.0, ""))[0]
+                self._local_progress[job.id] = (max(previous, parsed[0]), parsed[1])
         if lines:
             self.logs.extend(job.id, lines)
 
@@ -759,6 +803,7 @@ class GenerationJobService:
             job.id,
             expected="running",
             status_message="正在取回本地生成的音频",
+            progress=max(99.0, self._local_progress.get(job.id, (0.0, ""))[0]),
             query_failures=0,
         )
         if current is None:

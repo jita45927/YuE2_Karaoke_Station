@@ -20,6 +20,7 @@ from app.assistant_tools import (
     ToolContext,
     _validation_message,
     build_lyrics_reuse_briefing,
+    duration_cap,
     execute_tool,
     has_explicit_generation_intent,
     is_lyrics_only_request,
@@ -557,13 +558,13 @@ class AssistantService:
             raise AssistantError("提案缺少参数")
         try:
             if ptype == "generate":
-                # 去掉仅在自审阶段使用的字段，避免混入任务请求；时长恒定 300 秒。
+                # 去掉仅在自审阶段使用的字段，避免混入任务请求。
                 payload = {
                     key: value
                     for key, value in params.items()
                     if key != "lyrics_from_song"
                 }
-                payload["duration_seconds"] = 300.0
+                payload["duration_seconds"] = duration_cap()
                 body = CreateGenerationJobRequest.model_validate(payload)
                 job = self.jobs.create(body)
             elif ptype == "regenerate":
@@ -575,7 +576,7 @@ class AssistantService:
                     for key in ("style", "lyrics", "duration_seconds")
                     if key in params
                 }
-                overrides["duration_seconds"] = 300.0
+                overrides["duration_seconds"] = duration_cap()
                 job = self.jobs.regenerate(song_id, overrides)
             else:
                 raise AssistantError(f"不支持的提案类型：{ptype}")
@@ -639,6 +640,18 @@ class AssistantService:
                         "本轮用户只要求歌词草稿：先在回复中输出歌名与完整歌词正文（分行并带标准段落标记）。"
                         "参数齐备时可以在同一轮调用 generate_music 准备提案、展示「开始生成」按钮；"
                         "按钮只是可选确认，不点击就不会提交。不要声称已提交或已生成。"
+                    ),
+                }
+            )
+        test_duration = duration_cap()
+        if test_duration < 300:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"【测试模式】当前真实生成测试的时长上限是 {test_duration:g} 秒。"
+                        f"generate_music / regenerate_song 的 duration_seconds 必须填 {test_duration:g}；"
+                        f"回复中的时长也必须写 {test_duration:g} 秒，不要写 300 秒。"
                     ),
                 }
             )

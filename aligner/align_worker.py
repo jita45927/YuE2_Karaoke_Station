@@ -346,6 +346,11 @@ def _wav_duration(path: Path) -> float:
         return 0.0
 
 
+def clip_timestamps_arg(ranges: list[tuple[float, float]]) -> str | list[float]:
+    """faster-whisper 的 clip_timestamps 参数；无分窗时必须为空列表而非 None。"""
+    return ",".join(f"{begin},{end}" for begin, end in ranges) if ranges else []
+
+
 def _clip_ranges(duration: float) -> list[tuple[float, float]]:
     """把长音频切成有重叠的识别窗口，避免单次解码在后段陷入重复幻觉。"""
     step = TRANSCRIBE_CLIP_SECONDS - TRANSCRIBE_CLIP_OVERLAP_SECONDS
@@ -379,6 +384,9 @@ def transcribe(
     ranges = _clip_ranges(duration) if duration > TRANSCRIBE_CLIP_MIN_SECONDS else []
     if len(ranges) > 1:
         log(f"分窗识别：{len(ranges)} 个窗口（{TRANSCRIBE_CLIP_SECONDS:.0f}s/窗，重叠 {TRANSCRIBE_CLIP_OVERLAP_SECONDS:.0f}s）")
+    # faster-whisper 1.2.1 在 clip_timestamps=None 时会遍历 None 崩溃；
+    # 短视频没有分窗时必须传空列表，让它回退为整段识别。
+    clip_timestamps = clip_timestamps_arg(ranges)
     segments, info = model.transcribe(
         str(vocals),
         language=language,
@@ -388,7 +396,7 @@ def transcribe(
         condition_on_previous_text=False,
         initial_prompt=initial_prompt or None,
         beam_size=5,
-        clip_timestamps=",".join(f"{begin},{end}" for begin, end in ranges) if ranges else None,
+        clip_timestamps=clip_timestamps,
     )
     recognized: list[tuple[str, float, float]] = []
     texts: list[str] = []
