@@ -98,6 +98,14 @@
     settings = { ...settings, generation_engine: engine };
   }
 
+  function deviceLabel(device: string | null | undefined): string {
+    if (!device) return '读取中…';
+    if (device.startsWith('CUDA')) return `CUDA（NVIDIA GPU · ${device}）`;
+    if (device.startsWith('Vulkan')) return `Vulkan（GPU · ${device}）`;
+    if (device === 'CPU') return 'CPU';
+    return device;
+  }
+
   async function save(): Promise<void> {
     if (saving || loading) return;
     errorMessage = '';
@@ -184,7 +192,8 @@
     dialogElement?.focus();
     void load();
     enginePoller = setInterval(() => {
-      if (settings.generation_engine === 'local' && !engineState?.local.models_ready) {
+      // 本地引擎运行后会写入实际后端，需持续刷新才能展示 CUDA/Vulkan
+      if (settings.generation_engine === 'local') {
         void refreshEngineState();
       }
     }, 2000);
@@ -267,6 +276,9 @@
                 <p class="settings-message success" role="status">
                   本地模型已就绪。{engineState.local.running ? '引擎正在运行。' : '首次本地生成时会自动启动引擎。'}
                 </p>
+                {#if engineState.local.running}
+                  <p class="field-hint">当前生成后端：{deviceLabel(engineState.local.device)}</p>
+                {/if}
               {:else}
                 <p class="field-hint">{engineState.local.download?.message || '本地模型尚未下载'}</p>
                 {#if engineState.local.download?.state === 'downloading'}

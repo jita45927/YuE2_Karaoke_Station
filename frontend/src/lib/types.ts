@@ -279,6 +279,8 @@ export interface LocalEngineState {
   installed: boolean;
   running: boolean;
   models_ready: boolean;
+  /** 引擎运行中实际使用的计算后端，如 CUDA0 / Vulkan0 / CPU；未运行时为 null */
+  device?: string | null;
   url: string;
   engine_dir: string | null;
   model_dir: string;

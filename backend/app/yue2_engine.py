@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -24,6 +25,9 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8087
 HEALTH_TIMEOUT = 2
+# 引擎启动时写入 <backend>0 的加载行，取最后一条即为本次进程实际使用的后端
+_BACKEND_LOG = re.compile(r"\[Load\] KV backend: (\S+)")
+_BACKEND_TAIL_BYTES = 256 * 1024
 SUBMIT_TIMEOUT = 60
 QUERY_TIMEOUT = 15
 RESULT_TIMEOUT = 180
@@ -641,12 +645,30 @@ class Yue2Engine:
                 return content
         raise LocalEngineError("本地引擎结果中没有音频")
 
+    def current_device(self) -> str | None:
+        """从引擎日志尾部读取本次进程实际使用的计算后端（如 CUDA0/Vulkan0/CPU）。"""
+        path = self.log_path
+        if path is None:
+            return None
+        try:
+            with path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(max(0, size - _BACKEND_TAIL_BYTES))
+                tail = handle.read().decode("utf-8", errors="ignore")
+        except OSError:
+            return None
+        matches = list(_BACKEND_LOG.finditer(tail))
+        return matches[-1].group(1) if matches else None
+
     def snapshot(self, downloader: ModelDownloader | None = None) -> dict:
         running = self.is_available()
         return {
             "installed": self.installed,
             "running": running,
             "models_ready": self.models_ready(),
+            # 未运行时没有可信的“当前后端”，避免展示上一次进程的旧值
+            "device": self.current_device() if running else None,
             "url": self.base_url,
             "engine_dir": str(self.engine_dir) if self.engine_dir else None,
             "model_dir": str(self.model_dir),

@@ -247,3 +247,27 @@ class LocalJobServiceTests(unittest.TestCase):
         cancelled = self.service.cancel(job.id)
         self.assertEqual(cancelled.status, "cancelled")
         self.assertEqual(self.local.cancel_calls, 1)
+
+
+class CurrentDeviceTests(unittest.TestCase):
+    def test_reads_last_backend_line(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            log = root / "engine.log"
+            log.write_text(
+                "[Load] KV backend: Vulkan0 (CPU threads: 6)\n"
+                "[Load] KV backend: CUDA0 (CPU threads: 6)\n",
+                encoding="utf-8",
+            )
+            engine = Yue2Engine(root / "models", log_path=log)
+            self.assertEqual(engine.current_device(), "CUDA0")
+
+    def test_missing_log_or_backend_line_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            engine = Yue2Engine(root / "models", log_path=root / "missing.log")
+            self.assertIsNone(engine.current_device())
+            log = root / "engine.log"
+            log.write_text("[Server] Listening on 127.0.0.1:8087\n", encoding="utf-8")
+            engine = Yue2Engine(root / "models", log_path=log)
+            self.assertIsNone(engine.current_device())
