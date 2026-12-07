@@ -19,6 +19,7 @@ from app.assistant_tools import (
     TOOL_SCHEMAS,
     ToolContext,
     _validation_message,
+    build_lyrics_reuse_briefing,
     execute_tool,
     has_explicit_generation_intent,
     is_lyrics_only_request,
@@ -100,7 +101,8 @@ PROMPT_PRE_SUBMIT_AUDIT = """【提交前强制自审】
 3. duration_seconds 一律强制为 300，不论你传什么值。
 4. 如果 lyrics_from_song 指定的歌找不到或读不到 LRC，提案会被拦下并报错，此时先 get_song_lrc 核对，不要换一份旧歌词出提案。
 5. 没有引用来源歌曲时，audit 会注明“按传入歌词生成”，此时你传入的 lyrics 必须就是和用户最后确认的那一版，不得复用历史对话里的旧歌词。
-6. 每次调用 generate_music / regenerate_song 都必须重新填写本轮歌词；工具参数里的歌名和歌词正文必须与本轮回复中展示的完全一致，禁止复制上一轮提案参数。用户指出“歌词不对 / 不要用上次的歌词 / 重新写”时，不得把旧 LRC 当作来源；只有用户明确要求沿用某首歌的歌词时才填 lyrics_from_song。"""
+6. 每次调用 generate_music / regenerate_song 都必须重新填写本轮歌词；工具参数里的歌名和歌词正文必须与本轮回复中展示的完全一致，禁止复制上一轮提案参数。用户指出“歌词不对 / 不要用上次的歌词 / 重新写”时，不得把旧 LRC 当作来源；只有用户明确要求沿用某首歌的歌词时才填 lyrics_from_song。
+7. 如果上下文出现【LRC 歌词重建材料】，必须自行对照“原提交歌词（带段落标记）”和“最新 LRC 正文”：保留原段落标记与顺序，用最新 LRC 正文替换对应段落里的歌词行，合并成完整歌词后再传给 regenerate_song；不要只传 LRC 正文，也不要把段落标记丢掉。"""
 
 PROMPT_LYRICS_TERMS = """【歌词用词约定】（仅在用户已指定某首已生成歌曲时生效）
 前提：用户通过歌名、歌曲 ID 或引用指定了曲库里某一首**已经生成完成**的歌曲。此时按以下含义理解用户对歌词的说法：
@@ -527,6 +529,10 @@ class AssistantService:
         jobs_context = self._recent_jobs_context()
         if jobs_context:
             messages.append({"role": "system", "content": jobs_context})
+        # 沿用某首歌最新 LRC 时，把“旧提交歌词（带段落标记）+ 最新 LRC 正文”交给模型自行合并
+        lyrics_reuse_briefing = build_lyrics_reuse_briefing(ctx)
+        if lyrics_reuse_briefing:
+            messages.append({"role": "system", "content": lyrics_reuse_briefing})
         if prepared.lyrics_only:
             messages.append(
                 {

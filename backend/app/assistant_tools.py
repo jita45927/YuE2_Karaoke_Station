@@ -398,6 +398,110 @@ def _read_source_lrc_body(ctx: ToolContext, song: Song) -> list[str]:
     return body
 
 
+def _source_job_lyrics(ctx: ToolContext, song: Song) -> str:
+    """读取某首歌最近一次生成任务提交的原始歌词（通常带段落标记）。"""
+    try:
+        jobs = [job for job in ctx.jobs.list() if job.song_id == song.id]
+        if not jobs:
+            return ""
+        latest = max(jobs, key=lambda job: job.created_at)
+        return str(latest.request.lyrics or "")
+    except Exception:
+        return ""
+
+
+def _structured_section_template(text: str) -> list[tuple[str, int]]:
+    """保留原始段落标签与每段正文行数，供 LRC 复用重建结构。"""
+    template: list[list[Any]] = []
+    current: list[Any] | None = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        marker = _SECTION_LINE.fullmatch(line)
+        if marker:
+            key = _section_key(marker.group(1))
+            if key in _ALLOWED_SECTIONS:
+                current = [marker.group(1).strip(), 0]
+                template.append(current)
+            else:
+                current = None
+            continue
+        if current is None:
+            continue
+        if _normalize_lyric_line(line):
+            current[1] += 1
+    return [(str(label), int(count)) for label, count in template if count > 0]
+
+
+def _rebuild_lyrics_from_template(
+    template: list[tuple[str, int]], body: list[str]
+) -> str:
+    """用旧提交歌词的段落结构承载最新 LRC 正文；行数不一致时按段落比例分配。"""
+    total = sum(count for _, count in template)
+    if not template or total <= 0 or not body:
+        return ""
+    counts = [count for _, count in template]
+    if total != len(body):
+        counts = []
+        remaining = len(body)
+        sections = len(template)
+        for index, (_, count) in enumerate(template):
+            left = sections - index - 1
+            if index == sections - 1:
+                allocated = remaining
+            else:
+                allocated = max(1, round(count / total * len(body)))
+                allocated = min(allocated, max(0, remaining - left))
+            counts.append(allocated)
+            remaining -= allocated
+        if remaining > 0 and counts:
+            largest = max(range(len(counts)), key=lambda i: counts[i])
+            counts[largest] += remaining
+    out: list[str] = []
+    position = 0
+    for (label, _), count in zip(template, counts):
+        if count <= 0:
+            continue
+        out.append(f"[{label}]")
+        out.extend(body[position : position + count])
+        position += count
+        out.append("")
+    if position < len(body):
+        out.extend(body[position:])
+    return "\n".join(out).strip()
+
+
+def build_lyrics_reuse_briefing(ctx: ToolContext) -> str | None:
+    """把“旧提交歌词（带标记）+ 最新 LRC 正文”注入上下文，让模型自行合并结构。"""
+    try:
+        query = _detect_source_song_query(ctx)
+        if not query:
+            return None
+        song = _find_song(query, _song_rows(ctx))
+        old_lyrics = _source_job_lyrics(ctx, song)
+        if not _parse_lyric_sections(old_lyrics, stop_at_prose=False):
+            return None
+        body = _read_source_lrc_body(ctx, song)
+    except Exception:
+        return None
+    old_text = old_lyrics.strip()
+    body_text = "\n".join(body)
+    if len(old_text) > 4000:
+        old_text = old_text[:4000] + "\n…（已截断）"
+    if len(body_text) > 4000:
+        body_text = body_text[:4000] + "\n…（已截断）"
+    return (
+        "【LRC 歌词重建材料（必须自行对照）】\n"
+        f"用户要求沿用《{song.title}》的最新 LRC。LRC 只有时间戳，没有段落标记；"
+        "直接提交 LRC 正文会丢失主歌/副歌结构。\n"
+        "请对照下面两份材料：保留原提交歌词的段落标记与顺序，"
+        "用最新 LRC 正文替换对应段落里的歌词行，合并成完整歌词后，"
+        "再把合并结果放进 regenerate_song 的 lyrics 参数"
+        "（同时传 lyrics_from_song 或歌曲 ID）。不要只传 LRC 正文。\n\n"
+        f"原提交歌词（带段落标记）：\n{old_text}\n\n"
+        f"最新 LRC 正文（按时间顺序，共 {len(body)} 行）：\n{body_text}"
+    )
+
+
 def _source_intent_clause(text: str) -> str | None:
     """返回第一个“明确要求沿用歌词”的分句；带否定的分句直接跳过。"""
     for clause in _CLAUSE_SPLIT.split(text or ""):
@@ -476,6 +580,7 @@ def _audit_lyrics_payload(
         "submitted_line_count": 0,
         "body_matched": None,
         "lyrics_corrected": False,
+        "sections_rebuilt": None,
         "duration_enforced": True,
         "issues": [],
         "note": "",
@@ -517,10 +622,31 @@ def _audit_lyrics_payload(
         return audit, current_lyrics
 
     submitted_body = _body_lines_of(current_lyrics)
+    submitted_has_sections = bool(
+        _parse_lyric_sections(current_lyrics, stop_at_prose=False)
+    )
+    old_lyrics = _source_job_lyrics(ctx, source_song)
+    section_template = _structured_section_template(old_lyrics)
     audit["source_line_count"] = len(source_body)
     audit["submitted_line_count"] = len(submitted_body)
     if submitted_body == source_body:
         audit["body_matched"] = True
+        if submitted_has_sections:
+            audit["sections_rebuilt"] = "llm"
+            audit["note"] = (
+                f"歌词正文与《{source_song.title}》最新 LRC 一致（{len(source_body)} 行），"
+                "且保留了段落结构，自审通过"
+            )
+            return audit, current_lyrics
+        if section_template:
+            rebuilt = _rebuild_lyrics_from_template(section_template, source_body)
+            if rebuilt:
+                audit["sections_rebuilt"] = "fallback"
+                audit["note"] = (
+                    f"歌词正文与《{source_song.title}》最新 LRC 一致（{len(source_body)} 行），"
+                    "并按原曲段落结构补回了段落标记"
+                )
+                return audit, rebuilt
         audit["note"] = (
             f"歌词正文与《{source_song.title}》最新 LRC 一致（{len(source_body)} 行），自审通过"
         )
@@ -529,14 +655,26 @@ def _audit_lyrics_payload(
     corrected = _rebuild_lyrics_with_source_body(current_lyrics, source_body)
     audit["body_matched"] = False
     audit["lyrics_corrected"] = True
+    if submitted_has_sections:
+        audit["sections_rebuilt"] = "llm"
+    elif section_template:
+        rebuilt = _rebuild_lyrics_from_template(section_template, source_body)
+        if rebuilt:
+            corrected = rebuilt
+            audit["sections_rebuilt"] = "fallback"
     audit["issues"].append(
         f"传入歌词正文（{len(submitted_body)} 行）与《{source_song.title}》最新 LRC"
         f"（{len(source_body)} 行）不一致，已自动改用 LRC 中的最新歌词"
     )
-    audit["note"] = (
+    note = (
         f"检测到传入歌词与《{source_song.title}》最新 LRC 不一致，"
         f"已自动校正为最新 LRC 歌词（{len(source_body)} 行）后再生成"
     )
+    if audit["sections_rebuilt"] == "llm":
+        note += "，并保留了你传入的段落标记"
+    elif audit["sections_rebuilt"] == "fallback":
+        note += "，并按原曲段落结构补回了段落标记"
+    audit["note"] = note
     return audit, corrected
 
 

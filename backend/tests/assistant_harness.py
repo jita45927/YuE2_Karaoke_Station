@@ -291,9 +291,10 @@ class AssistantHarness:
                 "results": [{"nodeId": "41", "url": "https://cdn.myqcloud.com/a.mp3"}],
             }
         )
-        job = self.jobs.create(
-            job_body(title=title, request_id=f"{scenario_id}-seed-{index}")
-        )
+        job_kwargs = {"title": title, "request_id": f"{scenario_id}-seed-{index}"}
+        if isinstance(spec.get("lyrics"), str) and spec["lyrics"].strip():
+            job_kwargs["lyrics"] = spec["lyrics"]
+        job = self.jobs.create(job_body(**job_kwargs))
         self.jobs.run_once()  # queued -> running
         self.jobs.run_once()  # running -> succeeded + 归档
         current = self.jobs.get(job.id)
