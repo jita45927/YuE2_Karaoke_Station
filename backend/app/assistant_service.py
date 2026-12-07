@@ -66,10 +66,10 @@ PROMPT_TOOL_CONTRACT = """【工具契约】
 可用工具与使用方式：
 - generate_music：准备新的生成提案并展示「开始生成」按钮（不提交、不扣费）；参数齐全时就调用，参数不全先补齐或追问。用户要求“用曲库里某首歌（尤其是手动改过 LRC 的版本）的歌词来生成”时，必须把那首歌的歌名或歌曲 ID 填进 lyrics_from_song；系统会读取它磁盘上当前最新的 LRC 去掉时间戳，强制校验 lyrics 正文一致，不一致会自动改用最新 LRC 歌词，不要绕过这个校验自己默写旧歌词。
 - regenerate_song：准备重做曲库里已有歌曲的提案并展示「开始生成」按钮（不提交、不扣费），新版本会自动加编号；用户点击按钮后才登记，新版本生成完成后作为独立歌曲出现在曲库，不能谎称覆盖了原歌；本轮确认了新歌词/风格/时长时，必须通过 lyrics/style/duration_seconds 传入，不能沿用旧参数；若要沿用另一首歌当前最新 LRC 的歌词重做，把那首歌填进 lyrics_from_song；重新生成同样会产生费用。
-- get_status：问进度或失败原因先 get_status（可传歌名），按返回的 diagnosis.stage 说明问题出在提交、云端生成、查询、下载还是结果解析，并按 next_actions 给出具体应对，不要只说“失败了”。
+- get_status：问进度或失败原因先 get_status（可传歌名），按返回的 diagnosis.stage 说明问题出在提交、云端生成、查询、下载还是结果解析，并按 next_actions 给出具体应对，不要只说“失败了”。用户问任务号、进度、是否提交成功，或声称自己已经点过按钮时，只查真实状态并如实回答；不要顺手生成新提案，除非用户明确说“重新生成/来一版/再出一版”。用户让你帮忙点按钮/代提交时，只说明你无法代点、必须由用户自己点，不要顺手出新提案。
 - cancel_generation：取消任务用 cancel_generation。
-- play_song：播放用 play_song；播放工具只发送事件，实际播放结果以播放器为准。
-- stop_playback：停止用 stop_playback。
+- play_song：播放用 play_song；播放工具只发送事件，实际播放结果以播放器为准。用户要求播放时必须调用 play_song，不得只口头说已发送播放事件。
+- stop_playback：停止用 stop_playback。用户要求停止时必须调用 stop_playback，不得只口头说已停止或已发送停止事件。
 - get_song_info：歌曲信息用 get_song_info（带 generation 字段显示最近任务）。
 - retry_lyrics_alignment：歌词对齐失败，或用户要求重新计算/重新对齐某首歌的歌词时，用 retry_lyrics_alignment（song 传歌名、歌曲 ID 或第几首）；它只重跑本地对齐，不提交生成任务、不产生费用，但执行中不能说已完成，要按返回的真实状态回答。
 - get_song_lrc / update_song_lrc：查看或修改当前歌词（LRC）时，先 get_song_lrc（默认 source=current）读取原文，再按用户要求用 update_song_lrc 写回，不要捏造未提供的时间戳；用户说“原歌词/原始歌词/旧歌词”时，用 get_song_lrc 的 source=original 读取生成时的原始歌词正文（无时间戳）。
@@ -171,8 +171,30 @@ CORRECTION_TEXT = (
     "生成提案展示后，需要用户点击对话里的「开始生成」按钮才会真正提交；"
     "如需调整参数，直接告诉我即可。）"
 )
+SECTION_WARNING_TEXT = (
+    "\n\n注意：这版 LRC 只有时间戳、没有段落标记，原任务歌词里也没有可复用的段落结构；"
+    "生成时可能偏短或提前收尾。建议先补 [Verse]/[Chorus] 等段落标记再生成。"
+)
 
 _HISTORY_QUERY = re.compile(r"上次|之前|历史|上一版|那个任务号|上回|以前|早前|先前|刚才那个任务")
+_SUBMISSION_QUERY = re.compile(
+    r"(?:是否|有没有|查一下|确认一下|查查|确认下)"
+    r"[^。！？!?\n]{0,10}(?:提交|登记|任务)"
+)
+_CLAIM_EXEMPT = re.compile(
+    r"来自别的应用|来自其它应用|你看错|看错了|不是我|不是来自我|不是来自|"
+    r"系统提示|系统说|其他应用"
+)
+
+
+def _detect_operation_tool(text: str) -> str | None:
+    if re.search(r"停止生成|取消生成|取消任务|别生成了|停掉任务", text):
+        return "cancel_generation"
+    if re.search(r"停止播放|别放|暂停播放|停一下|别放了|先停", text):
+        return "stop_playback"
+    if re.search(r"播放|放一下|放来听|听听", text):
+        return "play_song"
+    return None
 _SUBMISSION_CLAIM = re.compile(
     r"已(?:经)?(?:重新|再次)?(?:提交|登记|创建(?:了)?任务)"
     r"|提交上了"
@@ -400,6 +422,19 @@ class AssistantService:
             previous_assistant_text=previous_assistant_text,
         )
 
+    def _has_real_job_for_text(self, text: str) -> bool:
+        """用户提到的歌名若对应真实任务，允许如实描述已提交/生成中，不做虚假提交更正。"""
+        try:
+            songs = {song.id: song for song in self.library.list()}
+            for job in self.jobs.list():
+                song = songs.get(job.song_id)
+                title = song.title if song is not None else job.request.title
+                if title and title in (text or ""):
+                    return True
+        except Exception:
+            return False
+        return False
+
     def _recent_jobs_context(self) -> str:
         try:
             jobs = sorted(
@@ -552,6 +587,10 @@ class AssistantService:
         generation_permission_rejected = False
         nudged_explicit_generation = False
         submission_recorded = False
+        section_warning_needed = False
+        operation_tool = _detect_operation_tool(prepared.user_text)
+        operation_nudged = False
+        operation_called = False
         text_after_last_tool = False
         total_tool_calls = 0
 
@@ -637,6 +676,19 @@ class AssistantService:
                             }
                         )
                         continue
+                    if operation_tool and not operation_called and not operation_nudged:
+                        operation_nudged = True
+                        messages.append({"role": "assistant", "content": text})
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    f"用户本轮明确要求操作播放器/任务，必须调用 {operation_tool} 完成，"
+                                    "不能只口头说已发送或已停止。现在调用工具，然后再简短回复。"
+                                ),
+                            }
+                        )
+                        continue
                     break
 
                 messages.append(
@@ -679,6 +731,8 @@ class AssistantService:
                     arguments = str(call.get("arguments") or "{}")
                     if name in {"generate_music", "regenerate_song"}:
                         generation_attempted = True
+                    if operation_tool and name == operation_tool:
+                        operation_called = True
                     yield {
                         "type": "tool.start",
                         "tool_call_id": call_id,
@@ -697,6 +751,14 @@ class AssistantService:
                         ok, result = execute_tool(name, arguments, ctx)
                         if ok:
                             tool_cache[cache_key] = (ok, copy.deepcopy(result))
+                    if ok and name in {"generate_music", "regenerate_song"}:
+                        audit = result.get("audit") or {}
+                        if (
+                            audit.get("checked")
+                            and audit.get("source_song")
+                            and not audit.get("sections_rebuilt")
+                        ):
+                            section_warning_needed = True
                     while pending_events:
                         yield pending_events.pop(0)
                     if ok:
@@ -788,9 +850,18 @@ class AssistantService:
         if (
             not submission_recorded
             and not _HISTORY_QUERY.search(prepared.user_text)
+            and not _SUBMISSION_QUERY.search("".join(response_parts))
+            and not _CLAIM_EXEMPT.search("".join(response_parts))
+            and not self._has_real_job_for_text(prepared.user_text)
             and _has_submission_claim("".join(response_parts))
         ):
             yield from emit_text(CORRECTION_TEXT)
+
+        # LRC 无旧结构可复用且未重建时，必须把风险明确写到前端文本里
+        if section_warning_needed and not any(
+            token in "".join(response_parts) for token in ("段落", "标记", "偏短")
+        ):
+            yield from emit_text(SECTION_WARNING_TEXT)
 
         content = "".join(response_parts).strip()
         if content or tool_records:

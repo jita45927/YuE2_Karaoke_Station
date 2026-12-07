@@ -650,6 +650,8 @@ def _audit_lyrics_payload(
         audit["note"] = (
             f"歌词正文与《{source_song.title}》最新 LRC 一致（{len(source_body)} 行），自审通过"
         )
+        if not section_template:
+            audit["note"] += "；原任务歌词没有段落标记，无法补回主歌/副歌结构，这版可能偏短"
         return audit, current_lyrics
 
     corrected = _rebuild_lyrics_with_source_body(current_lyrics, source_body)
@@ -674,6 +676,8 @@ def _audit_lyrics_payload(
         note += "，并保留了你传入的段落标记"
     elif audit["sections_rebuilt"] == "fallback":
         note += "，并按原曲段落结构补回了段落标记"
+    else:
+        note += "；原任务歌词没有段落标记，无法补回主歌/副歌结构，这版可能偏短"
     audit["note"] = note
     return audit, corrected
 
