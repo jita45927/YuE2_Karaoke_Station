@@ -1509,5 +1509,53 @@ class OpenAIStreamingTests(unittest.TestCase):
         self.assertEqual(len(opener.requests), 1)
 
 
+class ProposalHistoryTests(unittest.TestCase):
+    @staticmethod
+    def _messages(*, submitted: bool = False, follow_up: str = "副歌再多一点，继续改") -> list[dict]:
+        tool = {
+            "tool": "generate_music",
+            "status": "complete",
+            "proposal": {
+                "type": "generate",
+                "params": {
+                    "title": "夜路",
+                    "style": "dream pop",
+                    "lyrics": "[Verse]\n第一句\n[Chorus]\n第二句",
+                    "duration_seconds": 300,
+                },
+            },
+        }
+        if submitted:
+            tool["job_id"] = "job-1"
+        return [
+            {"role": "user", "content": "来一首《夜路》"},
+            {"role": "assistant", "content": "提案好了", "tools": [tool]},
+            {"role": "user", "content": follow_up},
+        ]
+
+    def test_history_injects_last_unsubmitted_proposal(self) -> None:
+        history = AssistantService._budgeted_history(
+            self._messages(), 2
+        )
+        joined = "\n".join(item["content"] for item in history)
+        self.assertIn("上一版未提交提案", joined)
+        self.assertIn("夜路", joined)
+        self.assertIn("[Verse]", joined)
+
+    def test_history_skips_submitted_proposal(self) -> None:
+        history = AssistantService._budgeted_history(
+            self._messages(submitted=True), 2
+        )
+        joined = "\n".join(item["content"] for item in history)
+        self.assertNotIn("上一版未提交提案", joined)
+
+    def test_history_skips_without_proposal_reference(self) -> None:
+        history = AssistantService._budgeted_history(
+            self._messages(follow_up="来一首完全不同主题的新歌"), 2
+        )
+        joined = "\n".join(item["content"] for item in history)
+        self.assertNotIn("上一版未提交提案", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

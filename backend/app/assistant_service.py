@@ -102,7 +102,8 @@ PROMPT_PRE_SUBMIT_AUDIT = """【提交前强制自审】
 4. 如果 lyrics_from_song 指定的歌找不到或读不到 LRC，提案会被拦下并报错，此时先 get_song_lrc 核对，不要换一份旧歌词出提案。
 5. 没有引用来源歌曲时，audit 会注明“按传入歌词生成”，此时你传入的 lyrics 必须就是和用户最后确认的那一版，不得复用历史对话里的旧歌词。
 6. 每次调用 generate_music / regenerate_song 都必须重新填写本轮歌词；工具参数里的歌名和歌词正文必须与本轮回复中展示的完全一致，禁止复制上一轮提案参数。用户指出“歌词不对 / 不要用上次的歌词 / 重新写”时，不得把旧 LRC 当作来源；只有用户明确要求沿用某首歌的歌词时才填 lyrics_from_song。
-7. 如果上下文出现【LRC 歌词重建材料】，必须自行对照“原提交歌词（带段落标记）”和“最新 LRC 正文”：保留原段落标记与顺序，用最新 LRC 正文替换对应段落里的歌词行，合并成完整歌词后再传给 regenerate_song；不要只传 LRC 正文，也不要把段落标记丢掉。"""
+7. 如果上下文出现【LRC 歌词重建材料】，必须自行对照“原提交歌词（带段落标记）”和“最新 LRC 正文”：保留原段落标记与顺序，用最新 LRC 正文替换对应段落里的歌词行，合并成完整歌词后再传给 regenerate_song；不要只传 LRC 正文，也不要把段落标记丢掉。
+8. 如果上下文出现【上一版未提交提案】，用户说“继续改/加长/缩短/换风格/再加一段/这版再改改”时，必须以这版参数为基线直接修改并重新出提案，不要要求用户重新提供歌词；这版仍未提交，不要称它已提交。"""
 
 PROMPT_LYRICS_TERMS = """【歌词用词约定】（仅在用户已指定某首已生成歌曲时生效）
 前提：用户通过歌名、歌曲 ID 或引用指定了曲库里某一首**已经生成完成**的歌曲。此时按以下含义理解用户对歌词的说法：
@@ -256,6 +257,56 @@ def _summarize_history(entries: list[dict]) -> str:
     return text
 
 
+_PROPOSAL_REFERENCE = re.compile(
+    r"刚才|上一版|上一条|这版|这个版本|继续|接着|改一下|加长|缩短|换风格|再加|再多|重做这版|基于这版"
+)
+
+
+def _latest_unsubmitted_proposal(entries: list[dict]) -> dict | None:
+    """取最近一条尚未提交的提案参数，用于“继续改刚才那版”。"""
+    for entry in reversed(entries):
+        if entry.get("role") != "assistant":
+            continue
+        tools = entry.get("tools")
+        if not isinstance(tools, list):
+            continue
+        for tool in reversed(tools):
+            if not isinstance(tool, dict) or tool.get("job_id"):
+                continue
+            proposal = tool.get("proposal")
+            if isinstance(proposal, dict):
+                return proposal
+    return None
+
+
+def _format_proposal_context(proposal: dict) -> str:
+    params = proposal.get("params")
+    if not isinstance(params, dict):
+        params = proposal
+    lyrics = str(params.get("lyrics") or "")
+    if len(lyrics) > 4000:
+        lyrics = lyrics[:4000] + "\n…（歌词已截断）"
+    lines = ["【上一版未提交提案（仅提案，未真正提交）】"]
+    for label, key in (
+        ("类型", "type"),
+        ("歌名", "title"),
+        ("风格", "style"),
+        ("时长秒", "duration_seconds"),
+        ("种子", "seed"),
+    ):
+        value = params.get(key) if key != "type" else proposal.get("type")
+        if value not in (None, ""):
+            lines.append(f"{label}：{value}")
+    if lyrics:
+        lines.append("歌词：")
+        lines.append(lyrics)
+    lines.append(
+        "用户若要求继续改/加长/缩短/换风格，请以这版参数为基线直接修改，"
+        "不要要求用户重新提供歌词；这版仍未提交，不要称它已提交。"
+    )
+    return "\n".join(lines)
+
+
 class AssistantError(RuntimeError):
     pass
 
@@ -354,22 +405,34 @@ class AssistantService:
         entries = AssistantService._history_entries(messages, current_index)
         total = sum(len(entry["content"]) for entry in entries)
         if total <= MAX_HISTORY_CHARS:
-            return [{"role": entry["role"], "content": entry["content"]} for entry in entries]
-        kept: list[dict] = []
-        used = 0
-        split = len(entries)
-        for index in range(len(entries) - 1, -1, -1):
-            length = len(entries[index]["content"])
-            if used + length > MAX_HISTORY_CHARS:
-                break
-            used += length
-            split = index
-            kept.insert(0, entries[index])
-        summary = _summarize_history(entries[:split])
-        while kept and len(summary) + sum(len(entry["content"]) for entry in kept) > MAX_HISTORY_CHARS:
-            kept.pop(0)
-        history = [{"role": "system", "content": summary}] if summary else []
-        history.extend({"role": entry["role"], "content": entry["content"]} for entry in kept)
+            history = [
+                {"role": entry["role"], "content": entry["content"]} for entry in entries
+            ]
+        else:
+            kept: list[dict] = []
+            used = 0
+            split = len(entries)
+            for index in range(len(entries) - 1, -1, -1):
+                length = len(entries[index]["content"])
+                if used + length > MAX_HISTORY_CHARS:
+                    break
+                used += length
+                split = index
+                kept.insert(0, entries[index])
+            summary = _summarize_history(entries[:split])
+            while kept and len(summary) + sum(len(entry["content"]) for entry in kept) > MAX_HISTORY_CHARS:
+                kept.pop(0)
+            history = [{"role": "system", "content": summary}] if summary else []
+            history.extend({"role": entry["role"], "content": entry["content"]} for entry in kept)
+        current_text = ""
+        if 0 <= current_index < len(messages) and isinstance(messages[current_index], dict):
+            current_text = str(messages[current_index].get("content") or "")
+        if _PROPOSAL_REFERENCE.search(current_text):
+            proposal = _latest_unsubmitted_proposal(entries)
+            if proposal is not None:
+                history.append(
+                    {"role": "system", "content": _format_proposal_context(proposal)}
+                )
         return history
 
     def prepare(self, body: AssistantChatRequest) -> PreparedChat:
