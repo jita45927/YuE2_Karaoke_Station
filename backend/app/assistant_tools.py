@@ -564,8 +564,32 @@ _PROSE_LINE = re.compile(
     r"提案|按钮|尚未提交|点击|核对|调整|重新生成|包含完整|为你生成"
 )
 # 歌名后面可能跟 “｜76 BPM …” 这类元信息，遇到分隔符即截断，避免把风格当歌名
-_REPLY_TITLE = re.compile(r"歌名\s*[:：]\s*《?([^》\n*（(|｜,，;；、]{1,60})")
+_REPLY_TITLE = re.compile(r"歌名\s*[:：]\s*《?([^》\n*｜|;；、]{1,60})")
+_REPLY_TITLE_META = (
+    "｜", "|", ";", "；", "、",
+    "，风格", ", 风格", "，曲风", ", 曲风",
+    "，BPM", ", BPM", "，时长", ", 时长",
+)
 _COMPARE_STRIP = re.compile(r"[\s，。！？、,.!?;；:：\"'“”‘’（）()《》\[\]【】…—\-]")
+
+
+def _clean_reply_title(raw: str) -> str:
+    text = (raw or "").strip()
+    for marker in _REPLY_TITLE_META:
+        if marker in text:
+            text = text.split(marker, 1)[0].strip()
+    return text
+
+
+def _titles_match(left: str, right: str) -> bool:
+    """歌名容错匹配：允许版本后缀/括号说明，但完全不同仍判失败。"""
+    a, b = _compare_key(left), _compare_key(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    # 短标题不做包含匹配，避免“雨/雨夜”这类误放行
+    return min(len(a), len(b)) >= 4 and (a in b or b in a)
 
 
 def _compare_key(text: str) -> str:
@@ -610,8 +634,9 @@ def _parse_lyric_sections(text: str, *, stop_at_prose: bool) -> list[tuple[str, 
 def _reply_consistency_issues(lyrics: str, title: str, reply: str) -> list[str]:
     """比对本轮回复中展示的歌名/歌词与工具参数，返回不一致项。"""
     issues: list[str] = []
-    reply_titles = [item.strip() for item in _REPLY_TITLE.findall(reply or "") if item.strip()]
-    if reply_titles and _compare_key(title) not in {_compare_key(item) for item in reply_titles}:
+    reply_titles = [_clean_reply_title(item) for item in _REPLY_TITLE.findall(reply or "")]
+    reply_titles = [item for item in reply_titles if item]
+    if reply_titles and not any(_titles_match(title, item) for item in reply_titles):
         issues.append(f"回复歌名《{reply_titles[-1]}》与提案歌名《{title}》不一致")
 
     reply_sections = _parse_lyric_sections(reply, stop_at_prose=True)
@@ -1028,9 +1053,28 @@ def _build_regenerate_overrides(
     return song, overrides, audit
 
 
+def _guard_ambiguous_song_reference(ctx: ToolContext) -> None:
+    """用户只给了歧义歌名时，禁止模型替用户选默认版本直接出提案。"""
+    text = ctx.user_text or ""
+    if re.search(r"歌曲\s*ID|第\s*\d+\s*首", text, re.I):
+        return
+    titles = re.findall(r"《([^》]{1,60})》", text)
+    if len(titles) != 1:
+        return
+    try:
+        _find_song(titles[0], _song_rows(ctx))
+    except ToolError as exc:
+        if "多首" in str(exc):
+            raise ToolError(
+                "用户给的歌名有歧义，必须先问清要重做哪一首，不能替用户选默认版本。"
+                + str(exc)
+            ) from exc
+
+
 def _regenerate(args: dict, ctx: ToolContext) -> dict:
     # 无论用户有没有明确生成指令，都不做“提交”动作；参数齐全就直接出重做提案、展示按钮。
     # 按钮本身就是用户确认，未点击不会提交、不会扣费，因此这里不再用规则硬拦。
+    _guard_ambiguous_song_reference(ctx)
     song, overrides, audit = _build_regenerate_overrides(args, ctx)
     # 没有显式覆盖歌词/风格时，重做会沿用源歌曲最近一次任务的歌词与风格；
     # 提案卡片必须展示这份真实沿用值，不能显示空风格或 0 行歌词。
