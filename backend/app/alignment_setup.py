@@ -24,11 +24,15 @@ PYTHON_URLS = (
 )
 PYPI_URLS = (
     "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "https://mirrors.aliyun.com/pypi/simple",
     "https://pypi.org/simple",
 )
+# Windows 的 PyPI 版 torch 即 CPU 构建，可直接从国内 PyPI 镜像安装，
+# 避免官方 PyTorch 索引把依赖指向 files.pythonhosted.org 导致超时
 TORCH_URLS = (
-    "https://mirrors.aliyun.com/pytorch-wheels/cpu",
-    "https://download.pytorch.org/whl/cpu",
+    "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "https://mirrors.aliyun.com/pypi/simple",
+    "https://pypi.org/simple",
 )
 HF_ENDPOINTS = (
     "https://hf-mirror.com",
@@ -381,42 +385,32 @@ class AlignmentSetupService:
         )
 
     def _install_dependencies(self, interpreter: str) -> None:
+        def command(*packages: str, index: str) -> list[str]:
+            # torch 体积大，放宽单次读取超时并增加重试，避免慢网络中途失败
+            return [
+                interpreter,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "--no-input",
+                "--timeout",
+                "120",
+                "--retries",
+                "5",
+                *packages,
+                "--index-url",
+                index,
+            ]
+
         self._update("installing_dependencies", "正在安装 CPU 版 torch 与 torchaudio")
         self._run_with_fallback(
-            [
-                [
-                    interpreter,
-                    "-m",
-                    "pip",
-                    "install",
-                    "--disable-pip-version-check",
-                    "--no-input",
-                    "torch",
-                    "torchaudio",
-                    "--index-url",
-                    index,
-                ]
-                for index in TORCH_URLS
-            ],
+            [command("torch", "torchaudio", index=index) for index in TORCH_URLS],
             "torch / torchaudio 安装失败",
         )
         self._update("installing_dependencies", "正在安装 demucs 与 faster-whisper")
         self._run_with_fallback(
-            [
-                [
-                    interpreter,
-                    "-m",
-                    "pip",
-                    "install",
-                    "--disable-pip-version-check",
-                    "--no-input",
-                    "demucs",
-                    "faster-whisper",
-                    "--index-url",
-                    index,
-                ]
-                for index in PYPI_URLS
-            ],
+            [command("demucs", "faster-whisper", index=index) for index in PYPI_URLS],
             "demucs / faster-whisper 安装失败",
         )
 
