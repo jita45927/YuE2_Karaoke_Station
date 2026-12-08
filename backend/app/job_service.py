@@ -164,14 +164,19 @@ class GenerationJobService:
         self._load_and_recover()
 
     def _load_and_recover(self) -> None:
-        if self.jobs_path.exists():
-            data = json.loads(self.jobs_path.read_text(encoding="utf-8"))
-            records = data.get("jobs") if isinstance(data, dict) else None
-            if not isinstance(records, list):
-                raise ValueError("jobs.json 格式无效")
+        records = self._read_job_records()
+        if records is not None:
+            skipped = 0
             for record in records:
-                job = GenerationJob.model_validate(record)
+                try:
+                    job = GenerationJob.model_validate(record)
+                except ValueError:
+                    # 单条记录字段不兼容时跳过，避免整库无法加载
+                    skipped += 1
+                    continue
                 self._jobs[job.id] = job
+            if skipped:
+                logger.warning("jobs.json 有 %s 条任务记录无法解析，已跳过", skipped)
         changed = False
         for job in self._jobs.values():
             if job.error:
@@ -194,6 +199,30 @@ class GenerationJobService:
         if changed:
             with self._lock:
                 self._save_locked()
+
+    def _read_job_records(self) -> list | None:
+        """读取 jobs.json 的任务列表；文件损坏或格式不符时隔离坏文件并返回 None。"""
+        if not self.jobs_path.exists():
+            return None
+        try:
+            data = json.loads(self.jobs_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            self._quarantine_corrupt(exc)
+            return None
+        records = data.get("jobs") if isinstance(data, dict) else None
+        if not isinstance(records, list):
+            self._quarantine_corrupt(ValueError("jobs.json 格式无效"))
+            return None
+        return records
+
+    def _quarantine_corrupt(self, reason: object) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+        target = self.jobs_path.with_name(f"{self.jobs_path.name}.corrupt-{stamp}")
+        try:
+            os.replace(self.jobs_path, target)
+            logger.warning("jobs.json 无法读取（%s），已隔离为 %s", reason, target.name)
+        except OSError:
+            logger.warning("jobs.json 无法读取（%s），且无法隔离：%s", reason, self.jobs_path)
 
     def _save_locked(self) -> None:
         self.jobs_path.parent.mkdir(parents=True, exist_ok=True)

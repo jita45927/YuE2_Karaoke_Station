@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -10,6 +11,8 @@ const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 const { resolveUserDataPath } = require('./runtimePaths.cjs');
 
 const projectRoot = path.resolve(__dirname, '..');
+// 每次启动生成一次性令牌，仅通过 sidecar 环境变量与 preload IPC 传递。
+const apiToken = crypto.randomBytes(32).toString('hex');
 let backendPort = '';
 let backendUrl = '';
 
@@ -89,6 +92,7 @@ function startSidecar() {
       ...process.env,
       PYTHONUNBUFFERED: '1',
       KARAOKE_BACKEND_PORT: backendPort,
+      KARAOKE_API_TOKEN: apiToken,
       KARAOKE_DATA_DIR: runtimeDataPath(),
       KARAOKE_ALIGNER_WORKER: app.isPackaged
         ? path.join(process.resourcesPath, 'aligner', 'align_worker.py')
@@ -292,6 +296,7 @@ async function bootstrap() {
   ipcMain.handle('app:get-runtime-info', () => ({
     platform: process.platform,
     backend_url: backendUrl,
+    api_token: apiToken,
     electron_version: process.versions.electron,
   }));
 

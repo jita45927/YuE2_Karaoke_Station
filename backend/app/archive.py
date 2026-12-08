@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from app.lrc import decode_lrc_bytes, parse_lrc, serialize_lrc
 from app.models import GenerationJob
 
 _NAME_STRIP = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -277,19 +278,37 @@ class MusicArchive:
             }
         ]
         lyrics_status = "missing"
+        parsed_lines: list[dict] | None = None
         if lrc_bytes:
+            raw_text = decode_lrc_bytes(lrc_bytes)
             lrc_name = f"{file_stem(title)}.lrc"
             lrc_path = target / lrc_name
-            _atomic_write(lrc_path, lrc_bytes)
+            try:
+                parsed_lines = parse_lrc(raw_text, repair_order=True)
+            except ValueError:
+                # 无法解析的 LRC 仍保留原文件，但不注册歌词，避免界面显示“就绪却空白”
+                parsed_lines = None
+            _atomic_write(
+                lrc_path,
+                (serialize_lrc(parsed_lines) if parsed_lines else raw_text).encode("utf-8"),
+            )
+            _atomic_write(
+                target / "lyrics.txt",
+                (
+                    "".join(f"{line['text']}\n" for line in parsed_lines)
+                    if parsed_lines
+                    else raw_text
+                ).encode("utf-8"),
+            )
             files.append(
                 {
                     "role": "lrc",
                     "rel_path": lrc_name,
-                    "bytes": len(lrc_bytes),
+                    "bytes": lrc_path.stat().st_size,
                     "mime": "text/plain; charset=utf-8",
                 }
             )
-            lyrics_status = "ready"
+            lyrics_status = "ready" if parsed_lines else "missing"
         manifest = {
             "version": 1,
             "id": song_id,
@@ -305,4 +324,13 @@ class MusicArchive:
         }
         manifest_data = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
         _atomic_write(target / "manifest.json", manifest_data)
+        if parsed_lines and lrc_name is not None:
+            # 导入歌词同步写入 manifest，歌词面板与后续对齐都依赖这份数据
+            return self.record_lyrics(
+                song_id,
+                "ready",
+                updated_at=now,
+                lines=parsed_lines,
+                lrc_name=lrc_name,
+            )
         return manifest

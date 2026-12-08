@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import uuid
@@ -6,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -153,6 +154,25 @@ def create_app(
     application.state.assistant_service = assistant
     application.state.local_engine = local
     application.state.model_downloader = downloader
+
+    api_token = os.getenv("KARAOKE_API_TOKEN", "").strip()
+
+    @application.middleware("http")
+    async def require_api_token(request: Request, call_next):
+        """打包态 sidecar 鉴权：配置了令牌时，除健康检查外的 /api/* 必须携带令牌。"""
+        if not api_token or request.method == "OPTIONS" or request.url.path == "/api/health":
+            return await call_next(request)
+        if request.url.path == "/api" or request.url.path.startswith("/api/"):
+            provided = (
+                request.headers.get("X-Karaoke-Token")
+                or request.query_params.get("token")
+                or ""
+            )
+            if not hmac.compare_digest(provided, api_token):
+                detail = "缺少本机访问令牌" if not provided else "本机访问令牌无效"
+                return JSONResponse(status_code=401, content={"detail": detail})
+        return await call_next(request)
+
     application.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=["127.0.0.1", "localhost", "testserver"],
@@ -164,7 +184,7 @@ def create_app(
         allow_origin_regex=r"^http://(127\.0\.0\.1|localhost):\d+$",
         allow_credentials=False,
         allow_methods=["GET", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Range"],
+        allow_headers=["Content-Type", "Range", "X-Karaoke-Token"],
         expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "X-Conversation-Id"],
     )
 

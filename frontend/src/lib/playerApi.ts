@@ -1,4 +1,5 @@
 import type { GenerationJob, Song } from './types.ts';
+import { withApiToken } from './apiToken.ts';
 
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8765';
 let backendUrlPromise: Promise<string> | null = null;
@@ -20,7 +21,8 @@ export function getBackendUrl(): Promise<string> {
 
 export async function resolvePlayerResourceUrl(path: string): Promise<string> {
   const backendUrl = await getBackendUrl();
-  return new URL(path, `${backendUrl.replace(/\/$/, '')}/`).toString();
+  const resolved = new URL(path, `${backendUrl.replace(/\/$/, '')}/`).toString();
+  return withApiToken(resolved);
 }
 
 async function responseError(response: Response, fallback: string): Promise<Error> {

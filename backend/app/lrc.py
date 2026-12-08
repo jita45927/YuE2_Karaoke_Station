@@ -45,6 +45,8 @@ def format_timestamp(seconds: float) -> str:
 
 
 _LRC_LINE = re.compile(r"^\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\](.*)$")
+# 同一行可带多个时间戳（[00:01.00][00:05.00]副歌），按标准逐个展开为独立行
+_LRC_STAMP = re.compile(r"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]")
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _HANGUL = re.compile(r"[\uac00-\ud7af]")
 _CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -65,34 +67,50 @@ def detect_language(lyrics_text: str) -> str:
     return "zh"
 
 
+def decode_lrc_bytes(data: bytes) -> str:
+    """解码外部导入的 LRC：优先 UTF-8（含 BOM），失败回退 GB18030。"""
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
 def parse_lrc(text: str, *, repair_order: bool = False) -> list[dict[str, Any]]:
-    """解析手工编辑的 LRC；repair_order=True 时把倒序时间向后修正而不是报错。"""
+    """解析手工编辑的 LRC；repair_order=True 时把倒序时间向后修正而不是报错。
+
+    一行内的多个时间戳会展开成多行，空文本行直接跳过，保证行号与界面展示一致。
+    """
     lines: list[dict[str, Any]] = []
     previous = -1.0
     for number, raw in enumerate((text or "").splitlines(), start=1):
         value = raw.strip()
         if not value:
             continue
-        match = _LRC_LINE.match(value)
-        if match is None:
+        if _LRC_LINE.match(value) is None:
             raise ValueError(f"第 {number} 行不是合法的 LRC（需要 [mm:ss.xx] 开头）")
-        start = int(match.group(1)) * 60 + float(match.group(2))
-        if not math.isfinite(start):
-            raise ValueError(f"第 {number} 行时间格式无效")
-        if start < previous:
-            if not repair_order:
-                raise ValueError(f"第 {number} 行时间戳必须不早于上一行")
-            start = round(previous + MIN_TIMING_GAP, 3)
-        previous = start
-        content = match.group(3).strip()
-        lines.append(
-            {
-                "start_seconds": round(start, 3),
-                "text": content,
-                "estimated": content.startswith("【估算】"),
-                "confidence": None,
-            }
-        )
+        content = _LRC_STAMP.sub("", value).strip()
+        if not content:
+            # 只有时间戳没有文本的占位行不参与编辑与展示
+            continue
+        for stamp in _LRC_STAMP.finditer(value):
+            start = int(stamp.group(1)) * 60 + float(stamp.group(2))
+            if not math.isfinite(start):
+                raise ValueError(f"第 {number} 行时间格式无效")
+            if start < previous:
+                if not repair_order:
+                    raise ValueError(f"第 {number} 行时间戳必须不早于上一行")
+                start = round(previous + MIN_TIMING_GAP, 3)
+            previous = start
+            lines.append(
+                {
+                    "start_seconds": round(start, 3),
+                    "text": content,
+                    "estimated": content.startswith("【估算】"),
+                    "confidence": None,
+                }
+            )
     if not lines:
         raise ValueError("LRC 不能为空")
     return lines

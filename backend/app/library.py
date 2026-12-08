@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from app.archive import MusicArchive, atomic_write_text
 from app.job_service import GenerationJobService, JobNotFoundError
-from app.lrc import parse_lrc, repair_timing_order, serialize_lrc
+from app.lrc import decode_lrc_bytes, parse_lrc, repair_timing_order, serialize_lrc
 from app.models import GenerationJob, LyricsState, Song
 
 _SONG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -297,6 +297,17 @@ class SongLibrary:
             if isinstance(raw_lines, list)
             else []
         )
+        # 历史导入的歌曲只有 .lrc 没有 manifest.lines，按 .lrc 兜底解析，避免歌词面板空白
+        if not lines and song.lyrics_status in {"ready", "estimated"}:
+            path = self._audio_path(song_id, manifest)
+            lrc_path = path.with_suffix(".lrc") if path is not None else None
+            if lrc_path is not None and lrc_path.is_file():
+                try:
+                    lines = parse_lrc(
+                        decode_lrc_bytes(lrc_path.read_bytes()), repair_order=True
+                    )
+                except (OSError, ValueError):
+                    lines = []
         # 历史对齐可能留下倒序时间，展示时先修正，避免出现“开始晚于结束”
         repair_timing_order(lines)
         low_confidence = details.get("low_confidence_line_indexes")

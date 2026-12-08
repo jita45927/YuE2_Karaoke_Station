@@ -417,6 +417,8 @@ export interface DesktopLyricsRendererBridge {
 export interface DesktopRuntimeInfo {
   platform: 'win32' | 'darwin' | 'linux';
   backend_url: string;
+  /** 打包态 sidecar 的一次性访问令牌；开发态/网页版为空或缺失 */
+  api_token?: string;
   electron_version: string;
 }
 
