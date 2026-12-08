@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 
-import { alignmentNotices, libraryError, load, refreshLibrary, songs } from './playerStore.ts';
+import { alignmentNotices, libraryError, libraryLoading, load, refreshLibrary, songs } from './playerStore.ts';
 
 function song(id, overrides = {}) {
   const now = new Date().toISOString();
@@ -117,5 +117,48 @@ test('后端不可达时曲库错误显示统一中文提示', async () => {
   } finally {
     globalThis.fetch = original;
     libraryError.set(null);
+  }
+});
+
+test('后台轮询不切换加载状态，避免空曲库闪烁', async () => {
+  const original = globalThis.fetch;
+  let release = () => {};
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      release = () => resolve(jsonResponse([]));
+    });
+
+  try {
+    const pending = refreshLibrary({ background: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(get(libraryLoading), false);
+
+    release();
+    await pending;
+    assert.equal(get(libraryLoading), false);
+    assert.deepEqual(get(songs), []);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('首次加载仍显示加载状态', async () => {
+  const original = globalThis.fetch;
+  let release = () => {};
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      release = () => resolve(jsonResponse([]));
+    });
+
+  try {
+    const pending = refreshLibrary();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(get(libraryLoading), true);
+
+    release();
+    await pending;
+    assert.equal(get(libraryLoading), false);
+  } finally {
+    globalThis.fetch = original;
   }
 });

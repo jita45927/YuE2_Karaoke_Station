@@ -230,7 +230,7 @@ export function load(library: Song[]): void {
   }
 }
 
-export async function refreshLibrary(): Promise<Song[]> {
+export async function refreshLibrary(options: { background?: boolean } = {}): Promise<Song[]> {
   // 已有请求在跑时直接复用它；只有在真正发请求时才创建 controller 与超时
   if (refreshPromise) return refreshPromise;
 
@@ -238,7 +238,8 @@ export async function refreshLibrary(): Promise<Song[]> {
   refreshController = controller;
   const timeoutId = setTimeout(() => controller.abort(), 3000);
 
-  libraryLoading.set(true);
+  // 定时轮询保持静默，避免空曲库在“加载中”与空状态之间反复切换
+  if (!options.background) libraryLoading.set(true);
   refreshPromise = (async () => {
     try {
       const library = await fetchSongs(controller.signal);
@@ -298,7 +299,7 @@ export function applySongUpdate(song: Song): void {
 
 export function startLibrarySync(intervalMs = 3000): () => void {
   void refreshLibrary();
-  const interval = setInterval(() => void refreshLibrary(), intervalMs);
+  const interval = setInterval(() => void refreshLibrary({ background: true }), intervalMs);
   return () => clearInterval(interval);
 }
 
@@ -683,7 +684,7 @@ export async function handleAssistantEvent(event: AssistantSseEvent | PlaybackEv
     return;
   }
   if (event.type === 'generation.updated') {
-    await refreshLibrary();
+    await refreshLibrary({ background: true });
     return;
   }
   if (event.type === 'playback') {
