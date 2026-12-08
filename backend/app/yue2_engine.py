@@ -490,6 +490,13 @@ class Yue2Engine:
         except LocalEngineError:
             return False
 
+    def process_exit_code(self) -> int | None:
+        """本进程拉起的引擎退出码；仍在运行或使用外部引擎时为 None。"""
+        process = self._process
+        if process is None:
+            return None
+        return process.poll()
+
     def start(self) -> None:
         with self._lock:
             if self.is_available():
@@ -563,14 +570,14 @@ class Yue2Engine:
                 return
             process = self._process
             if process is not None and process.poll() is not None:
-                detail = self._log_tail()
+                detail = self.log_tail()
                 raise LocalEngineError(
                     f"本地引擎启动失败（退出码 {process.returncode}）{detail}"
                 )
             time.sleep(1)
         raise LocalEngineError("本地引擎启动超时，请查看数据目录 logs/yue2-engine.log")
 
-    def _log_tail(self, lines: int = 12) -> str:
+    def log_tail(self, lines: int = 12) -> str:
         if self.log_path is None or not self.log_path.is_file():
             return ""
         try:

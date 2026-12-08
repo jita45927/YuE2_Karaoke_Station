@@ -12,6 +12,7 @@
   import PlayerControls from './lib/PlayerControls.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
   import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
+  import { getBackendUrl, responseError } from './lib/playerApi.ts';
   import {
     ACCENT_THEMES,
     applyAccentTheme,
@@ -36,6 +37,49 @@
   let settingsOpen = false;
   let themeMenuOpen = false;
   let accentTheme: AccentThemeId = readStoredAccentTheme();
+  let localEngineRunning = false;
+  let releasingVram = false;
+  let vramNotice = '';
+  let vramNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function checkLocalEngine(): Promise<void> {
+    try {
+      const response = await fetch(`${await getBackendUrl()}/api/generation/engine`);
+      if (!response.ok) return;
+      const state = (await response.json()) as { local?: { running?: boolean } };
+      localEngineRunning = Boolean(state.local?.running);
+    } catch {
+      // 引擎状态读取失败不影响主界面，下一轮轮询会重试
+    }
+  }
+
+  async function releaseVram(): Promise<void> {
+    if (releasingVram) return;
+    releasingVram = true;
+    vramNotice = '';
+    try {
+      const response = await fetch(
+        `${await getBackendUrl()}/api/generation/engine/release`,
+        { method: 'POST' },
+      );
+      if (!response.ok) throw await responseError(response, '释放显存失败');
+      const result = (await response.json()) as { released: boolean; busy: boolean };
+      vramNotice = result.released
+        ? '显存已释放'
+        : result.busy
+          ? '生成中，结束后释放'
+          : '当前未占用显存';
+      if (result.released) localEngineRunning = false;
+    } catch (error) {
+      vramNotice = error instanceof Error ? error.message : '释放显存失败';
+    } finally {
+      releasingVram = false;
+      if (vramNoticeTimer) clearTimeout(vramNoticeTimer);
+      vramNoticeTimer = setTimeout(() => {
+        vramNotice = '';
+      }, 4000);
+    }
+  }
 
   function chooseAccentTheme(id: AccentThemeId): void {
     accentTheme = applyAccentTheme(id);
@@ -128,7 +172,9 @@
     }
 
     void checkHealth();
+    void checkLocalEngine();
     const interval = setInterval(() => void checkHealth(), 4000);
+    const engineInterval = setInterval(() => void checkLocalEngine(), 5000);
     // 播放中用音频真实时钟每 80ms 同步一次，避免桌面歌词扫色滞后
     const lyricsTicker = setInterval(() => {
       if (!desktopSyncActive) return;
@@ -139,6 +185,8 @@
       desktopSyncActive = false;
       desktopSyncRevision += 1;
       clearInterval(interval);
+      clearInterval(engineInterval);
+      if (vramNoticeTimer) clearTimeout(vramNoticeTimer);
       clearInterval(lyricsTicker);
       stopLibrarySync();
       stopDesktopToggle?.();
@@ -174,6 +222,24 @@
       </div>
     </div>
     <div class="topbar-right">
+      {#if localEngineRunning}
+        <button
+          type="button"
+          class="vram-release-button"
+          disabled={releasingVram}
+          title="立即停止本地 YuE2 引擎并释放显存；下次生成会自动重启"
+          on:click={() => void releaseVram()}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <rect x="7" y="7" width="10" height="10" rx="2" />
+            <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
+          </svg>
+          {releasingVram ? '释放中…' : '释放显存'}
+        </button>
+      {/if}
+      {#if vramNotice}
+        <span class="vram-notice" role="status">{vramNotice}</span>
+      {/if}
       <ModelDownloadStatus on:open={() => { settingsOpen = true; }} />
       <ComputeDeviceSlider />
       <AlignmentSetupStatus />

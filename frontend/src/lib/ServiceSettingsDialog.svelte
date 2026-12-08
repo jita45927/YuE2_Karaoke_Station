@@ -19,12 +19,15 @@
     llm_model: '',
     has_llm_key: false,
     alignment_model_size: 'small',
+    vram_policy: 'idle',
+    vram_idle_minutes: 10,
   };
 
   let settings = emptySettings;
   let engineState: GenerationEngineState | null = null;
   let engineError = '';
   let startingDownload = false;
+  let releasingEngine = false;
   let enginePoller: ReturnType<typeof setInterval> | null = null;
   let runninghubApiKey = '';
   let llmApiKey = '';
@@ -35,6 +38,12 @@
   let controller: AbortController | null = null;
   let dialogElement: HTMLDivElement | null = null;
   let previouslyFocused: HTMLElement | null = null;
+  // 显存低于 8 GB 时禁用常驻策略；已选中则回退到定时释放
+  let residentBlocked = false;
+  $: residentBlocked = engineState?.hardware?.resident_allowed === false;
+  $: if (residentBlocked && settings.vram_policy === 'resident') {
+    settings = { ...settings, vram_policy: 'idle' };
+  }
 
   // 对话框内可聚焦元素选择器，用于 Tab 焦点循环
   const focusableSelector =
@@ -95,7 +104,39 @@
   }
 
   function chooseEngine(engine: GenerationEngine): void {
+    if (engine === 'local' && engineState?.hardware?.supported === false) return;
     settings = { ...settings, generation_engine: engine };
+  }
+
+  async function releaseEngine(): Promise<void> {
+    if (releasingEngine) return;
+    releasingEngine = true;
+    engineError = '';
+    successMessage = '';
+    try {
+      const response = await fetch(
+        `${await getBackendUrl()}/api/generation/engine/release`,
+        { method: 'POST' },
+      );
+      if (!response.ok) throw await responseError(response, '释放显存失败');
+      const result = (await response.json()) as {
+        released: boolean;
+        busy: boolean;
+        running: boolean;
+      };
+      successMessage = result.released
+        ? '已释放本地引擎显存。'
+        : result.busy
+          ? '本地引擎正在生成，结束后会自动释放显存。'
+          : '本地引擎当前没有占用显存。';
+      await refreshEngineState();
+    } catch (error) {
+      if (!isAbortError(error)) {
+        engineError = normalizeNetworkError(error).message;
+      }
+    } finally {
+      releasingEngine = false;
+    }
   }
 
   function deviceLabel(device: string | null | undefined): string {
@@ -125,6 +166,8 @@
       llm_base_url: settings.llm_base_url.trim(),
       llm_model: settings.llm_model.trim(),
       alignment_model_size: settings.alignment_model_size,
+      vram_policy: settings.vram_policy,
+      vram_idle_minutes: settings.vram_idle_minutes,
     };
     if (runninghubApiKey.trim()) payload.runninghub_api_key = runninghubApiKey.trim();
     if (llmApiKey.trim()) payload.llm_api_key = llmApiKey.trim();
@@ -254,12 +297,24 @@
               class="engine-option"
               class:active={settings.generation_engine === 'local'}
               aria-pressed={settings.generation_engine === 'local'}
+              disabled={engineState?.hardware?.supported === false}
+              title={engineState?.hardware?.supported === false ? engineState.hardware.reason : ''}
               on:click={() => chooseEngine('local')}
             >
               <strong>本机 YuE2</strong>
               <small>使用本机算力，免费，首次下载模型</small>
             </button>
           </div>
+
+          {#if engineState?.hardware && engineState.hardware.supported !== true}
+            <p
+              class="field-hint"
+              class:hardware-blocked={engineState.hardware.supported === false}
+              role={engineState.hardware.supported === false ? 'alert' : undefined}
+            >
+              {engineState.hardware.reason}
+            </p>
+          {/if}
 
           {#if settings.generation_engine === 'local'}
             <div class="engine-status">
@@ -324,6 +379,87 @@
             </div>
           {/if}
         </fieldset>
+
+        {#if settings.generation_engine === 'local'}
+          <fieldset disabled={loading || saving}>
+            <legend>显存驻留策略</legend>
+            <div class="vram-choices" role="radiogroup" aria-label="显存驻留策略">
+              <button
+                type="button"
+                class="engine-option"
+                class:active={settings.vram_policy === 'release'}
+                aria-pressed={settings.vram_policy === 'release'}
+                on:click={() => (settings = { ...settings, vram_policy: 'release' })}
+              >
+                <strong>生成后释放</strong>
+                <small>队列空闲 30 秒后释放，最省显存</small>
+              </button>
+              <button
+                type="button"
+                class="engine-option"
+                class:active={settings.vram_policy === 'resident'}
+                aria-pressed={settings.vram_policy === 'resident'}
+                disabled={residentBlocked}
+                title={residentBlocked ? '本机显存低于 8 GB，无法使用常驻显存' : ''}
+                on:click={() => (settings = { ...settings, vram_policy: 'resident' })}
+              >
+                <strong>常驻显存</strong>
+                <small>{residentBlocked ? '需 8 GB 及以上显存' : '不主动释放，下一首生成最快'}</small>
+              </button>
+              <button
+                type="button"
+                class="engine-option"
+                class:active={settings.vram_policy === 'idle'}
+                aria-pressed={settings.vram_policy === 'idle'}
+                on:click={() => (settings = { ...settings, vram_policy: 'idle' })}
+              >
+                <strong>定时释放</strong>
+                <small>空闲指定时间后释放，速度与显存兼顾</small>
+              </button>
+            </div>
+
+            {#if residentBlocked}
+              <p class="field-hint">
+                本机显存低于 8 GB，常驻显存不可用；请选择定时释放或生成后释放。
+              </p>
+            {/if}
+
+            {#if settings.vram_policy === 'idle'}
+              <label class="vram-slider">
+                <span>空闲释放时间 <small>{settings.vram_idle_minutes} 分钟</small></span>
+                <input
+                  aria-label="空闲释放时间（分钟）"
+                  type="range"
+                  min="5"
+                  max="30"
+                  step="1"
+                  bind:value={settings.vram_idle_minutes}
+                />
+              </label>
+            {/if}
+
+            <p class="field-hint">
+              计时从本地引擎空闲（没有排队或运行中的本地生成任务）开始；聊天、播放、浏览曲库不会重置计时。
+              {settings.vram_policy === 'release'
+                ? '连续生成时会在队列清空后释放，避免反复重载模型。'
+                : ''}
+            </p>
+
+            <div class="vram-actions">
+              <button
+                type="button"
+                class="reload-button"
+                disabled={releasingEngine || saving}
+                on:click={() => void releaseEngine()}
+              >
+                {releasingEngine ? '正在释放…' : '立即释放显存'}
+              </button>
+              <span class="field-hint">
+                当前：{engineState && engineState.local.running ? '引擎运行中' : '引擎未运行'}
+              </span>
+            </div>
+          </fieldset>
+        {/if}
 
         <fieldset disabled={loading || saving}>
           <legend>RunningHub</legend>
@@ -422,7 +558,13 @@
   input[readonly] { color: #a9a9b3; background: #191920; cursor: default; }
   select { width: 100%; min-width: 0; height: 35px; padding: 0 10px; border: 1px solid #303038; border-radius: 7px; outline: 0; color: #d8d8df; background: #1c1c22; font-size: 11px; }
   .field-hint { grid-column: 1 / -1; margin: 0; color: #777781; font-size: 9px; line-height: 1.6; }
+  .hardware-blocked { color: #d99595; }
   .engine-choice { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .vram-choices { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .vram-slider { grid-column: 1 / -1; }
+  .vram-slider input[type='range'] { width: 100%; accent-color: var(--accent); }
+  .vram-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
+  .vram-actions .field-hint { grid-column: auto; }
   .engine-option { display: grid; gap: 4px; padding: 11px 12px; border: 1px solid #303038; border-radius: 8px; color: #9a9aa4; background: #1a1a20; text-align: left; cursor: pointer; }
   .engine-option strong { color: #c9c9d2; font-size: 11px; font-weight: 600; }
   .engine-option small { padding: 0; color: #777781; background: transparent; font-size: 9px; line-height: 1.5; }
@@ -431,7 +573,7 @@
   .engine-status { grid-column: 1 / -1; display: grid; gap: 8px; padding-top: 4px; }
   .download-bar { height: 6px; overflow: hidden; border-radius: 999px; background: #26262e; }
   .download-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
-  @media (max-width: 620px) { .engine-choice { grid-template-columns: 1fr; } }
+  @media (max-width: 620px) { .engine-choice, .vram-choices { grid-template-columns: 1fr; } }
   .reload-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; color: #8e8e98; background: transparent; font-size: 9px; cursor: pointer; }
   .settings-message { margin: 0; padding: 9px 11px; border-radius: 7px; font-size: 10px; line-height: 1.6; }
   .settings-message.error { color: #d99595; background: rgba(200,90,90,.08); }

@@ -16,9 +16,11 @@ from app.job_service import (
     parse_local_progress,
 )
 from app.assistant_tools import duration_cap
+from app.gpu import GpuProbe
 from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError, UnknownSubmissionError
-from app.settings_store import SettingsStore
+from app.settings_store import SettingsStore, SettingsUpdate
+from app.yue2_engine import LocalEngineUnavailable
 
 MP3_FRAME = b"\xff\xfb\x90\x00" + bytes(413)
 
@@ -509,6 +511,297 @@ class DurationCapTests(unittest.TestCase):
             self.assertEqual(duration_cap(), 15.0)
         with patch.dict(os.environ, {"YUE2_TEST_DURATION_SECONDS": "999"}):
             self.assertEqual(duration_cap(), 300.0)
+
+
+class FakeVramLocalEngine:
+    def __init__(self) -> None:
+        self.closed = 0
+        self.running = True
+        self.started = 0
+        self.submitted = 0
+
+    def close(self) -> None:
+        self.closed += 1
+        self.running = False
+
+    def is_available(self) -> bool:
+        return self.running
+
+    def models_ready(self) -> bool:
+        return True
+
+    def installed(self) -> bool:
+        return True
+
+    def log_size(self) -> int:
+        return 0
+
+    def start(self) -> None:
+        self.started += 1
+
+    def wait_until_ready(self) -> None:
+        return None
+
+    def submit(self, request) -> str:
+        self.submitted += 1
+        return "local-task"
+
+
+class LocalEngineVramPolicyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temporary_directory.name) / "data"
+        self.settings = SettingsStore(self.data_dir / "settings.json")
+        self.engine = FakeVramLocalEngine()
+        self.service = GenerationJobService(
+            self.data_dir,
+            self.settings,
+            FakeClient(),
+            local_engine=self.engine,
+            poll_interval=0,
+        )
+
+    def tearDown(self) -> None:
+        self.service.close()
+        self.temporary_directory.cleanup()
+
+    def _arm(self, idle_at: float = 1000.0) -> None:
+        self.service._engine_in_use = True
+        self.service._last_local_idle_at = idle_at
+
+    def test_resident_policy_never_releases(self) -> None:
+        self._arm()
+        self.settings.update(SettingsUpdate(vram_policy="resident"))
+        self.assertFalse(self.service.maybe_release_local_engine(now=99999))
+        self.assertEqual(self.engine.closed, 0)
+
+    def test_release_policy_waits_thirty_seconds(self) -> None:
+        self._arm()
+        self.settings.update(SettingsUpdate(vram_policy="release"))
+        self.assertFalse(self.service.maybe_release_local_engine(now=1029))
+        self.assertEqual(self.engine.closed, 0)
+        self.assertTrue(self.service.maybe_release_local_engine(now=1030))
+        self.assertEqual(self.engine.closed, 1)
+        self.assertFalse(self.service._engine_in_use)
+
+    def test_idle_policy_uses_configured_minutes(self) -> None:
+        self._arm()
+        self.settings.update(SettingsUpdate(vram_policy="idle", vram_idle_minutes=5))
+        self.assertFalse(self.service.maybe_release_local_engine(now=1299))
+        self.assertTrue(self.service.maybe_release_local_engine(now=1300))
+        self.assertEqual(self.engine.closed, 1)
+
+    def test_active_local_job_blocks_release(self) -> None:
+        self.settings.update(
+            SettingsUpdate(generation_engine="local", vram_policy="release")
+        )
+        job = self.service.create(job_body())
+        self.assertEqual(job.provider, "local")
+        self._arm()
+        self.assertFalse(self.service.maybe_release_local_engine(now=99999))
+        self.assertEqual(self.engine.closed, 0)
+
+    def test_manual_release_and_cloud_switch_release_immediately_when_idle(self) -> None:
+        self._arm()
+        result = self.service.release_local_engine()
+        self.assertTrue(result["released"])
+        self.assertEqual(self.engine.closed, 1)
+
+        self.service._engine_in_use = True
+        self.service.request_local_engine_release()
+        self.assertEqual(self.engine.closed, 2)
+        self.assertFalse(self.service._engine_in_use)
+
+
+class LocalGpuGateTests(unittest.TestCase):
+    """无独显或显存不足时禁止本地生成；读不到容量时在提交前复核。"""
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temporary_directory.name) / "data"
+        self.settings = SettingsStore(self.data_dir / "settings.json")
+        self.settings.update(SettingsUpdate(generation_engine="local"))
+        self.engine = FakeVramLocalEngine()
+        self.service: GenerationJobService | None = None
+
+    def tearDown(self) -> None:
+        if self.service is not None:
+            self.service.close()
+        self.temporary_directory.cleanup()
+
+    def _service(self, probe: GpuProbe) -> GenerationJobService:
+        self.service = GenerationJobService(
+            self.data_dir,
+            self.settings,
+            FakeClient(),
+            local_engine=self.engine,
+            poll_interval=0,
+            local_gpu_probe=lambda: probe,
+        )
+        return self.service
+
+    def test_static_low_vram_blocks_before_starting_engine(self) -> None:
+        service = self._service(
+            GpuProbe(False, "GTX 750", 2048, "nvidia-smi", "显存约 2.0 GB，低于所需的 6 GB")
+        )
+        job = service.create(job_body())
+        service._submit_local(job)
+
+        stored = service.get(job.id)
+        self.assertEqual(stored.status, "failed")
+        self.assertEqual(stored.status_message, "本机显卡不满足本地生成要求")
+        self.assertIn("6 GB", stored.error or "")
+        self.assertEqual(self.engine.started, 0)
+        self.assertEqual(self.engine.submitted, 0)
+        self.assertFalse(service._engine_in_use)
+
+    def test_runtime_recheck_closes_engine_when_vram_below_requirement(self) -> None:
+        service = self._service(
+            GpuProbe(None, None, None, "unknown", "无法读取显卡显存的可靠容量")
+        )
+        job = service.create(job_body())
+        with patch("app.job_service.runtime_total_vram_mib", return_value=4096):
+            service._submit_local(job)
+
+        stored = service.get(job.id)
+        self.assertEqual(stored.status, "failed")
+        self.assertIn("6 GB", stored.error or "")
+        self.assertEqual(self.engine.started, 1)
+        self.assertEqual(self.engine.closed, 1)
+        self.assertEqual(self.engine.submitted, 0)
+        self.assertFalse(service._engine_in_use)
+
+    def test_runtime_recheck_submits_when_vram_is_enough(self) -> None:
+        service = self._service(
+            GpuProbe(None, None, None, "unknown", "无法读取显卡显存的可靠容量")
+        )
+        job = service.create(job_body())
+        with patch("app.job_service.runtime_total_vram_mib", return_value=6144):
+            service._submit_local(job)
+
+        stored = service.get(job.id)
+        self.assertEqual(stored.status, "running")
+        self.assertEqual(self.engine.started, 1)
+        self.assertEqual(self.engine.closed, 0)
+        self.assertEqual(self.engine.submitted, 1)
+        # 6 GB 可生成，但不能常驻显存
+        self.assertTrue(service._resident_blocked)
+
+    def test_six_gigabyte_card_disables_resident_policy(self) -> None:
+        service = self._service(
+            GpuProbe(True, "GTX 1660", 6144, "nvidia-smi", "可本地生成，但不支持常驻显存", False)
+        )
+        self.settings.update(SettingsUpdate(vram_policy="resident"))
+        job = service.create(job_body())
+        service._submit_local(job)
+
+        self.assertEqual(service.get(job.id).status, "running")
+        self.assertTrue(service._resident_blocked)
+        service._set_status(
+            job.id, expected="running", status="succeeded", status_message="完成"
+        )
+        service._last_local_idle_at = 1000.0
+        # 常驻被禁用后按定时释放处理：空闲不足 10 分钟不释放，达到后释放
+        self.assertFalse(service.maybe_release_local_engine(now=1500))
+        self.assertTrue(service.maybe_release_local_engine(now=1600))
+        self.assertEqual(self.engine.closed, 1)
+
+
+class FakeOomLocalEngine(FakeVramLocalEngine):
+    """可设定退出码、状态与日志内容的本地引擎桩。"""
+
+    def __init__(self, *, exit_code=None, status_value="failed", text=""):
+        super().__init__()
+        self.exit_code = exit_code
+        self.status_value = status_value
+        self.text = text
+
+    def log_size(self) -> int:
+        return len(self.text)
+
+    def read_log_since(self, offset: int) -> tuple[str, int]:
+        return self.text[offset:], len(self.text)
+
+    def status(self, task_id: str) -> str:
+        if isinstance(self.status_value, Exception):
+            raise self.status_value
+        return self.status_value
+
+    def process_exit_code(self) -> int | None:
+        return self.exit_code
+
+    def log_tail(self, lines: int = 12) -> str:
+        content = [line for line in self.text.splitlines() if line.strip()][-lines:]
+        return "：" + " / ".join(content) if content else ""
+
+
+class LocalOomHandlingTests(unittest.TestCase):
+    """OOM 与引擎崩溃的失败路径：快速失败并给出明确提示。"""
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.temporary_directory.name) / "data"
+        self.settings = SettingsStore(self.data_dir / "settings.json")
+        self.settings.update(SettingsUpdate(generation_engine="local"))
+        self.service = None
+
+    def tearDown(self) -> None:
+        if self.service is not None:
+            self.service.close()
+        self.temporary_directory.cleanup()
+
+    def _started_job(self, engine: FakeOomLocalEngine):
+        self.service = GenerationJobService(
+            self.data_dir, self.settings, FakeClient(), local_engine=engine, poll_interval=0
+        )
+        job = self.service.create(job_body())
+        self.service._set_status(
+            job.id, expected="queued", status="running", provider_task_id="local-task"
+        )
+        running = self.service.get(job.id)
+        self.service._drain_local_log(running)  # 对齐日志游标
+        return running
+
+    def test_engine_reports_failed_with_oom_log(self) -> None:
+        engine = FakeOomLocalEngine()
+        job = self._started_job(engine)
+        engine.text += "CUDA error: out of memory\n"
+        self.service._poll_local(job)
+
+        stored = self.service.get(job.id)
+        self.assertEqual(stored.status, "failed")
+        self.assertEqual(stored.status_message, "本地生成显存不足（OOM）")
+        self.assertIn("OOM", stored.error or "")
+        self.assertEqual(stored.query_failures, 0)
+
+    def test_engine_crash_fails_immediately_with_oom(self) -> None:
+        engine = FakeOomLocalEngine(
+            exit_code=1, status_value=LocalEngineUnavailable("引擎未就绪")
+        )
+        job = self._started_job(engine)
+        engine.text += "ggml_cuda: out of memory\n"
+        self.service._poll_local(job)
+
+        stored = self.service.get(job.id)
+        self.assertEqual(stored.status, "failed")
+        self.assertEqual(stored.status_message, "本地生成显存不足（OOM）")
+        self.assertEqual(stored.query_failures, 0)
+        logs = self.service.logs.tail(job.id)["lines"]
+        self.assertTrue(any("最后输出" in line for line in logs))
+
+    def test_engine_crash_without_oom_reports_exit_code(self) -> None:
+        engine = FakeOomLocalEngine(
+            exit_code=3, status_value=LocalEngineUnavailable("引擎未就绪")
+        )
+        job = self._started_job(engine)
+        engine.text += "engine stopped unexpectedly\n"
+        self.service._poll_local(job)
+
+        stored = self.service.get(job.id)
+        self.assertEqual(stored.status, "failed")
+        self.assertEqual(stored.status_message, "本地引擎已退出，生成中断")
+        self.assertIn("退出码 3", stored.error or "")
+        self.assertEqual(stored.query_failures, 0)
 
 
 if __name__ == "__main__":

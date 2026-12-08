@@ -30,6 +30,7 @@ class AssistantProposalRequest(BaseModel):
 
 
 from app.aligner_bridge import cuda_available
+from app.gpu import probe_gpu
 from app.alignment_service import LyricsAlignmentService
 from app.alignment_setup import AlignmentSetupService
 from app.assistant_service import (
@@ -210,6 +211,20 @@ def create_app(
 
     @application.put("/api/settings", response_model=ServiceSettings)
     def put_settings(patch: SettingsUpdate) -> ServiceSettings:
+        gpu = None
+        if patch.generation_engine == "local" or patch.vram_policy == "resident":
+            gpu = probe_gpu()
+        if patch.generation_engine == "local" and gpu is not None and gpu.supported is False:
+            raise HTTPException(status_code=400, detail=gpu.reason)
+        if (
+            patch.vram_policy == "resident"
+            and gpu is not None
+            and gpu.resident_allowed is False
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="本机显存低于 8 GB，无法使用常驻显存策略；请选择定时释放或生成后释放",
+            )
         previous_model = store.alignment_model()
         updated = store.update(patch)
         if updated.alignment_model_size != previous_model:
@@ -219,8 +234,11 @@ def create_app(
             # 切换到本地引擎后自动准备模型；已就绪时立即返回。
             if local.installed:
                 downloader.ensure()
+            jobs.cancel_pending_release()
         else:
             downloader.cancel()
+            # 切回云端后不必再占着本地显存：空闲立即释放，生成中则等结束
+            jobs.request_local_engine_release()
         return updated
 
     @application.get("/api/generation/engine")
@@ -228,15 +246,25 @@ def create_app(
         return {
             "selected": store.generation_engine(),
             "local": local.snapshot(downloader),
+            "hardware": probe_gpu().to_dict(),
         }
+
+    @application.post("/api/generation/engine/release")
+    def release_local_engine() -> dict:
+        """手动释放本地引擎显存；生成中会改为任务结束后自动释放。"""
+        return jobs.release_local_engine()
 
     @application.post("/api/generation/engine/models/download")
     def download_local_models() -> dict:
+        gpu = probe_gpu()
+        if gpu.supported is False:
+            raise HTTPException(status_code=400, detail=gpu.reason)
         if local.installed:
             downloader.ensure()
         return {
             "selected": store.generation_engine(),
             "local": local.snapshot(downloader),
+            "hardware": gpu.to_dict(),
         }
 
     @application.post("/api/generation/jobs", response_model=GenerationJob)

@@ -236,6 +236,8 @@ export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promis
 
 export type AlignmentModelSize = 'small' | 'medium' | 'large-v3';
 export type GenerationEngine = 'api' | 'local';
+/** release=队列空闲 30 秒后释放；resident=常驻；idle=空闲 N 分钟后释放 */
+export type VramPolicy = 'release' | 'resident' | 'idle';
 
 export interface ServiceSettings {
   generation_engine: GenerationEngine;
@@ -245,6 +247,8 @@ export interface ServiceSettings {
   llm_model: string;
   has_llm_key: boolean;
   alignment_model_size: AlignmentModelSize;
+  vram_policy: VramPolicy;
+  vram_idle_minutes: number;
 }
 
 export interface UpdateSettingsRequest {
@@ -255,6 +259,8 @@ export interface UpdateSettingsRequest {
   llm_model?: string;
   llm_api_key?: string;
   alignment_model_size?: AlignmentModelSize;
+  vram_policy?: VramPolicy;
+  vram_idle_minutes?: number;
 }
 
 export interface LocalEngineDownloadFile {
@@ -287,9 +293,21 @@ export interface LocalEngineState {
   download: LocalEngineDownload | null;
 }
 
+export interface LocalGpuInfo {
+  /** true=满足；false=明确不满足；null=无法确认，首次本地生成时复核 */
+  supported: boolean | null;
+  name: string | null;
+  total_mib: number | null;
+  source: string;
+  reason: string;
+  /** 显存 ≥ 8 GB 才允许常驻；null 表示无法确认 */
+  resident_allowed: boolean | null;
+}
+
 export interface GenerationEngineState {
   selected: GenerationEngine;
   local: LocalEngineState;
+  hardware?: LocalGpuInfo;
 }
 
 export interface HealthResponse {

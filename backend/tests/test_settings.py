@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 import app.settings_store as settings_store_module
 from app.main import create_app
+from app.gpu import GpuProbe
 from app.settings_store import (
     DEFAULT_RUNNINGHUB_WORKFLOW_ID,
     SettingsStore,
@@ -72,7 +73,29 @@ class SettingsApiTests(unittest.TestCase):
                 "llm_model": "",
                 "has_llm_key": False,
                 "alignment_model_size": "small",
+                "vram_policy": "idle",
+                "vram_idle_minutes": 10,
             },
+        )
+
+    def test_vram_policy_is_saved_and_validated(self) -> None:
+        response = self.client.put(
+            "/api/settings", json={"vram_policy": "release", "vram_idle_minutes": 25}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["vram_policy"], "release")
+        self.assertEqual(response.json()["vram_idle_minutes"], 25)
+        self.assertEqual(self.store.vram_policy(), "release")
+        self.assertEqual(self.store.vram_idle_minutes(), 25)
+
+        self.assertEqual(
+            self.client.put("/api/settings", json={"vram_idle_minutes": 4}).status_code, 422
+        )
+        self.assertEqual(
+            self.client.put("/api/settings", json={"vram_idle_minutes": 31}).status_code, 422
+        )
+        self.assertEqual(
+            self.client.put("/api/settings", json={"vram_policy": "always"}).status_code, 422
         )
 
     def test_alignment_model_is_saved_and_download_requested(self) -> None:
@@ -87,7 +110,13 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 422)
 
     def test_switching_to_local_engine_starts_model_download(self) -> None:
-        with patch("app.main.ModelDownloader.ensure") as ensure:
+        supported = GpuProbe(
+            True, "RTX 4080", 16384, "nvidia-smi", "显存约 16.0 GB", True
+        )
+        with (
+            patch("app.main.probe_gpu", return_value=supported),
+            patch("app.main.ModelDownloader.ensure") as ensure,
+        ):
             response = self.client.put("/api/settings", json={"generation_engine": "local"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["generation_engine"], "local")
@@ -101,6 +130,31 @@ class SettingsApiTests(unittest.TestCase):
 
         rejected = self.client.put("/api/settings", json={"generation_engine": "gpu"})
         self.assertEqual(rejected.status_code, 422)
+
+    def test_switching_to_local_engine_rejected_when_vram_is_low(self) -> None:
+        blocked = GpuProbe(
+            False, "GTX 750", 2048, "nvidia-smi", "显存约 2.0 GB，低于所需的 6 GB", False
+        )
+        with patch("app.main.probe_gpu", return_value=blocked):
+            response = self.client.put("/api/settings", json={"generation_engine": "local"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("6 GB", response.json()["detail"])
+        self.assertEqual(self.store.generation_engine(), "api")
+
+    def test_resident_policy_rejected_below_eight_gigabytes(self) -> None:
+        middle = GpuProbe(
+            True,
+            "GTX 1660",
+            6144,
+            "nvidia-smi",
+            "显存约 6.0 GB，可本地生成，但不支持常驻显存",
+            False,
+        )
+        with patch("app.main.probe_gpu", return_value=middle):
+            response = self.client.put("/api/settings", json={"vram_policy": "resident"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("8 GB", response.json()["detail"])
+        self.assertEqual(self.store.vram_policy(), "idle")
 
     def test_settings_save_without_echoing_secrets(self) -> None:
         response = self.client.put(

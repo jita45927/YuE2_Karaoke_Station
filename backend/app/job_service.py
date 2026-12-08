@@ -7,12 +7,20 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from app.archive import MusicArchive
+from app.gpu import (
+    MIN_LOCAL_VRAM_MIB,
+    RESIDENT_VRAM_MIB,
+    GpuProbe,
+    probe_gpu,
+    runtime_total_vram_mib,
+)
 from app.job_logs import JobLogStore
 from app.models import CreateGenerationJobRequest, GenerationJob, GenerationRequest
 from app.runninghub_client import (
@@ -32,6 +40,19 @@ MAX_QUERY_RETRIES = 90  # 2 秒一次的轮询约 3 分钟，短暂断网不应�
 _TITLE_VERSION = re.compile(r"\s*[（(](\d+)[)）]\s*$")
 # 引擎日志里的请求 JSON（含歌词）不进入任务日志，避免刷屏和泄露内容
 _ENGINE_LOG_SKIP = re.compile(r'^\s{2,}"|^\[Server\] Job ')
+
+# 显存/内存不足特征：把 OOM 与普通失败区分开，给出可操作提示
+_OOM_LOG = re.compile(
+    r"out[ _-]?of[ _-]?memory|outofmemory|\boom\b|bad_alloc|"
+    r"failed to allocate|allocation failed|"
+    r"not enough (?:gpu |host |device )?memory|insufficient memory|"
+    r"vk_error_out_of_device_memory|vk_error_out_of_host_memory",
+    re.IGNORECASE,
+)
+_OOM_MESSAGE = (
+    "本地引擎显存或内存不足（OOM）：请关闭占用显卡的程序后重试，"
+    "或改用云端 RunningHub；也可缩短生成时长。"
+)
 
 _LOCAL_PROGRESS_STAGES = (
     (re.compile(r"\[AR\] Score (\d+)/(\d+)"), 2.0, 8.0, "旋律生成"),
@@ -108,6 +129,7 @@ class GenerationJobService:
         local_engine: Yue2Engine | None = None,
         poll_interval: float = 2.0,
         on_audio_ready: Callable[[str], None] | None = None,
+        local_gpu_probe: Callable[[], GpuProbe] | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.jobs_path = data_dir / "jobs.json"
@@ -121,6 +143,8 @@ class GenerationJobService:
         self.logs = JobLogStore(data_dir / "logs" / "jobs")
         self._engine_log_offsets: dict[str, int] = {}
         self._local_progress: dict[str, tuple[float, str]] = {}
+        # 记录各本地任务在引擎日志里命中的 OOM 行，失败时据此给出明确提示
+        self._local_oom: dict[str, str] = {}
         self.poll_interval = poll_interval
         self._on_audio_ready = on_audio_ready
         self._lock = threading.RLock()
@@ -128,6 +152,15 @@ class GenerationJobService:
         self._jobs: dict[str, GenerationJob] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # 本地引擎显存驻留管理：记录是否用过引擎、最后一次本地任务结束时间
+        self._engine_lock = threading.Lock()
+        self._engine_in_use = False
+        self._last_local_idle_at: float | None = None
+        self._release_when_idle = False
+        # 仅真实引擎或显式注入探测函数时启用硬件门槛，避免测试替身受宿主显卡影响
+        self._local_gpu_probe = local_gpu_probe
+        # 显存不足 8 GB 时常驻策略按定时释放执行
+        self._resident_blocked = False
         self._load_and_recover()
 
     def _load_and_recover(self) -> None:
@@ -286,6 +319,82 @@ class GenerationJobService:
             jobs = sorted(self._jobs.values(), key=lambda job: job.created_at, reverse=True)
             return [job.model_copy(deep=True) for job in jobs]
 
+    def _gpu_probe_info(self) -> GpuProbe | None:
+        """返回硬件门槛探测结果；测试替身引擎默认不启用。"""
+        if self._local_gpu_probe is None and not isinstance(self.local_engine, Yue2Engine):
+            return None
+        return (self._local_gpu_probe or probe_gpu)()
+
+    def _local_job_active(self) -> bool:
+        with self._condition:
+            return any(
+                job.provider == "local" and job.status in {"queued", "submitting", "running"}
+                for job in self._jobs.values()
+            )
+
+    def _close_local_engine(self) -> bool:
+        """停止本地引擎进程并释放显存；有本地任务在跑时拒绝。"""
+        if not self._engine_lock.acquire(blocking=False):
+            return False
+        try:
+            if self._local_job_active():
+                return False
+            try:
+                self.local_engine.close()
+            except Exception:
+                logger.exception("释放本地引擎显存失败")
+                return False
+            self._engine_in_use = False
+            self._last_local_idle_at = None
+            self._release_when_idle = False
+            logger.info("本地 YuE2 引擎已释放显存")
+            return True
+        finally:
+            self._engine_lock.release()
+
+    def maybe_release_local_engine(self, now: float | None = None) -> bool:
+        """按显存驻留策略在空闲时释放引擎；由后台线程周期调用。"""
+        if not self._engine_in_use:
+            return False
+        if self._local_job_active():
+            return False
+        moment = time.monotonic() if now is None else now
+        if self._release_when_idle:
+            grace = 0.0
+        else:
+            policy = self.settings.vram_policy()
+            if policy == "resident" and not self._resident_blocked:
+                return False
+            grace = (
+                30.0
+                if policy == "release"
+                else self.settings.vram_idle_minutes() * 60.0
+            )
+        idle_since = self._last_local_idle_at
+        if idle_since is None or moment - idle_since < grace:
+            return False
+        return self._close_local_engine()
+
+    def release_local_engine(self) -> dict[str, bool]:
+        """手动释放显存；生成中则等结束后自动释放。"""
+        if not self._engine_in_use:
+            return {"released": False, "busy": False, "running": False}
+        if self._local_job_active():
+            self._release_when_idle = True
+            return {"released": False, "busy": True, "running": True}
+        released = self._close_local_engine()
+        return {"released": released, "busy": False, "running": self._engine_in_use}
+
+    def request_local_engine_release(self) -> None:
+        """切换到云端引擎时调用：空闲立即释放，否则等当前任务结束。"""
+        self._release_when_idle = True
+        if self._engine_in_use and not self._local_job_active():
+            self._close_local_engine()
+
+    def cancel_pending_release(self) -> None:
+        """切回本地引擎时取消“空闲后释放”的待办。"""
+        self._release_when_idle = False
+
     def _set_status(self, job_id: str, expected: str | None = None, **changes) -> GenerationJob | None:
         with self._condition:
             job = self._jobs.get(job_id)
@@ -295,6 +404,15 @@ class GenerationJobService:
             for key, value in changes.items():
                 setattr(job, key, value)
             job.updated_at = utc_now()
+            if (
+                job.provider == "local"
+                and job.status != before[0]
+                and job.status
+                in {"succeeded", "failed", "cancelled", "download_failed", "unknown"}
+                and self._engine_in_use
+            ):
+                # 本地任务结束即进入显存空闲计时；歌词对齐在独立进程里，不占用引擎
+                self._last_local_idle_at = time.monotonic()
             self._save_locked()
             if job.status != before[0]:
                 entry = f"状态 {before[0]} → {job.status}：{job.status_message}"
@@ -384,6 +502,7 @@ class GenerationJobService:
         del self._jobs[job_id]
         self._engine_log_offsets.pop(job_id, None)
         self._local_progress.pop(job_id, None)
+        self._local_oom.pop(job_id, None)
         self.logs.remove(job_id)
         self._save_locked()
         self._condition.notify_all()
@@ -516,6 +635,22 @@ class GenerationJobService:
         )
         if submitting is None:
             return
+        gpu = self._gpu_probe_info()
+        if gpu is not None and gpu.supported is False:
+            self.logs.append(job.id, f"本地生成不可用：{gpu.reason}")
+            self._set_status(
+                job.id,
+                expected="submitting",
+                status="failed",
+                status_message="本机显卡不满足本地生成要求",
+                error=gpu.reason,
+            )
+            return
+        if gpu is not None and gpu.resident_allowed is False:
+            self._resident_blocked = True
+        self._engine_in_use = True
+        self._release_when_idle = False
+        self._last_local_idle_at = None
         self._engine_log_offsets[job.id] = self.local_engine.log_size()
         self.logs.append(job.id, "正在启动本地引擎（首次加载模型需要数分钟）")
         try:
@@ -527,18 +662,47 @@ class GenerationJobService:
             )
             self.local_engine.wait_until_ready()
             self.logs.append(job.id, "本地引擎已就绪")
+            if gpu is not None and gpu.supported is None:
+                # 静态探测读不到容量：在真正提交生成前用运行中的机器复核
+                total = runtime_total_vram_mib()
+                if total is not None and total < MIN_LOCAL_VRAM_MIB:
+                    self.local_engine.close()
+                    self._engine_in_use = False
+                    message = (
+                        f"检测到显存约 {total / 1024:.1f} GB，"
+                        "低于本地生成所需的 6 GB；请改用云端 RunningHub"
+                    )
+                    self.logs.append(job.id, message)
+                    self._set_status(
+                        job.id,
+                        expected="submitting",
+                        status="failed",
+                        status_message="本机显卡显存不足，已停止本地生成",
+                        error=message,
+                    )
+                    return
+                if total is not None:
+                    self._resident_blocked = total < RESIDENT_VRAM_MIB
+                    if self._resident_blocked:
+                        self.logs.append(
+                            job.id, "显存低于 8 GB，常驻显存策略不可用，已按定时释放执行"
+                        )
+                    self.logs.append(job.id, f"显存复核通过：约 {total / 1024:.1f} GB")
             self._set_status(
                 job.id, expected="submitting", status_message="正在提交本地引擎"
             )
             task_id = self.local_engine.submit(job.request)
             self.logs.append(job.id, f"已提交本地引擎，任务号：{task_id}")
         except Exception as exc:
+            error_text = str(exc)
+            if _OOM_LOG.search(error_text):
+                error_text = _OOM_MESSAGE
             self._set_status(
                 job.id,
                 expected="submitting",
                 status="failed",
                 status_message="本地生成提交失败",
-                error=str(exc),
+                error=error_text,
             )
             return
         updated = self._set_status(
@@ -725,6 +889,11 @@ class GenerationJobService:
             )
             return
         except Exception as exc:
+            exit_code = self.local_engine.process_exit_code()
+            if exit_code is not None:
+                # 引擎进程已退出，继续重试没有意义，立即失败
+                self._local_engine_gone(job, exit_code)
+                return
             failures = job.query_failures + 1
             if failures >= MAX_QUERY_RETRIES:
                 self._set_status(
@@ -746,13 +915,22 @@ class GenerationJobService:
         if status == "done":
             self._fetch_local_and_archive(job)
         elif status == "failed":
-            self._set_status(
-                job.id,
-                expected="running",
-                status="failed",
-                status_message="本地引擎生成失败",
-                error="本地引擎报告生成失败，详情见数据目录 logs/yue2-engine.log",
-            )
+            if job.id in self._local_oom:
+                self._set_status(
+                    job.id,
+                    expected="running",
+                    status="failed",
+                    status_message="本地生成显存不足（OOM）",
+                    error=_OOM_MESSAGE,
+                )
+            else:
+                self._set_status(
+                    job.id,
+                    expected="running",
+                    status="failed",
+                    status_message="本地引擎生成失败",
+                    error="本地引擎报告生成失败，详情见数据目录 logs/yue2-engine.log",
+                )
         elif status == "cancelled":
             self._set_status(
                 job.id, expected="running", status="cancelled", status_message="本地任务已取消"
@@ -796,6 +974,32 @@ class GenerationJobService:
                 self._local_progress[job.id] = (max(previous, parsed[0]), parsed[1])
         if lines:
             self.logs.extend(job.id, lines)
+            for line in lines:
+                if job.id not in self._local_oom and _OOM_LOG.search(line):
+                    self._local_oom[job.id] = line
+
+    def _local_engine_gone(self, job: GenerationJob, exit_code: int) -> None:
+        """引擎进程已退出：立即失败，并把最后的引擎输出写入任务日志。"""
+        detail = self.local_engine.log_tail(8)
+        if detail.strip("："):
+            self.logs.append(job.id, f"本地引擎最后输出{detail}")
+        if job.id in self._local_oom:
+            status_message = "本地生成显存不足（OOM）"
+            message = _OOM_MESSAGE
+        else:
+            status_message = "本地引擎已退出，生成中断"
+            message = (
+                f"本地引擎已退出（退出码 {exit_code}），本次生成中断；"
+                "请重试或改用云端 RunningHub"
+            )
+        self.logs.append(job.id, message)
+        self._set_status(
+            job.id,
+            expected="running",
+            status="failed",
+            status_message=status_message,
+            error=message,
+        )
 
     def _fetch_local_and_archive(self, job: GenerationJob) -> None:
         self._drain_local_log(job)
@@ -812,6 +1016,10 @@ class GenerationJobService:
             audio = self.local_engine.fetch_audio(job.provider_task_id or "")
         except Exception as exc:
             self.logs.append(job.id, f"本地音频取回失败：{exc}")
+            exit_code = self.local_engine.process_exit_code()
+            if exit_code is not None:
+                self._local_engine_gone(job, exit_code)
+                return
             self._set_status(
                 job.id,
                 expected="running",
@@ -864,6 +1072,7 @@ class GenerationJobService:
         while not self._stop.is_set():
             try:
                 self.run_once()
+                self.maybe_release_local_engine()
             except Exception:
                 # 单个持久化或运行时异常不能杀死恢复线程；下一次循环仍会读取已保存状态。
                 logger.exception("生成任务后台线程发生异常，将在下一轮继续")

@@ -17,6 +17,8 @@ DEFAULT_RUNNINGHUB_WORKFLOW_ID = "2125927455889383426"
 ComputeDevice = Literal["auto", "cpu", "cuda"]
 AlignmentModelSize = Literal["small", "medium", "large-v3"]
 GenerationEngine = Literal["api", "local"]
+# release=队列空闲 30 秒后释放；resident=常驻；idle=空闲 N 分钟后释放
+VramPolicy = Literal["release", "resident", "idle"]
 
 
 def _is_windows() -> bool:
@@ -75,11 +77,17 @@ class AlignmentSettings(BaseModel):
     model_size: AlignmentModelSize = "small"
 
 
+class VramSettings(BaseModel):
+    policy: VramPolicy = "idle"
+    idle_minutes: int = Field(default=10, ge=5, le=30)
+
+
 class StoredSettings(BaseModel):
     generation_engine: GenerationEngine = "api"
     runninghub: RunningHubSettings = Field(default_factory=RunningHubSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
     alignment: AlignmentSettings = Field(default_factory=AlignmentSettings)
+    vram: VramSettings = Field(default_factory=VramSettings)
 
 
 class ServiceSettings(BaseModel):
@@ -90,6 +98,8 @@ class ServiceSettings(BaseModel):
     llm_model: str = ""
     has_llm_key: bool = False
     alignment_model_size: AlignmentModelSize = "small"
+    vram_policy: VramPolicy = "idle"
+    vram_idle_minutes: int = 10
 
 
 class SettingsUpdate(BaseModel):
@@ -102,6 +112,8 @@ class SettingsUpdate(BaseModel):
     llm_model: str | None = None
     llm_api_key: SecretStr | None = None
     alignment_model_size: AlignmentModelSize | None = None
+    vram_policy: VramPolicy | None = None
+    vram_idle_minutes: int | None = Field(default=None, ge=5, le=30)
 
     @field_validator("runninghub_workflow_id")
     @classmethod
@@ -147,6 +159,8 @@ class SettingsStore:
             llm_model=settings.llm.model,
             has_llm_key=bool(settings.llm.api_key),
             alignment_model_size=settings.alignment.model_size,
+            vram_policy=settings.vram.policy,
+            vram_idle_minutes=settings.vram.idle_minutes,
         )
 
     def get_public(self) -> ServiceSettings:
@@ -178,6 +192,16 @@ class SettingsStore:
         with self._lock:
             return self._read().generation_engine
 
+    def vram_policy(self) -> str:
+        """返回本地引擎显存驻留策略：release / resident / idle。"""
+        with self._lock:
+            return self._read().vram.policy
+
+    def vram_idle_minutes(self) -> int:
+        """返回 idle 策略下触发释放所需的空闲分钟数。"""
+        with self._lock:
+            return self._read().vram.idle_minutes
+
     def update(self, patch: SettingsUpdate) -> ServiceSettings:
         with self._lock:
             settings = self._read()
@@ -199,6 +223,10 @@ class SettingsStore:
                     settings.llm.api_key = api_key
             if patch.alignment_model_size is not None:
                 settings.alignment.model_size = patch.alignment_model_size
+            if patch.vram_policy is not None:
+                settings.vram.policy = patch.vram_policy
+            if patch.vram_idle_minutes is not None:
+                settings.vram.idle_minutes = patch.vram_idle_minutes
 
             self._write_atomic(settings)
             return self._public(settings)
