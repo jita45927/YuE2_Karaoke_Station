@@ -9,10 +9,24 @@ const { findFreePort, waitForBackend } = require('./backendRuntime.cjs');
 const { terminateProcessTree } = require('./processTree.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 const { resolveUserDataPath } = require('./runtimePaths.cjs');
+const {
+  SIDECAR_RESTART_DELAY_MS,
+  SIDECAR_RESTART_LIMIT,
+  parseBackendPort,
+  resolveRendererUrl,
+  resolveSmokeMode,
+} = require('./startupPolicy.cjs');
 
 const projectRoot = path.resolve(__dirname, '..');
 // 每次启动生成一次性令牌，仅通过 sidecar 环境变量与 preload IPC 传递。
 const apiToken = crypto.randomBytes(32).toString('hex');
+// 健康 nonce 由主进程生成并注入 sidecar，用来确认连到的是本次启动的后端。
+const healthNonce = crypto.randomBytes(16).toString('hex');
+// `electron .` 属于开发态；个别 Electron 版本下 app.isPackaged 可能误报 true。
+const isPackagedRuntime = app.isPackaged && !process.defaultApp;
+const rendererUrl = resolveRendererUrl({ isPackaged: isPackagedRuntime, env: process.env });
+const isSmokeInstance = resolveSmokeMode({ isPackaged: isPackagedRuntime, env: process.env });
+const usesExternalBackend = process.env.KARAOKE_BACKEND_EXTERNAL === '1';
 let backendPort = '';
 let backendUrl = '';
 
@@ -39,7 +53,6 @@ if (app.isPackaged && !userDataOverride && portableDir) {
     console.error('Unable to apply portable data directory:', error.message);
   }
 }
-const rendererUrl = process.env.ELECTRON_RENDERER_URL;
 let mainWindow = null;
 let splashWindow = null;
 let desktopLyrics = null;
@@ -47,6 +60,9 @@ let sidecar = null;
 let mainReady = false;
 let splashReadyResolve = null;
 let splashPayloadCache = null;
+let splashFallbackTimer = null;
+let sidecarRestartCount = 0;
+let sidecarRestartTimer = null;
 
 function pythonExecutable() {
   if (process.env.KARAOKE_PYTHON) return process.env.KARAOKE_PYTHON;
@@ -63,9 +79,17 @@ function runtimeDataPath() {
     : path.join(projectRoot, 'data');
 }
 
-function startSidecar() {
-  if (sidecar || process.env.KARAOKE_BACKEND_EXTERNAL === '1') return true;
+function expectedHealthNonce() {
+  // 外部后端（npm run dev）由用户自行启动，无法注入本次启动的 nonce。
+  return usesExternalBackend ? '' : healthNonce;
+}
 
+function notifyBackendStatus(payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('backend:status', payload);
+}
+
+function spawnSidecar() {
   let executable = pythonExecutable();
   let args = [
     '-m', 'uvicorn', 'app.main:app',
@@ -82,7 +106,7 @@ function startSidecar() {
     args = [];
     if (!fs.existsSync(executable)) {
       console.error('Packaged local backend is missing:', executable);
-      return false;
+      return null;
     }
   }
 
@@ -93,6 +117,7 @@ function startSidecar() {
       PYTHONUNBUFFERED: '1',
       KARAOKE_BACKEND_PORT: backendPort,
       KARAOKE_API_TOKEN: apiToken,
+      KARAOKE_HEALTH_NONCE: healthNonce,
       KARAOKE_DATA_DIR: runtimeDataPath(),
       KARAOKE_ALIGNER_WORKER: app.isPackaged
         ? path.join(process.resourcesPath, 'aligner', 'align_worker.py')
@@ -109,18 +134,48 @@ function startSidecar() {
   child.stdout.on('data', (chunk) => console.log(`[backend] ${chunk.toString().trim()}`));
   child.stderr.on('data', (chunk) => console.error(`[backend] ${chunk.toString().trim()}`));
   child.on('error', (error) => console.error('Unable to start local backend:', error.message));
-  child.on('exit', () => {
+  child.on('exit', (code, signal) => {
     if (sidecar === child) sidecar = null;
+    console.error(`[backend] 本地服务进程退出：code=${code ?? 'null'} signal=${signal ?? 'null'}`);
+    if (app.isQuitting || usesExternalBackend) return;
+    scheduleSidecarRestart();
   });
-  return true;
+  return child;
+}
+
+/** 崩溃后最多重启 SIDECAR_RESTART_LIMIT 次；仍失败则通知界面手动重启应用。 */
+function scheduleSidecarRestart() {
+  if (sidecarRestartCount >= SIDECAR_RESTART_LIMIT) {
+    notifyBackendStatus({ online: false, message: '本地服务已停止，请重启应用' });
+    return;
+  }
+  if (sidecarRestartTimer) return;
+  sidecarRestartCount += 1;
+  sidecarRestartTimer = setTimeout(async () => {
+    sidecarRestartTimer = null;
+    if (app.isQuitting || usesExternalBackend) return;
+    if (!spawnSidecar()) {
+      notifyBackendStatus({ online: false, message: '本地服务已停止，请重启应用' });
+      return;
+    }
+    notifyBackendStatus({ online: true });
+    // 同一端口、同一 token 重启后继续等待健康，确认新进程真正就绪。
+    await waitForBackend(backendUrl, 20000, { expectedNonce: expectedHealthNonce() });
+  }, SIDECAR_RESTART_DELAY_MS);
+  sidecarRestartTimer.unref();
+}
+
+function startSidecar() {
+  if (sidecar || usesExternalBackend) return true;
+  return Boolean(spawnSidecar());
 }
 
 async function resolveBackendPort() {
-  const configured = String(process.env.KARAOKE_BACKEND_PORT || '').trim();
-  if (configured) return configured;
-  // 开发态用 `electron .` 启动时（process.defaultApp 为 true），部分 Electron 版本
-  // 的 app.isPackaged 也会返回 true；此时必须固定用 8765，和 dev:backend 保持一致。
-  if (process.defaultApp || !app.isPackaged) return '8765';
+  const configured = parseBackendPort(process.env.KARAOKE_BACKEND_PORT);
+  if (configured !== null) return String(configured);
+  // `npm run dev` 通过 dev:backend 固定启动 8765，并设置 KARAOKE_BACKEND_EXTERNAL=1。
+  if (usesExternalBackend) return '8765';
+  // 其余场景（打包或纯 `electron .`）使用系统空闲端口，避免连到孤儿/旧版后端。
   return String(await findFreePort());
 }
 
@@ -131,6 +186,10 @@ function failStartup(message) {
 }
 
 function stopSidecar() {
+  if (sidecarRestartTimer) {
+    clearTimeout(sidecarRestartTimer);
+    sidecarRestartTimer = null;
+  }
   const child = sidecar;
   if (!child || child.exitCode !== null) return;
   sidecar = null;
@@ -169,8 +228,24 @@ function markMainReady() {
 }
 
 function destroySplash() {
+  if (splashFallbackTimer) {
+    clearTimeout(splashFallbackTimer);
+    splashFallbackTimer = null;
+  }
   if (splashWindow && !splashWindow.isDestroyed()) splashWindow.destroy();
   splashWindow = null;
+}
+
+// 在 createSplash 之前注册：即使欢迎页创建后启动流程抛错，也不会永久置顶。
+function scheduleSplashFallback() {
+  if (splashFallbackTimer) return;
+  splashFallbackTimer = setTimeout(() => {
+    splashFallbackTimer = null;
+    markMainReady();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+    destroySplash();
+  }, 20000);
+  splashFallbackTimer.unref();
 }
 
 function createSplash() {
@@ -268,9 +343,8 @@ function createWindow() {
   }
 }
 
-const isDevInstance = Boolean(process.env.ELECTRON_RENDERER_URL);
-const isSmokeInstance = process.env.KARAOKE_SMOKE === '1';
-const hasSingleInstance = isDevInstance || isSmokeInstance || app.requestSingleInstanceLock();
+// 非烟测模式一律启用单实例锁；烟测（含打包冒烟双重开关）才允许跳过。
+const hasSingleInstance = isSmokeInstance || app.requestSingleInstanceLock();
 
 if (!hasSingleInstance) {
   app.quit();
@@ -281,7 +355,9 @@ if (!hasSingleInstance) {
     mainWindow.show();
     mainWindow.focus();
   });
-  app.whenReady().then(bootstrap);
+  app.whenReady().then(bootstrap).catch((error) => {
+    failStartup(`应用启动失败：${error instanceof Error ? error.message : String(error)}`);
+  });
 }
 
 async function bootstrap() {
@@ -323,12 +399,13 @@ async function bootstrap() {
   });
   desktopLyrics.registerIpc();
 
+  scheduleSplashFallback();
   createSplash();
   if (!startSidecar()) {
     failStartup('本机音乐服务组件缺失，请重新安装应用。');
     return;
   }
-  if (!(await waitForBackend(backendUrl, 20000))) {
+  if (!(await waitForBackend(backendUrl, 20000, { expectedNonce: expectedHealthNonce() }))) {
     failStartup(`本机音乐服务未能启动（端口 ${backendPort}）。请检查端口占用情况后重试。`);
     return;
   }
@@ -338,15 +415,6 @@ async function bootstrap() {
   // 兜底：主窗口 15 秒内仍未就绪，也放行 splash 收尾
   const releaseTimer = setTimeout(markMainReady, 15000);
   releaseTimer.unref();
-  // 兜底：20 秒后 splash 仍在，强制收掉并显示主窗口，避免卡在欢迎画面
-  const hardCloseTimer = setTimeout(() => {
-    if (splashWindow && !splashWindow.isDestroyed()) {
-      markMainReady();
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
-      destroySplash();
-    }
-  }, 20000);
-  hardCloseTimer.unref();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -357,7 +425,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 app.on('before-quit', () => {
-  if (splashWindow && !splashWindow.isDestroyed()) splashWindow.destroy();
+  app.isQuitting = true;
+  destroySplash();
   // 桌面歌词位置/外观为防抖写盘，退出前同步落盘一次，避免丢失最后一次修改
   desktopLyrics?.shutdown?.();
   stopSidecar();

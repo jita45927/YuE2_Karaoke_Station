@@ -9,7 +9,7 @@
     updateLyricText,
     updateLyricTiming,
   } from './playerApi';
-  import { reloadLyrics } from './playerStore.ts';
+  import { reloadLyrics, createLyricTimingSaveQueue } from './playerStore.ts';
   import type { LyricsLine, LyricsState, LyricsStatus } from './types';
 
   export let songId: string | null = null;
@@ -34,13 +34,28 @@
   let retryError = '';
   let displayLines: LyricsLine[] = [];
   let sourceLines: LyricsLine[] | null = null;
+  let saving = false;
   let saveError = '';
   // 黄色提示可手动关闭；换歌或提示内容变化后重新显示
   let dismissedNoticeKey = '';
-  let saving = false;
-  let flushing = false;
-  let saveTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingSaves = new Map<string, { songId: string; index: number; seconds: number }>();
+  let lastSavedSongId: string | null = null;
+  // 按 songId + 行号去重、防抖并串行提交，避免在途请求与 flush 并发写同一行
+  const timingSaveQueue = createLyricTimingSaveQueue({
+    save: async (item) => {
+      lastSavedSongId = item.songId;
+      await updateLyricTiming(item.songId, item.index, item.seconds);
+    },
+    onSettled: async (result) => {
+      saving = false;
+      if (result.failed.length > 0) {
+        saveError = '歌词时间保存失败，未提交的改动已保留，可稍后重试';
+      }
+      const savedSong = lastSavedSongId;
+      lastSavedSongId = null;
+      // 无论成功与否都重新读取，保证界面与服务端一致
+      if (savedSong && songId === savedSong) await reloadLyrics();
+    },
+  });
   let editing: number | null = null;
   let editValue = '';
   let editInput: HTMLInputElement | null = null;
@@ -161,16 +176,8 @@
     const activeSong = songId;
     if (!activeSong) return;
     saveError = '';
-    pendingSaves.set(`${activeSong}:${index}`, {
-      songId: activeSong,
-      index,
-      seconds,
-    });
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      void flushSaves();
-    }, 250);
+    saving = true;
+    timingSaveQueue.queue({ songId: activeSong, index, seconds });
   }
 
   function nudge(index: number, direction: number, event: MouseEvent): void {
@@ -250,38 +257,15 @@
     void startEditing(index);
   }
 
-  async function flushSaves(): Promise<void> {
-    // 同一时间只允许一个保存批次，避免并发读改写把时间写乱
-    if (flushing) return;
-    flushing = true;
+  async function flushSaves(): Promise<boolean> {
+    if (!songId) return true;
     saving = true;
-    let lastSong: string | null = null;
-    try {
-      while (pendingSaves.size > 0) {
-        const batch = [...pendingSaves.values()].sort((a, b) => b.index - a.index);
-        pendingSaves.clear();
-        for (const item of batch) {
-          lastSong = item.songId;
-          await updateLyricTiming(item.songId, item.index, item.seconds);
-        }
-      }
-      if (lastSong && songId === lastSong) await reloadLyrics();
-    } catch (error) {
-      pendingSaves.clear();
-      saveError = error instanceof Error ? error.message : '歌词时间保存失败';
-      if (lastSong && songId === lastSong) await reloadLyrics();
-    } finally {
-      saving = false;
-      flushing = false;
-      // 保存过程中又产生了新改动，排到下一批
-      if (pendingSaves.size > 0) {
-        if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => {
-          saveTimer = null;
-          void flushSaves();
-        }, 0);
-      }
-    }
+    // flush 内部会先清除挂起的防抖定时器，并复用正在执行的批次（串行写入）
+    const result = await timingSaveQueue.flush();
+    // 期间若又产生新改动，取消其定时器并以最终队列状态判断是否安全
+    timingSaveQueue.cancelTimer();
+    saving = false;
+    return result.failed.length === 0 && timingSaveQueue.pendingCount === 0;
   }
 
   async function startTextEditing(index: number): Promise<void> {
@@ -352,6 +336,7 @@
   /** 插入/删除只写当前 .lrc，原始歌词数据不变；重新自动对齐会按原始歌词恢复。 */
   async function commitInsert(): Promise<void> {
     if (inserting === null || !songId) return;
+    const activeSong = songId;
     const afterIndex = inserting;
     const value = insertValue.trim();
     cancelInsert();
@@ -359,7 +344,14 @@
     mutating = true;
     saveError = '';
     try {
-      await insertLyricLine(songId, afterIndex, value);
+      // 结构变化前先提交所有挂起的按索引写入，否则插入后行号位移会把旧值写到新行
+      if (!(await flushSaves()) || timingSaveQueue.pendingCount > 0) {
+        if (!saveError) saveError = '歌词时间保存失败，请稍后重试';
+        return;
+      }
+      // flush 期间可能已切歌，旧行号不能作用到新歌曲
+      if (songId !== activeSong) return;
+      await insertLyricLine(activeSong, afterIndex, value);
       await reloadLyrics();
     } catch (error) {
       saveError = error instanceof Error ? error.message : '歌词行插入失败';
@@ -381,6 +373,7 @@
 
   async function removeLine(index: number): Promise<void> {
     if (!songId || mutating || inserting !== null) return;
+    const activeSong = songId;
     const text = displayLines[index]?.text || '';
     const label = text ? `《${text}》` : `第 ${index + 1} 行`;
     if (
@@ -390,7 +383,14 @@
     mutating = true;
     saveError = '';
     try {
-      await deleteLyricLine(songId, index);
+      // 先提交挂起的时间修改，避免删除/插入导致行号位移后写到相邻行
+      if (!(await flushSaves()) || timingSaveQueue.pendingCount > 0) {
+        if (!saveError) saveError = '歌词时间保存失败，请稍后重试';
+        return;
+      }
+      // flush 期间可能已切歌，旧行号不能作用到新歌曲
+      if (songId !== activeSong) return;
+      await deleteLyricLine(activeSong, index);
       await reloadLyrics();
     } catch (error) {
       saveError = error instanceof Error ? error.message : '歌词行删除失败';

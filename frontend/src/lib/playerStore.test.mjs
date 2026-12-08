@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 import {
   bindAudio,
+  createLyricTimingSaveQueue,
   currentLyricIndex,
   getActualPlaybackState,
   handleAssistantEvent,
@@ -370,4 +371,87 @@ test('点击歌曲同时载入 LRC，刷新时同步无 URL 的歌词处理状�
     unbind();
     load([]);
   }
+});
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('删除/插入前 flush 会先按旧索引提交挂起的时间修改', async () => {
+  const calls = [];
+  const queue = createLyricTimingSaveQueue({
+    debounceMs: 5,
+    save: async (item) => { calls.push({ ...item }); },
+  });
+
+  // 调时后立即触发结构变更：flush 应先把旧索引写入服务端
+  queue.queue({ songId: 'song', index: 1, seconds: 5 });
+  const ok = await queue.flush();
+  assert.deepEqual(calls, [{ songId: 'song', index: 1, seconds: 5 }]);
+  assert.deepEqual(ok.failed, []);
+  assert.equal(queue.pendingCount, 0);
+
+  // 防抖定时器已被清除，删除首行（索引整体前移）后不会再把旧索引写到新行
+  await wait(20);
+  assert.equal(calls.length, 1);
+});
+
+test('flush 中某一条保存失败不会丢弃其余改动，失败项保留待重试', async () => {
+  const calls = [];
+  let failOnce = true;
+  const settled = [];
+  const queue = createLyricTimingSaveQueue({
+    debounceMs: 5,
+    save: async (item) => {
+      calls.push(item.index);
+      if (item.index === 6 && failOnce) {
+        failOnce = false;
+        throw new Error('保存失败');
+      }
+    },
+    onSettled: (result) => { settled.push(result.failed.map((item) => item.index)); },
+  });
+
+  queue.queue({ songId: 'song', index: 6, seconds: 1 });
+  queue.queue({ songId: 'song', index: 5, seconds: 2 });
+  queue.queue({ songId: 'song', index: 3, seconds: 3 });
+
+  const first = await queue.flush();
+  // 失败后仍逐项尝试剩余改动（按索引倒序）
+  assert.deepEqual(calls, [6, 5, 3]);
+  assert.deepEqual(first.failed.map((item) => item.index), [6]);
+  assert.equal(queue.pendingCount, 1);
+  assert.deepEqual(settled, [[6]]);
+
+  // 下一次 flush 重试保留的失败项，成功后清空
+  const second = await queue.flush();
+  assert.deepEqual(calls, [6, 5, 3, 6]);
+  assert.deepEqual(second.failed, []);
+  assert.equal(queue.pendingCount, 0);
+});
+
+test('在途保存与后续 flush 串行执行，不并发写同一行', async () => {
+  const calls = [];
+  let active = 0;
+  let maxActive = 0;
+  const queue = createLyricTimingSaveQueue({
+    debounceMs: 1000,
+    save: async (item) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await wait(5);
+      calls.push(item.index);
+      active -= 1;
+    },
+  });
+
+  queue.queue({ songId: 'song', index: 0, seconds: 1 });
+  const first = queue.flush();
+  // 在途期间又产生新的行改动，flush 必须复用同一批次而不是并发写入
+  queue.queue({ songId: 'song', index: 2, seconds: 2 });
+  const second = queue.flush();
+  await Promise.all([first, second]);
+
+  assert.equal(maxActive, 1);
+  assert.deepEqual(calls.sort((left, right) => left - right), [0, 2]);
+  assert.equal(queue.pendingCount, 0);
+  queue.cancelTimer();
 });

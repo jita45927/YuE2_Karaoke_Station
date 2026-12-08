@@ -338,22 +338,29 @@
   async function loadConversation(id: string): Promise<void> {
     cancelActiveStream();
     restoreController?.abort();
-    restoreController = new AbortController();
+    const controller = new AbortController();
+    restoreController = controller;
     loading = true;
     errorMessage = '';
     try {
-      const stored = await fetchConversation(id, backendUrl, restoreController.signal);
+      const stored = await fetchConversation(id, backendUrl, controller.signal);
+      // 清空/切换会 abort 本轮读取，迟到的响应不能把已删除的会话重新写回界面
+      if (controller.signal.aborted) return;
       conversationId = stored.id;
       messages = hydrateMessages(stored.messages);
       stickToBottom = true;
       showScrollButton = false;
       onConversationChanged(stored.id);
     } catch (error) {
+      if (controller.signal.aborted) return;
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         errorMessage = error instanceof Error ? error.message : '会话读取失败';
       }
     } finally {
-      loading = false;
+      if (restoreController === controller) {
+        loading = false;
+        restoreController = null;
+      }
     }
   }
 
@@ -389,30 +396,45 @@
   }
 
   // 监听外部 syncConversationId 变化 → 切换到对应会话
-  let _lastSyncId: string | null | undefined = undefined;
-  $: if (
-    syncConversationId !== _lastSyncId &&
-    syncConversationId !== conversationId &&
-    syncConversationId !== null
-  ) {
-    _lastSyncId = syncConversationId;
-    void loadConversation(syncConversationId);
+  let _lastSyncId: string | null = null;
+  let _syncInFlight = false;
+  let _syncToken = 0;
+  $: if (syncConversationId !== null && syncConversationId !== _lastSyncId) {
+    if (syncConversationId === conversationId) {
+      // 会话已经就位，本轮同步完成后再更新标记
+      _lastSyncId = syncConversationId;
+    } else if (!_syncInFlight) {
+      const target = syncConversationId;
+      const token = ++_syncToken;
+      _syncInFlight = true;
+      void loadConversation(target).finally(() => {
+        // 已被更新的一轮同步取代时，不再改写标记或在途状态
+        if (token !== _syncToken) return;
+        _syncInFlight = false;
+        // 整轮读取结束后再更新标记，不用“先清空”来触发副作用
+        if (syncConversationId === target) _lastSyncId = target;
+      });
+    }
   }
 
-  // 外部明确要求清空（null）→ 回到新对话空状态，并重置同步标记，
-  // 否则再次点选上一会话时 _lastSyncId 仍是旧 id，不会触发加载
+  // 外部明确要求清空（null）→ 先取消在途流式请求，再无条件回到新对话空状态（不受 busy 阻止）。
+  // _lastSyncId 在处理完成后更新，避免提前置空导致响应式块不再触发。
   $: if (syncConversationId === null && _lastSyncId !== null) {
+    cancelActiveStream();
+    restoreController?.abort();
+    restoreController = null;
+    _syncToken += 1;
+    _syncInFlight = false;
+    loading = false;
+    conversationId = null;
+    currentAssistantId = '';
+    messages = [];
+    jobs = [];
+    stickToBottom = true;
+    showScrollButton = false;
+    errorMessage = '';
+    draft = '';
     _lastSyncId = null;
-    if (!busy) {
-      conversationId = null;
-      currentAssistantId = '';
-      messages = [];
-      jobs = [];
-      stickToBottom = true;
-      showScrollButton = false;
-      errorMessage = '';
-      draft = '';
-    }
   }
 
   let composer: HTMLTextAreaElement;
@@ -536,7 +558,14 @@
         backendUrl,
         activeController.signal,
       );
-      if (id && streamGuard.isCurrent(turn) && conversationId === conversationAtStart) {
+      // 回写前确认本轮仍是当前活动会话：外部清空/删除会先 cancelActiveStream 让令牌失效，
+      // 此时丢弃回写并保持空态，避免把已删除的会话 id 写回父级。
+      if (
+        id &&
+        streamGuard.isCurrent(turn) &&
+        !_syncInFlight &&
+        conversationId === conversationAtStart
+      ) {
         conversationId = id;
         onConversationChanged(id);
       }

@@ -61,6 +61,12 @@ from app.yue2_engine import ModelDownloader, Yue2Engine
 class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "karaoke-backend"
+    version: str = ""
+    nonce: str = ""
+
+
+# 与根 package.json 保持同步，供主进程排查旧版/孤儿后端。
+BACKEND_VERSION = "1.0.0-dev.3"
 
 
 # 歌词文件上限，防止用超大 LRC 拖垮导入流程
@@ -248,7 +254,10 @@ def create_app(
 
     @application.get("/api/health", response_model=HealthResponse)
     def health() -> HealthResponse:
-        return HealthResponse()
+        return HealthResponse(
+            version=BACKEND_VERSION,
+            nonce=os.getenv("KARAOKE_HEALTH_NONCE", "").strip(),
+        )
 
     @application.get("/api/alignment/setup")
     def get_alignment_setup() -> dict:

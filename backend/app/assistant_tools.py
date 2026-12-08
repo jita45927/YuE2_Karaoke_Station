@@ -283,6 +283,8 @@ class ToolContext:
     explicit_generation: bool
     generation_request_id: str
     emit: Callable[[dict], None]
+    # 当前工具调用 ID：同一轮里不同提案据此派生各自稳定的幂等键
+    tool_call_id: str = ""
     generation_job: GenerationJob | None = None
     alignment: LyricsAlignmentService | None = None
     archive: MusicArchive | None = None
@@ -827,6 +829,21 @@ def _assert_reply_consistency(lyrics: str, title: str, ctx: ToolContext) -> None
         )
 
 
+def _proposal_request_id(ctx: ToolContext) -> str:
+    """为一次生成提案派生稳定的幂等键。
+
+    同一轮对话里可能出多个不同提案，因此把工具调用 ID 并入幂等键；
+    没有工具调用 ID 时退回整轮对话的幂等键，保证至少同一轮重试不会重复扣费。
+    """
+    base = str(getattr(ctx, "generation_request_id", "") or "")
+    call_id = re.sub(
+        r"[^A-Za-z0-9._:-]", "-", str(getattr(ctx, "tool_call_id", "") or "")
+    ).strip("-")
+    if not call_id:
+        return base
+    return f"{base}-{call_id[:48]}"
+
+
 def _build_generation_payload(
     args: dict, ctx: ToolContext
 ) -> tuple[CreateGenerationJobRequest, dict]:
@@ -884,7 +901,7 @@ def _build_generation_payload(
             "请改为 cot=full 后重试。"
         )
 
-    payload.setdefault("request_id", ctx.generation_request_id)
+    payload.setdefault("request_id", _proposal_request_id(ctx))
     try:
         body = CreateGenerationJobRequest.model_validate(payload)
     except ValidationError as exc:
@@ -903,7 +920,9 @@ def _generate(args: dict, ctx: ToolContext) -> dict:
     body_lines = sum(
         1 for line in lyrics_str.splitlines() if line.strip() and not line.strip().startswith("[")
     )
-    params = body.model_dump(exclude={"request_id"})
+    # request_id 必须随提案持久化：用户重复点击提交时由任务服务据此返回既有任务，
+    # 避免同一提案登记出两个付费任务。
+    params = body.model_dump()
     # 保留 lyrics_from_song 作为提案来源标记；点击提交时会剥离，不再重新自审。
     lyrics_from_song = args.get("lyrics_from_song")
     if lyrics_from_song is not None:

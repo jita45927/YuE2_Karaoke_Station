@@ -350,6 +350,7 @@ export interface AlignmentSetupState {
 
 export type DesktopIpcChannel =
   | 'app:get-runtime-info'
+  | 'backend:status'
   | 'desktop-lyrics:get-snapshot'
   | 'desktop-lyrics:show'
   | 'desktop-lyrics:hide'
@@ -424,7 +425,14 @@ export interface DesktopRuntimeInfo {
   electron_version: string;
 }
 
+export interface BackendStatus {
+  online: boolean;
+  /** 服务停止等需要展示给用户的中文说明 */
+  message?: string;
+}
+
 export interface DesktopBridge {
   getRuntimeInfo(): Promise<DesktopRuntimeInfo>;
+  onBackendStatus(callback: (status: BackendStatus) => void): () => void;
   desktopLyrics: DesktopLyricsBridge;
 }

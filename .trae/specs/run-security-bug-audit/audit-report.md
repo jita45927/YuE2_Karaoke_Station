@@ -564,6 +564,24 @@ $env:KARAOKE_BACKEND_PORT = "8775"
 - 总超时为“长时间无进度”口径：云端固定 30 分钟，本地按目标时长估算；排队等待不计入。
 - 剩余批次 D：前端轮询超时与保活、Electron 生产环境 `ELECTRON_RENDERER_URL` 信任、日志脱敏、模型文件校验、Electron 权限默认放行。
 
+## 附录 F：批次 D 修复记录（2026-12-09）
+
+| 项 | 状态 | 实现位置 | 回归测试 |
+| --- | --- | --- | --- |
+| D1 曲库超时与错误可见（P2-F1） | 已修复 | `playerStore.ts`：请求超时 10s（可注入），超时写 `libraryError` 并保留上次列表，成功清除；手动刷新与背景请求分离；请求序号守卫旧响应覆盖 | `playerStore.refresh.test.mjs`（5 例） |
+| D2 会话清空/删除与流式竞态（P2-F2） | 已修复 | `ChatPanel.svelte`：外部清空先取消流式并无条件重置；`_lastSyncId` 处理完成后更新；回写前校验会话仍存在；加载请求可中止并丢弃迟到响应 | `streamGuard.test.mjs` 等（清空后丢弃回写） |
+| D3 歌词防抖与删/插行串行化（P2-F3） | 已修复 | `playerStore.ts` 新增按 song+index 的保存队列与 `flushSaves`；`LyricsPanel.svelte` 结构变更前先 flush、清定时器，单条失败保留剩余队列并重新拉取 | `playerStore.test.mjs`（3 例） |
+| D4 生成提案幂等（P2-F4） | 已修复 | `assistant_tools.py`：提案保留 `request_id`（不再 exclude）；`assistant_service.py`：按 `conversation_id + tool_call_id`／稳定键短路，`JobConflictError` 转返回既有任务，旧提案派生稳定键 | `test_audit_batch_d_idempotency.py`（4 例） |
+| D5 Electron 启动与健康加固（P2-E1/E2/E3） | 已修复 | 新增 `electron/startupPolicy.cjs`：打包态忽略 `ELECTRON_RENDERER_URL`、仅放行本机 URL、端口范围校验、smoke 打包需双重开关；`main.cjs`：sidecar 退出记录与最多 2 次退避重启、bootstrap 失败弹框退出、splash 兜底提前注册、健康 nonce；`backendRuntime.cjs` 校验 nonce；`GET /api/health` 返回 nonce/version；`preload.cjs` + `App.svelte` 展示服务断开告警 | `startupPolicy.test.cjs`（8 例）、`test_health.py`、`backendRuntime.test.cjs` |
+
+**验证结果**：后端 305 项通过、前端 90 项通过、`svelte-check` 0 errors / 0 warnings、Electron 44 项通过（含新增 8 项）。
+
+**说明与遗留**：
+- 打包冒烟未在本轮执行（需先构建产物）；已为其补 `KARAOKE_SMOKE_ALLOW_PACKAGED=1` 显式开关。
+- `npm run dev` 仍走 `KARAOKE_BACKEND_EXTERNAL=1` 直连 8765，外部后端不校验 nonce，行为不变。
+- ChatPanel/LyricsPanel 以可抽出的状态机与保存队列覆盖，未引入 DOM 测试环境实例化整组件。
+- 剩余批次 E（P3）：日志脱敏、模型文件校验、前端渲染细节、Electron 权限默认放行等，按迭代吸收。
+
 ## 附录 B：与上一轮审计（`audit-codebase-health`）的关系
 
 - 上一轮 P1「流式回答跨会话串写」已通过 `streamGuard` 与相关测试修复，本轮复跑前端 78 项测试通过，未再列为缺陷。

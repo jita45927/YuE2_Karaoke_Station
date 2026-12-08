@@ -23,5 +23,11 @@ const desktopLyrics = Object.freeze({
 
 contextBridge.exposeInMainWorld('karaoke', Object.freeze({
   getRuntimeInfo: () => ipcRenderer.invoke('app:get-runtime-info'),
+  onBackendStatus: (callback) => {
+    if (typeof callback !== 'function') throw new TypeError('callback 必须是函数');
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('backend:status', listener);
+    return () => ipcRenderer.removeListener('backend:status', listener);
+  },
   desktopLyrics,
 }));

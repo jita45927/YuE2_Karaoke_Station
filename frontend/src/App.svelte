@@ -34,6 +34,7 @@
   import type { HealthResponse, LyricsState, PlaybackState } from './lib/types';
 
   let serviceState: 'connecting' | 'online' | 'offline' = 'connecting';
+  let backendOfflineMessage = '';
   let settingsOpen = false;
   let themeMenuOpen = false;
   let accentTheme: AccentThemeId = readStoredAccentTheme();
@@ -140,6 +141,16 @@
     const stopDesktopToggle = window.karaoke?.desktopLyrics.onTogglePlayback(() => {
       void togglePlayback();
     });
+    // 主进程 sidecar 崩溃/重启结果：断开时顶部告警，恢复后自动移除。
+    const stopBackendStatus = window.karaoke?.onBackendStatus?.((status) => {
+      if (!status) return;
+      if (status.online) {
+        backendOfflineMessage = '';
+        return;
+      }
+      backendOfflineMessage = status.message || '本地服务已停止，请重启应用';
+      serviceState = 'offline';
+    });
     const stopLibrarySync = startLibrarySync();
 
     async function checkHealth() {
@@ -190,6 +201,7 @@
       clearInterval(lyricsTicker);
       stopLibrarySync();
       stopDesktopToggle?.();
+      stopBackendStatus?.();
       desktopSyncQueue = desktopSyncQueue.then(async () => {
         try {
           await syncDesktopLyrics(emptyPlayback, emptyLyrics);
@@ -211,6 +223,17 @@
 />
 
 <div class="app-shell">
+  {#if backendOfflineMessage}
+    <div class="backend-alert" role="alert">
+      <span>{backendOfflineMessage}</span>
+      <button
+        type="button"
+        class="backend-alert-close"
+        aria-label="关闭提示"
+        on:click={() => { backendOfflineMessage = ''; }}
+      >×</button>
+    </div>
+  {/if}
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">
@@ -343,3 +366,34 @@
 {#if settingsOpen}
   <ServiceSettingsDialog on:close={() => { settingsOpen = false; }} />
 {/if}
+
+<style>
+  .backend-alert {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 28px;
+    color: #e3b1b1;
+    background: rgba(224, 113, 113, 0.12);
+    border-bottom: 1px solid rgba(224, 113, 113, 0.28);
+    font-size: 12px;
+  }
+  .backend-alert-close {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid rgba(224, 113, 113, 0.3);
+    border-radius: 6px;
+    color: inherit;
+    background: transparent;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .backend-alert-close:hover {
+    background: rgba(224, 113, 113, 0.16);
+  }
+</style>

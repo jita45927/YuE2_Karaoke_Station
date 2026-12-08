@@ -58,7 +58,12 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         self.assertEqual(
             health.json(),
-            {"status": "ok", "service": "karaoke-backend"},
+            {
+                "status": "ok",
+                "service": "karaoke-backend",
+                "version": "1.0.0-dev.3",
+                "nonce": "",
+            },
         )
 
         response = self.client.get("/api/settings")

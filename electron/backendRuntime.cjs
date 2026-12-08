@@ -2,14 +2,20 @@ const net = require('node:net');
 
 const BACKEND_SERVICE_ID = 'karaoke-backend';
 
-/** 只接受本应用后端返回的健康响应，避免连到占用同一端口的其他进程。 */
-function isBackendHealthPayload(payload) {
-  return Boolean(
+/**
+ * 只接受本应用后端返回的健康响应，避免连到占用同一端口的其他进程。
+ * 提供了 expectedNonce 时还要求响应携带同一 nonce，防止旧版/孤儿后端冒充。
+ */
+function isBackendHealthPayload(payload, expectedNonce = '') {
+  const valid = Boolean(
     payload
       && typeof payload === 'object'
       && payload.status === 'ok'
       && payload.service === BACKEND_SERVICE_ID,
   );
+  if (!valid) return false;
+  if (!expectedNonce) return true;
+  return payload.nonce === expectedNonce;
 }
 
 /** 让系统分配一个当前可绑定的本机端口，用于 sidecar 启动。 */
@@ -30,7 +36,12 @@ function findFreePort(host = '127.0.0.1') {
 async function waitForBackend(
   url,
   timeoutMs,
-  { intervalMs = 250, requestTimeoutMs = 1200, fetchImpl = fetch } = {},
+  {
+    intervalMs = 250,
+    requestTimeoutMs = 1200,
+    fetchImpl = fetch,
+    expectedNonce = '',
+  } = {},
 ) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -38,7 +49,7 @@ async function waitForBackend(
       const response = await fetchImpl(`${url}/api/health`, {
         signal: AbortSignal.timeout(requestTimeoutMs),
       });
-      if (response.ok && isBackendHealthPayload(await response.json())) return true;
+      if (response.ok && isBackendHealthPayload(await response.json(), expectedNonce)) return true;
     } catch {
       // 后端尚未就绪、响应超时或不是本应用服务，继续等待
     }

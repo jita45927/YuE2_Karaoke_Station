@@ -116,8 +116,14 @@ let loadedSongId: string | null = null;
 let lyricsRequest = 0;
 let lyricsAbortController: AbortController | null = null;
 let lyricsAttemptedUrl: string | null = null;
-let refreshPromise: Promise<Song[]> | null = null;
-let refreshController: AbortController | null = null;
+// 请求超时必须明显大于轮询间隔，慢盘第一次预热才不会被误判为失败
+export const LIBRARY_REQUEST_TIMEOUT_MS = 10_000;
+export const LIBRARY_TIMEOUT_MESSAGE = '曲库加载超时，正在重试';
+// 最近一次发起 / 已应用的请求序号：旧响应不能覆盖新响应
+let refreshStartedSeq = 0;
+let refreshAppliedSeq = 0;
+let manualRefreshPromise: Promise<Song[]> | null = null;
+let backgroundRefreshPromise: Promise<Song[]> | null = null;
 
 function persistPreferences(): void {
   const state = get(playbackStore);
@@ -230,36 +236,183 @@ export function load(library: Song[]): void {
   }
 }
 
-export async function refreshLibrary(options: { background?: boolean } = {}): Promise<Song[]> {
-  // 已有请求在跑时直接复用它；只有在真正发请求时才创建 controller 与超时
-  if (refreshPromise) return refreshPromise;
+export interface LyricTimingSave {
+  songId: string;
+  index: number;
+  seconds: number;
+}
 
+export interface LyricTimingSaveQueueResult {
+  failed: LyricTimingSave[];
+}
+
+export interface LyricTimingSaveQueueOptions {
+  save: (item: LyricTimingSave) => Promise<void>;
+  debounceMs?: number;
+  /** 单项保存失败时立即回调，便于逐项上报。 */
+  onError?: (error: unknown) => void;
+  /** 一轮保存结束（含失败重试前）后的回调，用于提示错误并刷新界面。 */
+  onSettled?: (result: LyricTimingSaveQueueResult) => void | Promise<void>;
+}
+
+export interface LyricTimingSaveQueue {
+  queue(item: LyricTimingSave): void;
+  flush(): Promise<LyricTimingSaveQueueResult>;
+  cancelTimer(): void;
+  readonly pendingCount: number;
+  readonly saving: boolean;
+}
+
+function lyricTimingSaveKey(item: LyricTimingSave): string {
+  return `${item.songId}:${item.index}`;
+}
+
+/**
+ * 歌词时间保存队列：同一行（songId + index）只保留最新值，250ms 尾随防抖、串行提交。
+ * 单次 flush 内逐项继续尝试剩余项；失败项保留在队列中等待下次 flush 重试，
+ * 不会像旧的整批 clear 那样丢弃后续改动，也不会与在途请求并发写同一行。
+ */
+export function createLyricTimingSaveQueue(
+  options: LyricTimingSaveQueueOptions,
+): LyricTimingSaveQueue {
+  const debounceMs = options.debounceMs ?? 250;
+  const pending = new Map<string, LyricTimingSave>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let running: Promise<LyricTimingSaveQueueResult> | null = null;
+
+  function cancelTimer(): void {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  async function drain(): Promise<LyricTimingSaveQueueResult> {
+    const attempted = new Set<LyricTimingSave>();
+    const failed: LyricTimingSave[] = [];
+    while (true) {
+      const batch = [...pending.entries()]
+        .filter(([, item]) => !attempted.has(item))
+        .sort((left, right) => right[1].index - left[1].index);
+      if (batch.length === 0) break;
+      for (const [key, item] of batch) {
+        attempted.add(item);
+        try {
+          await options.save(item);
+          // 写入成功且期间没有产生更新的值时才移出队列
+          if (pending.get(key) === item) pending.delete(key);
+        } catch (error) {
+          // 保留失败项，继续尝试本批其余改动；新值入队后会在下一轮覆盖重试
+          if (!failed.some((entry) => lyricTimingSaveKey(entry) === key)) failed.push(item);
+          options.onError?.(error);
+        }
+      }
+    }
+    const result = { failed };
+    await options.onSettled?.(result);
+    return result;
+  }
+
+  async function flush(): Promise<LyricTimingSaveQueueResult> {
+    cancelTimer();
+    // 串行化：已有批次在跑时复用，新改动会被该批次循环吸收，绝不并发写同一行
+    if (running) return running;
+    const task = drain();
+    running = task;
+    try {
+      return await task;
+    } finally {
+      if (running === task) running = null;
+    }
+  }
+
+  return {
+    queue(item: LyricTimingSave): void {
+      pending.set(lyricTimingSaveKey(item), item);
+      cancelTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        void flush();
+      }, debounceMs);
+    },
+    flush,
+    cancelTimer,
+    get pendingCount(): number {
+      return pending.size;
+    },
+    get saving(): boolean {
+      return running !== null;
+    },
+  };
+}
+
+
+export interface RefreshLibraryOptions {
+  background?: boolean;
+  /** 覆盖请求超时阈值，便于测试注入；默认 10s。 */
+  timeoutMs?: number;
+}
+
+export function refreshLibrary(options: RefreshLibraryOptions = {}): Promise<Song[]> {
+  const background = Boolean(options.background);
+  if (background) {
+    // 手动请求本身就是最新快照，后台轮询直接复用它；否则复用同类型在途请求，避免叠加并发
+    if (manualRefreshPromise) return manualRefreshPromise;
+    if (backgroundRefreshPromise) return backgroundRefreshPromise;
+  } else if (manualRefreshPromise) {
+    return manualRefreshPromise;
+  }
+  return startRefresh(background, options.timeoutMs ?? LIBRARY_REQUEST_TIMEOUT_MS);
+}
+
+function startRefresh(background: boolean, timeoutMs: number): Promise<Song[]> {
+  const request = ++refreshStartedSeq;
   const controller = new AbortController();
-  refreshController = controller;
-  const timeoutId = setTimeout(() => controller.abort(), 3000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
-  // 定时轮询保持静默，避免空曲库在“加载中”与空状态之间反复切换
-  if (!options.background) libraryLoading.set(true);
-  refreshPromise = (async () => {
+  // 定时轮询保持静默，避免空曲库在“加载中”与空状态之间反复切换；手动刷新复用同一加载状态作为反馈
+  if (!background) libraryLoading.set(true);
+
+  const task = (async (): Promise<Song[]> => {
     try {
       const library = await fetchSongs(controller.signal);
+      // 超时后即使 fetch 不响应 abort 也要按超时处理，不能静默写入旧数据
+      if (timedOut || controller.signal.aborted) throw new DOMException('请求超时', 'AbortError');
+      // 逆序返回的旧快照不能覆盖已经应用的新快照
+      if (request < refreshAppliedSeq) return get(songStore);
+      refreshAppliedSeq = request;
       load(library);
-      if (!controller.signal.aborted) libraryError.set(null);
+      libraryError.set(null);
       return get(songStore);
     } catch (error) {
-      if (!isAbortError(error)) {
-        libraryError.set(normalizeNetworkError(error).message);
-        console.warn('[playerStore] 曲库刷新失败', error);
+      // 只有最新发起的请求才允许写错误，旧请求失败不能覆盖新结果
+      if (request === refreshStartedSeq) {
+        if (timedOut) {
+          libraryError.set(LIBRARY_TIMEOUT_MESSAGE);
+          console.warn('[playerStore] 曲库加载超时', error);
+        } else if (!isAbortError(error)) {
+          libraryError.set(normalizeNetworkError(error).message);
+          console.warn('[playerStore] 曲库刷新失败', error);
+        }
       }
+      // 失败时保留上一次成功的列表，只暴露错误
       return get(songStore);
     } finally {
       clearTimeout(timeoutId);
-      libraryLoading.set(false);
-      refreshPromise = null;
-      if (refreshController === controller) refreshController = null;
+      if (!background) libraryLoading.set(false);
+      // 同一类型同一时刻只允许一个在途请求，结束时直接清理自身引用
+      if (background) backgroundRefreshPromise = null;
+      else manualRefreshPromise = null;
     }
   })();
-  return refreshPromise;
+
+  if (background) backgroundRefreshPromise = task;
+  else manualRefreshPromise = task;
+  return task;
 }
 
 /** 手动调时或重新对齐完成后，静默重新读取当前歌曲的 LRC，避免列表闪烁。 */

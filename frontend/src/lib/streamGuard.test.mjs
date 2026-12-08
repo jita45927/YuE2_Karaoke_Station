@@ -26,3 +26,32 @@ test('取消后新轮次仍可正常工作', () => {
   const next = guard.begin();
   assert.equal(guard.isCurrent(next), true);
 });
+
+test('流式中清空/删除会话后结束回写被丢弃并保持空态', () => {
+  const guard = createStreamGuard();
+  const conversationAtStart = 'deleted-conversation';
+  const turn = guard.begin();
+  let conversationId = conversationAtStart;
+  const written = [];
+
+  // 与 ChatPanel.send() 的回写守卫一致：令牌有效且仍停留在本轮会话才允许回写
+  const writeBack = (id) => {
+    if (id && guard.isCurrent(turn) && conversationId === conversationAtStart) {
+      conversationId = id;
+      written.push(id);
+    }
+  };
+
+  // 外部清空/删除：先 cancelActiveStream 再无条件下重置为空态
+  guard.cancel();
+  conversationId = null;
+  writeBack('deleted-conversation');
+
+  assert.deepEqual(written, []);
+  assert.equal(conversationId, null);
+
+  // 清空后可以正常新发一轮并回写新会话 id
+  const nextTurn = guard.begin();
+  assert.equal(guard.isCurrent(nextTurn), true);
+  assert.equal(guard.isCurrent(turn), false);
+});

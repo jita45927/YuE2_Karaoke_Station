@@ -27,7 +27,7 @@ from app.assistant_tools import (
 )
 from app.archive import MusicArchive
 from app.conversation_store import ConversationStore
-from app.job_service import GenerationJobService
+from app.job_service import GenerationJobService, JobConflictError, JobNotFoundError
 from app.library import SongLibrary
 from app.models import CreateGenerationJobRequest, GenerationJob
 from app.settings_store import LlmSettings, SettingsStore
@@ -537,6 +537,83 @@ class AssistantService:
         except ValueError:
             return arguments
 
+    def _submitted_job(
+        self, conversation_id: str | None, tool_call_id: str | None
+    ) -> GenerationJob | None:
+        """同一提案（conversation_id + tool_call_id）已登记成功时返回既有任务。"""
+        if not conversation_id or not tool_call_id:
+            return None
+        try:
+            conversation = self.conversations.get(conversation_id)
+        except OSError:
+            return None
+        if not isinstance(conversation, dict):
+            return None
+        for message in conversation.get("messages") or []:
+            if not isinstance(message, dict):
+                continue
+            tools = message.get("tools")
+            if not isinstance(tools, list):
+                continue
+            for tool in tools:
+                if not isinstance(tool, dict) or tool.get("tool_call_id") != tool_call_id:
+                    continue
+                job_id = tool.get("job_id")
+                if not isinstance(job_id, str) or not job_id:
+                    return None
+                try:
+                    return self.jobs.get(job_id)
+                except JobNotFoundError:
+                    return None
+        return None
+
+    def _job_by_request_id(self, request_id: str) -> GenerationJob | None:
+        try:
+            for job in self.jobs.list():
+                if job.request_id == request_id:
+                    return job
+        except Exception:
+            logger.exception("按 request_id 查询既有任务失败")
+        return None
+
+    @staticmethod
+    def _stable_request_id(
+        proposal: dict,
+        conversation_id: str | None,
+        tool_call_id: str | None,
+    ) -> str:
+        """旧提案没有 request_id 时派生稳定幂等键，重复提交仍只产生一个任务。"""
+        if conversation_id and tool_call_id:
+            digest = hashlib.sha256(
+                f"{conversation_id}\0{tool_call_id}".encode("utf-8")
+            ).hexdigest()
+            return f"chat-proposal-{digest}"
+        try:
+            canonical = json.dumps(
+                proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+        except (TypeError, ValueError):
+            canonical = repr(proposal)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:40]
+        return f"chat-proposal-{digest}"
+
+    def _mark_tool_submitted(
+        self, conversation_id: str | None, tool_call_id: str | None, job: GenerationJob
+    ) -> None:
+        """回写持久化的工具记录：清掉提案、登记任务，避免刷新页面后再次出现按钮。"""
+        if not conversation_id or not tool_call_id:
+            return
+        try:
+            self.conversations.mark_tool_submitted(
+                conversation_id,
+                tool_call_id,
+                job_id=job.id,
+                job_status=job.status,
+                detail=f"任务已登记：{job.request.title}",
+            )
+        except OSError:
+            logger.exception("助手工具记录回写失败")
+
     def submit_generation_proposal(
         self,
         proposal: dict,
@@ -552,6 +629,11 @@ class AssistantService:
         """
         if not isinstance(proposal, dict):
             raise AssistantError("提案格式无效")
+        # 同一提案已提交成功：直接返回既有任务，不再创建第二个付费任务。
+        job = self._submitted_job(conversation_id, tool_call_id)
+        if job is not None:
+            self._mark_tool_submitted(conversation_id, tool_call_id, job)
+            return job
         ptype = proposal.get("type")
         params = proposal.get("params")
         if not isinstance(params, dict):
@@ -565,8 +647,22 @@ class AssistantService:
                     if key != "lyrics_from_song"
                 }
                 payload["duration_seconds"] = duration_cap()
+                request_id = payload.get("request_id")
+                if not isinstance(request_id, str) or not request_id:
+                    # 旧提案没有持久化 request_id：派生稳定键，重试仍命中同一任务。
+                    request_id = self._stable_request_id(
+                        proposal, conversation_id, tool_call_id
+                    )
+                    payload["request_id"] = request_id
                 body = CreateGenerationJobRequest.model_validate(payload)
-                job = self.jobs.create(body)
+                try:
+                    job = self.jobs.create(body)
+                except JobConflictError:
+                    # 相同 request_id 并发/重试：返回已登记的既有任务，而不是报错。
+                    existing = self._job_by_request_id(request_id)
+                    if existing is None:
+                        raise
+                    job = existing
             elif ptype == "regenerate":
                 song_id = params.get("song")
                 if not isinstance(song_id, str) or not song_id:
@@ -583,17 +679,7 @@ class AssistantService:
         except ValidationError as exc:
             raise AssistantError(_validation_message(exc)) from exc
         # 回写持久化的工具记录：清掉提案、登记任务，避免刷新页面后再次出现按钮导致重复提交
-        if conversation_id and tool_call_id:
-            try:
-                self.conversations.mark_tool_submitted(
-                    conversation_id,
-                    tool_call_id,
-                    job_id=job.id,
-                    job_status=job.status,
-                    detail=f"任务已登记：{job.request.title}",
-                )
-            except OSError:
-                logger.exception("助手工具记录回写失败")
+        self._mark_tool_submitted(conversation_id, tool_call_id, job)
         return job
 
     def stream(self, prepared: PreparedChat) -> Iterator[dict]:
@@ -816,6 +902,8 @@ class AssistantService:
                         "input": self._tool_input(arguments),
                     }
                     cache_key = (name, _canonical_arguments(arguments))
+                    # 提案的幂等键需要区分同一轮内的不同工具调用
+                    ctx.tool_call_id = call_id
                     cached_entry = tool_cache.get(cache_key)
                     if cached_entry is not None and cached_entry[0]:
                         ok, cached = cached_entry
