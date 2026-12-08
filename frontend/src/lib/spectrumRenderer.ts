@@ -137,9 +137,9 @@ function drawDots({ context, width, height, ratio, levels, palette, time }: Spec
       context.beginPath();
       context.arc(x, y, radius, 0, Math.PI * 2);
       if (row < active) {
-        context.fillStyle = rgba(palette.rgb, Math.min(1, (0.32 + (0.68 * row) / rows) * shimmer));
+        context.fillStyle = rgba(palette.rgb, Math.min(1, (0.6 + (0.4 * row) / rows) * shimmer));
       } else {
-        context.fillStyle = rgba(palette.rgb, 0.07);
+        context.fillStyle = rgba(palette.rgb, 0.09);
       }
       context.fill();
     }

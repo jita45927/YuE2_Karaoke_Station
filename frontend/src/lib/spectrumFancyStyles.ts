@@ -64,7 +64,7 @@ export function drawSpark({ context, width, height, ratio, levels, palette, time
   for (let index = 0; index < levels.length; index += 1) {
     const barHeight = Math.max(ratio * 0.6, levels[index] * (height - 2 * ratio));
     const x = index * slot + (slot - barWidth) / 2;
-    context.fillStyle = rgba(palette.rgb, 0.55);
+    context.fillStyle = rgba(palette.rgb, 0.85);
     context.fillRect(x, height - barHeight, barWidth, barHeight);
   }
   const travel = 30 * ratio;
@@ -79,7 +79,7 @@ export function drawSpark({ context, width, height, ratio, levels, palette, time
     const radius = (0.9 + random * 1.4) * ratio * (1 - progress * 0.4);
     context.beginPath();
     context.arc(x, y, radius, 0, Math.PI * 2);
-    context.fillStyle = rgba(palette.rgb, (1 - progress) * (0.35 + 0.65 * levels[index]));
+    context.fillStyle = rgba(palette.rgb, (1 - progress) * (0.65 + 0.35 * levels[index]));
     context.fill();
   }
 }
@@ -286,11 +286,12 @@ export function drawBlackHole({ context, width, height, ratio, levels, palette, 
         1 +
         lobeAmplitude * Math.sin(lobes * angle + time / 2600) +
         0.35 * lobeAmplitude * Math.sin(2 * lobes * angle - time / 3800 + 1.1) +
-        0.6 * (level - 0.25);
+        0.85 * (level - 0.25);
       // 间距系数恒正（0.9~1.1），保证内缩量始终递增
       const gapFactor = 1 + 0.1 * Math.sin(3 * angle - time / 2400);
       const shrink = maxShrink * spacing * gapFactor;
-      const pump = 1 + 0.17 * (energy - 0.2);
+      // 收缩扩张更强烈：能量脉动 + 缓慢的整体呼吸
+      const pump = 1 + 0.28 * (energy - 0.2) + 0.06 * Math.sin(time / 700);
       const baseRadius = Math.max(isInner ? 0.02 : 0.04, outline - shrink);
       const radius = baseRadius * innerScale * pump;
       points.push({
