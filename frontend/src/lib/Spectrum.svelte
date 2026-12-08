@@ -6,13 +6,19 @@
   } from './audioGraph.ts';
   import { createPlaybackAnimation } from './spectrumAnimation.ts';
   import type { PlaybackAnimation } from './spectrumAnimation.ts';
+  import { computeBandLevels, drawSpectrum, SPECTRUM_BAR_COUNT } from './spectrumRenderer.ts';
+  import { DEFAULT_SPECTRUM_STYLE } from './spectrumStyles.ts';
+  import type { SpectrumStyleId } from './spectrumStyles.ts';
 
   export let playing = false;
+  export let style: SpectrumStyleId = DEFAULT_SPECTRUM_STYLE;
 
   let canvas: HTMLCanvasElement;
   let animation: PlaybackAnimation | null = null;
+  let redraw: (() => void) | null = null;
 
   $: animation?.setPlaying(playing);
+  $: if (style && redraw) redraw();
 
   onMount(() => {
     const canvasContext = canvas.getContext('2d');
@@ -20,7 +26,7 @@
     const context: CanvasRenderingContext2D = canvasContext;
 
     const frequencies = new Uint8Array(SPECTRUM_FREQUENCY_BIN_COUNT);
-    const barCount = 24;
+    const smoothed = new Array<number>(SPECTRUM_BAR_COUNT).fill(0);
 
     function draw(): void {
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -30,23 +36,29 @@
       if (canvas.height !== height) canvas.height = height;
 
       if (!readAudioFrequencyData(frequencies)) frequencies.fill(0);
-      context.clearRect(0, 0, width, height);
-      context.fillStyle =
-        getComputedStyle(canvas).getPropertyValue('--accent').trim() || '#dfff5c';
-      const slotWidth = width / barCount;
-      const barWidth = Math.max(1, slotWidth * 0.55);
-      for (let index = 0; index < barCount; index += 1) {
-        const start = Math.floor(Math.pow(index / barCount, 1.6) * frequencies.length);
-        const end = Math.min(
-          frequencies.length,
-          Math.max(start + 1, Math.floor(Math.pow((index + 1) / barCount, 1.6) * frequencies.length)),
-        );
-        let sum = 0;
-        for (let bin = start; bin < end; bin += 1) sum += frequencies[bin];
-        const level = sum / Math.max(end - start, 1) / 255;
-        const barHeight = Math.max(ratio, level * (height - 2 * ratio));
-        context.fillRect(index * slotWidth + (slotWidth - barWidth) / 2, height - barHeight, barWidth, barHeight);
+      const levels = computeBandLevels(frequencies, SPECTRUM_BAR_COUNT);
+      for (let index = 0; index < levels.length; index += 1) {
+        const target = levels[index];
+        const current = smoothed[index];
+        // 快起慢落，让柱形/波形在鼓点后平滑回落
+        smoothed[index] = current + (target - current) * (target > current ? 0.5 : 0.12);
       }
+
+      const styles = getComputedStyle(canvas);
+      drawSpectrum({
+        context,
+        width,
+        height,
+        ratio,
+        levels: smoothed,
+        palette: {
+          accent: styles.getPropertyValue('--accent').trim() || '#dfff5c',
+          soft: styles.getPropertyValue('--accent-soft').trim() || '#b8cf65',
+          rgb: styles.getPropertyValue('--accent-rgb').trim() || '232, 255, 101',
+        },
+        style,
+        time: performance.now(),
+      });
     }
 
     const loop = createPlaybackAnimation(draw);
@@ -57,12 +69,16 @@
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('resize', handleResize);
     animation = loop;
+    redraw = () => {
+      if (!document.hidden) draw();
+    };
     loop.setHidden(document.hidden);
     loop.setPlaying(playing);
     draw();
 
     return () => {
       animation = null;
+      redraw = null;
       loop.destroy();
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('resize', handleResize);
