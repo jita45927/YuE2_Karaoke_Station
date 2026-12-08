@@ -77,6 +77,12 @@ class AlignmentSetupTests(unittest.TestCase):
             self.service._thread.join(timeout=2)
         self.assertFalse(self.service._thread is not None and self.service._thread.is_alive())
 
+    def test_run_forces_utf8_output_for_child_process(self):
+        # Windows 下子进程默认按 GBK 输出，父进程必须强制其使用 UTF-8，避免日志乱码
+        self.service._run([sys.executable, "-c", "print('中文日志测试')"])
+        log = self.service.log_path.read_text(encoding="utf-8")
+        self.assertIn("中文日志测试", log)
+
     def test_initial_state_and_successful_state_transition(self):
         initial = self.service.snapshot()
         self.assertEqual(initial["status"], "idle")

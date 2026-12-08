@@ -660,11 +660,15 @@ class AlignmentSetupService:
             raise SetupStopped()
         self._write_log("执行：" + " ".join(command))
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        # 子进程（Python worker）在 Windows 上默认按控制台代码页（GBK）输出中文，
+        # 与父进程的 UTF-8 解码不一致会产生乱码，这里统一强制 UTF-8 输出。
+        environment = dict(env) if env is not None else os.environ.copy()
+        environment.setdefault("PYTHONIOENCODING", "utf-8")
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            env=env,
+            env=environment,
             text=True,
             encoding="utf-8",
             errors="replace",
