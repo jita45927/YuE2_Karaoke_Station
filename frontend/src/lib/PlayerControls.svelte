@@ -5,6 +5,13 @@
   import { formatPlaybackTime } from './playbackModes.ts';
   import Spectrum from './Spectrum.svelte';
   import {
+    SPECTRUM_STYLES,
+    isSpectrumStyleId,
+    persistSpectrumStyle,
+    readStoredSpectrumStyle,
+  } from './spectrumStyles.ts';
+  import type { SpectrumStyleId } from './spectrumStyles.ts';
+  import {
     bindAudio,
     currentSong,
     cycleMode,
@@ -22,6 +29,7 @@
   import type { PlaybackMode } from './types.ts';
 
   let audioElement: HTMLAudioElement;
+  let spectrumStyle: SpectrumStyleId = readStoredSpectrumStyle();
 
   const modeLabels: Record<PlaybackMode, string> = {
     sequential: '顺序播放',
@@ -34,6 +42,13 @@
   function handleEqChange(event: Event): void {
     const preset = (event.currentTarget as HTMLSelectElement).value;
     if (isEqPresetId(preset)) setEqualizerPreset(preset);
+  }
+
+  function handleSpectrumStyleChange(event: Event): void {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    if (!isSpectrumStyleId(value)) return;
+    spectrumStyle = value;
+    persistSpectrumStyle(value);
   }
 
   function handleKeyboard(event: KeyboardEvent): void {
@@ -71,7 +86,7 @@
 
 <section class="player-block" aria-label="播放器">
   <div class="player-spectrum-wrap" class:playing={$playback.playing && !!$currentSong}>
-    <Spectrum playing={$playback.playing} />
+    <Spectrum playing={$playback.playing} style={spectrumStyle} />
   </div>
 
   <div class="player-info">
@@ -126,6 +141,14 @@
 
   <div class="player-footer">
     <div class="output-controls">
+      <label class="eq-control">
+        <span>频谱</span>
+        <select aria-label="频谱风格" value={spectrumStyle} on:change={handleSpectrumStyleChange}>
+          {#each SPECTRUM_STYLES as style}
+            <option value={style.id}>{style.label}</option>
+          {/each}
+        </select>
+      </label>
       <label class="eq-control">
         <span>EQ</span>
         <select aria-label="均衡器预设" value={$equalizerPreset} on:change={handleEqChange}>
