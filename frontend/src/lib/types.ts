@@ -249,6 +249,8 @@ export interface ServiceSettings {
   alignment_model_size: AlignmentModelSize;
   vram_policy: VramPolicy;
   vram_idle_minutes: number;
+  /** 后端无法收紧设置文件权限时的提示，正常为 null */
+  security_warning?: string | null;
 }
 
 export interface UpdateSettingsRequest {

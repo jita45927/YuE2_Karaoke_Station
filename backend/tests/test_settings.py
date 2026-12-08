@@ -75,6 +75,7 @@ class SettingsApiTests(unittest.TestCase):
                 "alignment_model_size": "small",
                 "vram_policy": "idle",
                 "vram_idle_minutes": 10,
+                "security_warning": None,
             },
         )
 
@@ -179,9 +180,16 @@ class SettingsApiTests(unittest.TestCase):
         self.assertNotIn("runninghub-secret", read_back.text)
         self.assertNotIn("llm-secret", read_back.text)
 
-        stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
-        self.assertEqual(stored["runninghub"]["api_key"], "runninghub-secret")
-        self.assertEqual(stored["llm"]["api_key"], "llm-secret")
+        stored_text = self.settings_path.read_text(encoding="utf-8")
+        self.assertNotIn("runninghub-secret", stored_text)
+        self.assertNotIn("llm-secret", stored_text)
+        stored = json.loads(stored_text)
+        if sys.platform.startswith("win"):
+            self.assertTrue(stored["runninghub"]["api_key"].startswith("dpapi:"))
+            self.assertTrue(stored["llm"]["api_key"].startswith("dpapi:"))
+        else:
+            self.assertEqual(stored["runninghub"]["api_key"], "runninghub-secret")
+            self.assertEqual(stored["llm"]["api_key"], "llm-secret")
 
     def test_empty_key_fields_persist_existing_keys(self) -> None:
         self.client.put(
@@ -201,9 +209,42 @@ class SettingsApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
-        self.assertEqual(stored["runninghub"]["api_key"], "runninghub-secret")
-        self.assertEqual(stored["llm"]["api_key"], "llm-secret")
         self.assertEqual(stored["llm"]["model"], "updated-model")
+        secrets = SettingsStore(self.settings_path).secrets()
+        self.assertEqual(secrets.runninghub.api_key, "runninghub-secret")
+        self.assertEqual(secrets.llm.api_key, "llm-secret")
+
+    def test_llm_base_url_must_be_https(self) -> None:
+        rejected = self.client.put(
+            "/api/settings", json={"llm_base_url": "http://example.com/v1"}
+        )
+        self.assertEqual(rejected.status_code, 422)
+        self.assertIn("https", rejected.json()["detail"])
+
+        rejected_credentials = self.client.put(
+            "/api/settings", json={"llm_base_url": "https://user:pass@example.com/v1"}
+        )
+        self.assertEqual(rejected_credentials.status_code, 422)
+
+        rejected_scheme = self.client.put(
+            "/api/settings", json={"llm_base_url": "ftp://example.com/v1"}
+        )
+        self.assertEqual(rejected_scheme.status_code, 422)
+
+        too_long = self.client.put(
+            "/api/settings", json={"llm_base_url": "https://example.com/" + "a" * 300}
+        )
+        self.assertEqual(too_long.status_code, 422)
+
+        for allowed in (
+            "https://api.example.com/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:1234/v1",
+            "http://[::1]:11434/v1",
+            "",
+        ):
+            response = self.client.put("/api/settings", json={"llm_base_url": allowed})
+            self.assertEqual(response.status_code, 200, (allowed, response.text))
 
     def test_corrupt_settings_is_quarantined_and_self_heals(self) -> None:
         self.settings_path.write_text("{broken", encoding="utf-8")
@@ -232,8 +273,8 @@ class SettingsApiTests(unittest.TestCase):
 
         self.assertEqual(self.settings_path.read_bytes(), original_bytes)
         self.assertEqual(list(self.settings_path.parent.glob("*.tmp")), [])
-        stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
-        self.assertEqual(stored["runninghub"]["api_key"], "original-secret")
+        secrets = SettingsStore(self.settings_path).secrets()
+        self.assertEqual(secrets.runninghub.api_key, "original-secret")
 
 
 class SecretPermissionTests(unittest.TestCase):
@@ -275,8 +316,8 @@ class SecretPermissionTests(unittest.TestCase):
             result = self.store.update(SettingsUpdate(runninghub_api_key="still-saved"))
 
         self.assertTrue(result.has_runninghub_key)
-        stored = json.loads(self.settings_path.read_text(encoding="utf-8"))
-        self.assertEqual(stored["runninghub"]["api_key"], "still-saved")
+        secrets = SettingsStore(self.settings_path).secrets()
+        self.assertEqual(secrets.runninghub.api_key, "still-saved")
 
 
 if __name__ == "__main__":

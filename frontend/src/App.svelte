@@ -12,7 +12,7 @@
   import PlayerControls from './lib/PlayerControls.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
   import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
-  import { getBackendUrl, responseError } from './lib/playerApi.ts';
+  import { getBackendUrl, JSON_HEADERS, responseError } from './lib/playerApi.ts';
   import {
     ACCENT_THEMES,
     applyAccentTheme,
@@ -60,7 +60,7 @@
     try {
       const response = await fetch(
         `${await getBackendUrl()}/api/generation/engine/release`,
-        { method: 'POST' },
+        { method: 'POST', headers: JSON_HEADERS, body: '{}' },
       );
       if (!response.ok) throw await responseError(response, '释放显存失败');
       const result = (await response.json()) as { released: boolean; busy: boolean };

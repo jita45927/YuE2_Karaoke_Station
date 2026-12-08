@@ -1,5 +1,5 @@
 import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
-import { getBackendUrl, responseError } from './playerApi.ts';
+import { getBackendUrl, JSON_HEADERS, responseError } from './playerApi.ts';
 import type {
   AssistantChatRequest,
   AssistantConversation,
@@ -92,7 +92,7 @@ export async function deleteConversation(
 ): Promise<{ ok: boolean; id: string }> {
   const response = await backendFetch(
     `${await baseUrl(override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}`,
-    { method: 'DELETE' },
+    { method: 'DELETE', headers: JSON_HEADERS },
   );
   if (!response.ok) throw await responseError(response, '删除会话失败');
   return (await response.json()) as { ok: boolean; id: string };
@@ -103,6 +103,7 @@ export async function deleteAllConversations(
 ): Promise<{ ok: boolean; deleted: number }> {
   const response = await backendFetch(`${await baseUrl(override)}/api/assistant/conversations`, {
     method: 'DELETE',
+    headers: JSON_HEADERS,
   });
   if (!response.ok) throw await responseError(response, '清空会话失败');
   return (await response.json()) as { ok: boolean; deleted: number };

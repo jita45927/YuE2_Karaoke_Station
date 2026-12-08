@@ -1,6 +1,7 @@
 import hmac
 import json
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -11,7 +12,7 @@ from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 
 class ImportSongPayload(BaseModel):
@@ -42,7 +43,7 @@ from app.assistant_service import (
     ConversationNotFoundError,
 )
 from app.job_service import GenerationJobService, JobConflictError, JobNotFoundError
-from app.library import SongLibrary
+from app.library import MAX_IMPORT_BYTES, SongLibrary
 from app.models import (
     CreateGenerationJobRequest,
     GenerationJob,
@@ -60,6 +61,33 @@ from app.yue2_engine import ModelDownloader, Yue2Engine
 class HealthResponse(BaseModel):
     status: str = "ok"
     service: str = "karaoke-backend"
+
+
+# 歌词文件上限，防止用超大 LRC 拖垮导入流程
+MAX_LRC_BYTES = 2 * 1024 * 1024
+# multipart 表单除音频外的边界/字段开销，内容超长时留给后续分块校验兜底
+IMPORT_MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024
+# 允许的浏览器来源：Electron 打包页（null）与本机开发端口
+LOCAL_ORIGIN = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
+
+# 导入请求必须豁免 JSON 校验，它使用 multipart/form-data
+MULTIPART_EXEMPT_PATHS = {"/api/songs/import"}
+STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+async def _read_upload_limited(upload: UploadFile, limit: int, message: str) -> bytes:
+    """分块读取上传内容，累计超过上限立即 413，避免一次性读入超大文件。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413, detail=message)
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class AlignmentDeviceUpdate(BaseModel):
@@ -173,6 +201,36 @@ def create_app(
                 return JSONResponse(status_code=401, content={"detail": detail})
         return await call_next(request)
 
+    @application.middleware("http")
+    async def guard_state_changing_requests(request: Request, call_next):
+        """跨站简单请求防护：校验 Origin，并要求状态变更请求使用 JSON。
+
+        浏览器对没有 body 的 POST/DELETE 按“简单请求”发送，不会触发预检；
+        强制 JSON Content-Type 可让跨站请求先过 CORS，再校验来源。
+        """
+        path = request.url.path
+        if request.method not in STATE_CHANGING_METHODS:
+            return await call_next(request)
+        if path != "/api" and not path.startswith("/api/"):
+            return await call_next(request)
+
+        origin = request.headers.get("origin")
+        if origin and origin != "null" and not LOCAL_ORIGIN.fullmatch(origin):
+            return JSONResponse(
+                status_code=403, content={"detail": "拒绝来自其他站点的请求"}
+            )
+
+        if path not in MULTIPART_EXEMPT_PATHS:
+            content_type = (
+                request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            )
+            if content_type != "application/json":
+                return JSONResponse(
+                    status_code=415,
+                    content={"detail": "状态变更请求必须使用 application/json"},
+                )
+        return await call_next(request)
+
     application.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=["127.0.0.1", "localhost", "testserver"],
@@ -246,7 +304,18 @@ def create_app(
                 detail="本机显存低于 8 GB，无法使用常驻显存策略；请选择定时释放或生成后释放",
             )
         previous_model = store.alignment_model()
-        updated = store.update(patch)
+        try:
+            updated = store.update(patch)
+        except ValidationError as exc:
+            detail = "服务设置不合法"
+            for error in exc.errors():
+                message = str(error.get("msg") or "")
+                if message.startswith("Value error, "):
+                    message = message[len("Value error, "):]
+                if message:
+                    detail = message
+                    break
+            raise HTTPException(status_code=422, detail=detail) from exc
         if updated.alignment_model_size != previous_model:
             # 只在用户选中新模型后下载该模型，其余模型不预下载
             setup.prepare_model(updated.alignment_model_size)
@@ -375,6 +444,7 @@ def create_app(
 
     @application.post("/api/songs/import", response_model=Song)
     async def import_song(
+        request: Request,
         title: str = "",
         audio: UploadFile = File(...),
         lrc: UploadFile | None = None,
@@ -383,12 +453,28 @@ def create_app(
         content_type = (audio.content_type or "").lower()
         if content_type and "mpeg" not in content_type and "mp3" not in content_type and "audio" not in content_type:
             raise HTTPException(status_code=400, detail="只支持 MP3 音频文件")
-        audio_bytes = await audio.read()
+        declared_length = request.headers.get("content-length")
+        if declared_length:
+            try:
+                declared = int(declared_length)
+            except ValueError:
+                declared = None
+            if declared is not None and declared > (
+                MAX_IMPORT_BYTES + IMPORT_MULTIPART_OVERHEAD_BYTES
+            ):
+                raise HTTPException(status_code=413, detail="音频文件超过 50 MB 上限")
+        audio_bytes = await _read_upload_limited(
+            audio, MAX_IMPORT_BYTES, "音频文件超过 50 MB 上限"
+        )
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="音频文件为空")
         lrc_bytes = None
         if lrc is not None:
-            lrc_bytes = await lrc.read() or None
+            lrc_bytes = (
+                await _read_upload_limited(
+                    lrc, MAX_LRC_BYTES, "LRC 歌词文件超过 2 MB 上限"
+                )
+            ) or None
         return library.import_song(
             title=title or audio.filename or "未命名",
             audio_bytes=audio_bytes,

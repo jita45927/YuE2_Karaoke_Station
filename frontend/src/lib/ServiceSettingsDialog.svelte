@@ -2,7 +2,7 @@
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import DesktopLyricsControls from './DesktopLyricsControls.svelte';
   import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
-  import { getBackendUrl, responseError } from './playerApi.ts';
+  import { getBackendUrl, JSON_HEADERS, responseError } from './playerApi.ts';
   import type {
     GenerationEngine,
     GenerationEngineState,
@@ -90,7 +90,7 @@
     try {
       const response = await fetch(
         `${await getBackendUrl()}/api/generation/engine/models/download`,
-        { method: 'POST' },
+        { method: 'POST', headers: JSON_HEADERS, body: '{}' },
       );
       if (!response.ok) throw await responseError(response, '模型下载启动失败');
       engineState = (await response.json()) as GenerationEngineState;
@@ -116,7 +116,7 @@
     try {
       const response = await fetch(
         `${await getBackendUrl()}/api/generation/engine/release`,
-        { method: 'POST' },
+        { method: 'POST', headers: JSON_HEADERS, body: '{}' },
       );
       if (!response.ok) throw await responseError(response, '释放显存失败');
       const result = (await response.json()) as {
@@ -274,6 +274,9 @@
     </header>
 
     <div class="settings-scroll">
+      {#if settings.security_warning}
+        <p class="security-warning" role="alert">{settings.security_warning}</p>
+      {/if}
       <form class="service-settings" on:submit|preventDefault={() => void save()}>
         <div class="section-heading">
           <div><h3>服务连接</h3><p>密钥只发送至本机后端，读取时仅返回是否已配置。</p></div>
@@ -577,6 +580,7 @@
   @media (max-width: 620px) { .engine-choice, .vram-choices { grid-template-columns: 1fr; } }
   .reload-button { flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; color: #8e8e98; background: transparent; font-size: 9px; cursor: pointer; }
   .settings-message { margin: 0; padding: 9px 11px; border-radius: 7px; font-size: 10px; line-height: 1.6; }
+  .security-warning { margin: 0; padding: 9px 11px; border: 1px solid rgba(224,176,96,.35); border-radius: 7px; color: #e0b060; background: rgba(224,176,96,.08); font-size: 10px; line-height: 1.6; }
   .settings-message.error { color: #d99595; background: rgba(200,90,90,.08); }
   .settings-message.success { color: var(--accent-soft); background: rgba(var(--accent-rgb), .07); }
   .save-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }

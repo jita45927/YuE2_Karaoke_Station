@@ -17,6 +17,9 @@ from app.models import GenerationJob, LyricsState, Song
 _SONG_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
+# 单个导入音频的大小上限，避免无上限占用内存/磁盘
+MAX_IMPORT_BYTES = 50 * 1024 * 1024
+
 
 def validate_song_id(song_id: str) -> str:
     if not _SONG_ID.fullmatch(song_id):
@@ -515,6 +518,8 @@ class SongLibrary:
 
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="音频文件为空")
+        if len(audio_bytes) > MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail="音频文件超过 50 MB 上限")
         if len(audio_bytes) < 64:
             raise HTTPException(status_code=400, detail="音频文件过小")
         song_id = uuid.uuid4().hex

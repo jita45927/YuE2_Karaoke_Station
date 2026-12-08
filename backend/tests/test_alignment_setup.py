@@ -367,7 +367,10 @@ class AlignmentSetupApiTests(unittest.TestCase):
             response = client.get("/api/alignment/setup")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), self.state)
-            retry = client.post("/api/alignment/setup/retry")
+            retry = client.post(
+                "/api/alignment/setup/retry",
+                headers={"Content-Type": "application/json"},
+            )
             self.assertEqual(retry.status_code, 200)
             self.assertEqual(retry.json(), self.state)
             self.setup.start.assert_not_called()

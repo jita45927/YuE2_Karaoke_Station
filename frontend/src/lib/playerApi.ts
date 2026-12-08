@@ -4,6 +4,12 @@ import { withApiToken } from './apiToken.ts';
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8765';
 let backendUrlPromise: Promise<string> | null = null;
 
+/**
+ * 状态变更请求必须标注 JSON，后端据此拒绝跨站“简单请求”。
+ * 没有请求体的 POST 用空对象占位，确保 Content-Type 生效。
+ */
+export const JSON_HEADERS: Record<string, string> = { 'Content-Type': 'application/json' };
+
 export function getBackendUrl(): Promise<string> {
   if (!backendUrlPromise) {
     backendUrlPromise = (async () => {
@@ -50,7 +56,7 @@ export async function fetchSongLyrics(song: Song, signal?: AbortSignal): Promise
 export async function retrySongLyrics(songId: string): Promise<void> {
   const response = await fetch(
     `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/retry`,
-    { method: 'POST' },
+    { method: 'POST', headers: JSON_HEADERS, body: '{}' },
   );
   if (!response.ok) throw await responseError(response, '歌词重试失败，请稍后再试');
 }
@@ -90,7 +96,7 @@ export async function updateLyricText(
 export async function deleteLyricLine(songId: string, lineIndex: number): Promise<void> {
   const response = await fetch(
     `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/lyrics/lines/${encodeURIComponent(lineIndex)}`,
-    { method: 'DELETE' },
+    { method: 'DELETE', headers: JSON_HEADERS },
   );
   if (!response.ok) throw await responseError(response, '歌词行删除失败');
 }
@@ -114,7 +120,7 @@ export async function insertLyricLine(
 export async function regenerateSong(songId: string): Promise<GenerationJob> {
   const response = await fetch(
     `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/regenerate`,
-    { method: 'POST' },
+    { method: 'POST', headers: JSON_HEADERS, body: '{}' },
   );
   if (!response.ok) throw await responseError(response, '重新生成失败');
   return (await response.json()) as GenerationJob;
@@ -123,7 +129,7 @@ export async function regenerateSong(songId: string): Promise<GenerationJob> {
 export async function retryDownload(songId: string): Promise<GenerationJob> {
   const response = await fetch(
     `${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}/retry-download`,
-    { method: 'POST' },
+    { method: 'POST', headers: JSON_HEADERS, body: '{}' },
   );
   if (!response.ok) throw await responseError(response, '重试下载失败');
   return (await response.json()) as GenerationJob;
@@ -132,6 +138,7 @@ export async function retryDownload(songId: string): Promise<GenerationJob> {
 export async function deleteSong(songId: string): Promise<void> {
   const response = await fetch(`${await getBackendUrl()}/api/songs/${encodeURIComponent(songId)}`, {
     method: 'DELETE',
+    headers: JSON_HEADERS,
   });
   if (!response.ok) throw await responseError(response, '歌曲删除失败');
 }
@@ -156,6 +163,8 @@ export async function importSong(
 export async function purgeFailedJobs(): Promise<{ ok: boolean; removed_jobs: number }> {
   const response = await fetch(`${await getBackendUrl()}/api/generation/jobs/purge-failed`, {
     method: 'POST',
+    headers: JSON_HEADERS,
+    body: '{}',
   });
   if (!response.ok) throw await responseError(response, '清理失败任务失败');
   return (await response.json()) as { ok: boolean; removed_jobs: number };
@@ -164,6 +173,8 @@ export async function purgeFailedJobs(): Promise<{ ok: boolean; removed_jobs: nu
 export async function openSongsFolder(): Promise<{ ok: boolean; path: string }> {
   const response = await fetch(`${await getBackendUrl()}/api/songs/folder/open`, {
     method: 'POST',
+    headers: JSON_HEADERS,
+    body: '{}',
   });
   if (!response.ok) throw await responseError(response, '无法打开音乐文件夹');
   return (await response.json()) as { ok: boolean; path: string };
@@ -186,6 +197,8 @@ export async function exportSongs(): Promise<{
 }> {
   const response = await fetch(`${await getBackendUrl()}/api/songs/export`, {
     method: 'POST',
+    headers: JSON_HEADERS,
+    body: '{}',
   });
   if (!response.ok) throw await responseError(response, '导出失败');
   return (await response.json()) as {

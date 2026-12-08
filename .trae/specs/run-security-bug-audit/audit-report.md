@@ -529,7 +529,22 @@ $env:KARAOKE_BACKEND_PORT = "8775"
 **说明与遗留**：
 - 开发态/网页版无 `KARAOKE_API_TOKEN` 时认证关闭，行为与修复前一致；打包态由 Electron 生成并下发 token，因此强制生效。
 - 媒体资源（音频、LRC）改用 `?token=` 传递，令牌会出现在本机后端的请求日志中；仅本机可见，后续可改为一次性短期票证。
-- 本批次未包含：CSRF/Content-Type 强制、上传大小限制、LLM Base URL 校验、Key 加密（批次 B）；GBK 旧文件编辑 500（P2-I2，批次 C；新导入已统一转 UTF-8）。
+
+## 附录 D：批次 B 修复记录（2026-12-09）
+
+| 项 | 状态 | 实现位置 | 回归测试 |
+| --- | --- | --- | --- |
+| B1 跨站请求防护（P2-S1） | 已修复 | `backend/app/main.py`：新增 `guard_state_changing_requests` 中间件——状态变更请求的 `Origin` 非 `null`/非本机 → 403；除 multipart 导入外必须 `application/json` → 否则 415。前端 8 个无 body 调用补 JSON 头与 `body: '{}'`（`playerApi.ts`、`App.svelte`、`alignmentSetupApi.ts`、`ServiceSettingsDialog.svelte`、`assistantApi.ts`） | `backend/tests/test_audit_batch_b.py`（4 项：403/同源 200/缺 JSON 415/import 豁免） |
+| B1 上传大小限制（P2-S2） | 已修复 | `backend/app/library.py`：`MAX_IMPORT_BYTES = 50MB`，`import_song` 超限 413；`main.py`：先查 `Content-Length`，音频与 LRC 均分块读取并限流（LRC 2MB） | `backend/tests/test_audit_batch_b.py`（超限 413、正常导入 200） |
+| B2 LLM 地址校验（P2-S3） | 已修复 | `backend/app/settings_store.py`：`normalize_llm_base_url()` + `LlmSettings` 赋值校验（仅 https，本机可 http，禁 userinfo，≤300 字符），旧配置宽松读取不隔离；`assistant_llm.py` 请求前防御性校验；`main.py` 将校验异常转为 422 中文提示 | `backend/tests/test_settings.py` 新增地址校验用例 |
+| B3 Key 加密与权限告警（P2-S4） | 已修复 | 新增 `backend/app/secret_store.py`（Windows DPAPI 加解密，非 Windows 原样降级并告警）；`settings_store.py` 写盘加密、读取解密、旧明文兼容；`_restrict_permissions` 失败经 `ServiceSettings.security_warning` 回传；设置对话框顶部显示告警 | `backend/tests/test_secret_store.py`（往返、磁盘无明文、旧明文兼容、ACL 告警） |
+
+**验证结果**：后端 288 项通过、前端 81 项通过、`svelte-check` 0 errors / 0 warnings、Electron 36 项通过。
+
+**说明与遗留**：
+- 打包态页面 `Origin: null` 仍被放行（必需），但跨站写入同时受一次性 token 约束；开发态无 token 时仅靠 Origin/JSON 约束，属可接受的本机开发场景。
+- 令牌与媒体 URL 仍会出现在本机请求日志；如需进一步收敛可改为短期票证。
+- 本批次未包含：`cancel`/完成竞态、任务总超时、删除与对齐子进程协调、LRC 共享锁、GBK 旧文件编辑 500（批次 C）；前端轮询与 Electron 启动项（批次 D）。
 
 ## 附录 B：与上一轮审计（`audit-codebase-health`）的关系
 

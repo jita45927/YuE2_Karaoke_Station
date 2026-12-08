@@ -8,7 +8,7 @@ import urllib.request
 from collections.abc import Iterator
 from typing import Any
 
-from app.settings_store import LlmSettings
+from app.settings_store import LlmSettings, normalize_llm_base_url
 
 READ_TIMEOUT = 120
 MAX_STREAM_SECONDS = 180
@@ -21,7 +21,10 @@ class LlmError(RuntimeError):
 
 
 def chat_url(base_url: str) -> str:
-    base = base_url.strip().rstrip("/")
+    try:
+        base = normalize_llm_base_url(base_url).rstrip("/")
+    except ValueError as exc:
+        raise LlmError(f"大模型接口地址不合法：{exc}") from exc
     if not base:
         raise LlmError("未配置大模型接口地址，请先完成服务设置")
     if base.endswith("/chat/completions"):

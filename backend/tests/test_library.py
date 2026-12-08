@@ -63,7 +63,13 @@ class LibraryApiTests(unittest.TestCase):
         pending_lyrics = self.client.get(f"/api/songs/{job['song_id']}/lyrics")
         self.assertEqual(pending_lyrics.status_code, 404)
         self.assertEqual(pending_lyrics.json()["lyrics_status"], "pending")
-        self.assertEqual(self.client.post(f"/api/generation/jobs/{job['id']}/cancel").json()["status"], "cancelled")
+        self.assertEqual(
+            self.client.post(
+                f"/api/generation/jobs/{job['id']}/cancel",
+                headers={"Content-Type": "application/json"},
+            ).json()["status"],
+            "cancelled",
+        )
         self.assertEqual(self.client.get(f"/api/songs/{job['song_id']}").json()["status"], "failed")
 
     def test_download_failed_song_exposes_retry_and_recovers(self):
@@ -83,7 +89,10 @@ class LibraryApiTests(unittest.TestCase):
         self.assertTrue(song["can_retry_download"])
         self.assertIn("下载失败", song["error"])
 
-        retry = self.client.post(f"/api/songs/{job.song_id}/retry-download")
+        retry = self.client.post(
+            f"/api/songs/{job.song_id}/retry-download",
+            headers={"Content-Type": "application/json"},
+        )
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertEqual(retry.json()["status"], "running")
 
@@ -98,7 +107,10 @@ class LibraryApiTests(unittest.TestCase):
 
     def test_retry_download_conflicts_for_healthy_song(self):
         job = self.create_ready_job()
-        response = self.client.post(f"/api/songs/{job.song_id}/retry-download")
+        response = self.client.post(
+            f"/api/songs/{job.song_id}/retry-download",
+            headers={"Content-Type": "application/json"},
+        )
         self.assertEqual(response.status_code, 409)
 
     def test_ready_song_lyrics_pending_and_range(self):
@@ -241,7 +253,10 @@ class LibraryApiTests(unittest.TestCase):
         target, lrc = self._seed_lrc_with_indexes(job)
         original = (target / "lyrics.txt").read_text(encoding="utf-8")
 
-        resp = self.client.delete(f"/api/songs/{job.song_id}/lyrics/lines/1")
+        resp = self.client.delete(
+            f"/api/songs/{job.song_id}/lyrics/lines/1",
+            headers={"Content-Type": "application/json"},
+        )
         self.assertEqual(resp.status_code, 200, resp.text)
 
         text = lrc.read_text(encoding="utf-8")
@@ -256,7 +271,10 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual((target / "lyrics.txt").read_text(encoding="utf-8"), original)
 
         self.assertEqual(
-            self.client.delete(f"/api/songs/{job.song_id}/lyrics/lines/9").status_code,
+            self.client.delete(
+                f"/api/songs/{job.song_id}/lyrics/lines/9",
+                headers={"Content-Type": "application/json"},
+            ).status_code,
             400,
         )
 
@@ -300,7 +318,10 @@ class LibraryApiTests(unittest.TestCase):
         song_url = f"/api/songs/{job.song_id}/lyrics"
 
         for _ in range(3):
-            resp = self.client.delete(f"{song_url}/lines/0")
+            resp = self.client.delete(
+                f"{song_url}/lines/0",
+                headers={"Content-Type": "application/json"},
+            )
             self.assertEqual(resp.status_code, 200, resp.text)
         self.assertEqual(lrc.read_text(encoding="utf-8"), "")
         # GET /lyrics 返回 LRC 文本；空文件时也是 200，前端按文本解析为空列表
@@ -379,7 +400,10 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"], "歌曲生成失败，无法播放")
 
     def test_delete_unknown_song_returns_404(self):
-        response = self.client.delete("/api/songs/unknown-song")
+        response = self.client.delete(
+            "/api/songs/unknown-song",
+            headers={"Content-Type": "application/json"},
+        )
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "歌曲不存在")
 
@@ -389,7 +413,10 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual(self.jobs.get(job.id).status, "running")
         self.fake.cancel_result = {"ok": False}
 
-        response = self.client.delete(f"/api/songs/{job.song_id}")
+        response = self.client.delete(
+            f"/api/songs/{job.song_id}",
+            headers={"Content-Type": "application/json"},
+        )
         self.assertEqual(response.status_code, 409)
         self.assertIn("删除失败", response.json()["detail"])
         self.assertEqual(self.jobs.get(job.id).status, "running")
@@ -397,7 +424,10 @@ class LibraryApiTests(unittest.TestCase):
     def test_delete_running_song_cancels_and_removes_tracking(self):
         job = self.jobs.create(job_body(request_id="running-delete-ok"))
         self.jobs.run_once()
-        response = self.client.delete(f"/api/songs/{job.song_id}")
+        response = self.client.delete(
+            f"/api/songs/{job.song_id}",
+            headers={"Content-Type": "application/json"},
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.fake.cancel_calls, 1)
         self.assertEqual(self.jobs.list(), [])
