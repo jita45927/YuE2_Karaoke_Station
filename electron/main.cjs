@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
-const { DesktopLyricsController } = require('./desktopLyrics.cjs');
+const { DesktopLyricsController, applyPermissionPolicy, isAllowedExternalUrl } = require('./desktopLyrics.cjs');
 const { findFreePort, waitForBackend } = require('./backendRuntime.cjs');
 const { terminateProcessTree } = require('./processTree.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
@@ -27,6 +27,36 @@ const isPackagedRuntime = app.isPackaged && !process.defaultApp;
 const rendererUrl = resolveRendererUrl({ isPackaged: isPackagedRuntime, env: process.env });
 const isSmokeInstance = resolveSmokeMode({ isPackaged: isPackagedRuntime, env: process.env });
 const usesExternalBackend = process.env.KARAOKE_BACKEND_EXTERNAL === '1';
+const mainIndexFileUrl = pathToFileURL(path.join(projectRoot, 'frontend', 'dist', 'index.html'));
+const splashFileUrl = pathToFileURL(path.join(__dirname, 'splash.html')).href;
+
+/** 判断 IPC 来源是否为主窗口允许的来源：开发态同源 localhost，打包态仅本地 index.html。 */
+function isAllowedSenderUrl(sourceUrl) {
+  if (!sourceUrl) return false;
+  if (rendererUrl) {
+    try {
+      return new URL(sourceUrl).origin === new URL(rendererUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const parsed = new URL(sourceUrl);
+    return parsed.protocol === 'file:' && parsed.pathname === mainIndexFileUrl.pathname;
+  } catch {
+    return false;
+  }
+}
+
+/** 校验 IPC sender；不匹配时记录 warning 并返回 null，调用方据此拒绝请求。 */
+function assertSender(event, { allowSplash = false } = {}) {
+  const sourceUrl = event?.senderFrame?.url || '';
+  if (allowSplash && sourceUrl === splashFileUrl) return event.senderFrame;
+  if (isAllowedSenderUrl(sourceUrl)) return event.senderFrame;
+  console.warn(`[ipc] 已拒绝来源不明的请求：${sourceUrl || '(unknown)'}`);
+  return null;
+}
+
 let backendPort = '';
 let backendUrl = '';
 
@@ -267,11 +297,14 @@ function createSplash() {
       preload: path.join(__dirname, 'splash-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       devTools: false,
     },
   });
 
+  applyPermissionPolicy(splashWindow.webContents.session);
+  splashWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  splashWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   void splashWindow.loadFile(path.join(__dirname, 'splash.html'));
   splashWindow.once('ready-to-show', () => splashWindow?.show());
   splashWindow.on('closed', () => { splashWindow = null; });
@@ -308,6 +341,7 @@ function createWindow() {
   });
 
   desktopLyrics?.setMainWindow(mainWindow);
+  applyPermissionPolicy(mainWindow.webContents.session);
   attachMainWindowDiagnostics(mainWindow);
   // 主窗口渲染完成 → 放行 splash 收尾；若 splash 已不在，则直接显示主窗口
   mainWindow.once('ready-to-show', () => {
@@ -320,8 +354,10 @@ function createWindow() {
     desktopLyrics?.closeWindow();
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
+    if (isAllowedExternalUrl(url)) {
       void shell.openExternal(url);
+    } else {
+      console.warn(`[window-open] 已阻止打开外部链接：${url}`);
     }
     return { action: 'deny' };
   });
@@ -369,19 +405,29 @@ async function bootstrap() {
   }
   backendUrl = `http://127.0.0.1:${backendPort}`;
 
-  ipcMain.handle('app:get-runtime-info', () => ({
-    platform: process.platform,
-    backend_url: backendUrl,
-    api_token: apiToken,
-    electron_version: process.versions.electron,
-  }));
+  ipcMain.handle('app:get-runtime-info', (event) => {
+    if (!assertSender(event)) return null;
+    return {
+      platform: process.platform,
+      backend_url: backendUrl,
+      api_token: apiToken,
+      electron_version: process.versions.electron,
+    };
+  });
 
-  ipcMain.handle('splash:get-data', () => splashPayload());
-  ipcMain.handle('splash:wait-ready', () => new Promise((resolve) => {
-    if (mainReady) return resolve(true);
-    splashReadyResolve = () => resolve(true);
-  }));
-  ipcMain.on('splash-done', () => {
+  ipcMain.handle('splash:get-data', (event) => {
+    if (!assertSender(event, { allowSplash: true })) return null;
+    return splashPayload();
+  });
+  ipcMain.handle('splash:wait-ready', (event) => {
+    if (!assertSender(event, { allowSplash: true })) return null;
+    return new Promise((resolve) => {
+      if (mainReady) return resolve(true);
+      splashReadyResolve = () => resolve(true);
+    });
+  });
+  ipcMain.on('splash-done', (event) => {
+    if (!assertSender(event, { allowSplash: true })) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();

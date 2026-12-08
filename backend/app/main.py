@@ -69,6 +69,34 @@ class HealthResponse(BaseModel):
 BACKEND_VERSION = "1.0.0-dev.3"
 
 
+def _folder_relative(path: Path) -> str:
+    """相对用户主目录展示路径；无法相对时只给目录名，避免暴露完整绝对路径。"""
+    try:
+        return str(path.relative_to(Path.home()))
+    except ValueError:
+        return path.name
+
+
+def _hardware_view(gpu) -> dict:
+    """引擎状态只暴露能力标记，不返回具体显卡型号与显存数值。"""
+    if gpu.supported is None:
+        reason = "无法读取显卡显存的可靠容量，首次本地生成时会再复核"
+    elif gpu.supported is False:
+        reason = "未检测到满足本地生成要求的独立显卡，请改用云端 RunningHub"
+    elif gpu.resident_allowed is False:
+        reason = "显卡满足本地生成要求，但不支持常驻显存"
+    else:
+        reason = "显卡满足本地生成要求"
+    return {
+        "supported": gpu.supported,
+        "resident_allowed": gpu.resident_allowed,
+        "source": gpu.source,
+        "name": "GPU" if gpu.name else None,
+        "total_mib": None,
+        "reason": reason,
+    }
+
+
 # 歌词文件上限，防止用超大 LRC 拖垮导入流程
 MAX_LRC_BYTES = 2 * 1024 * 1024
 # multipart 表单除音频外的边界/字段开销，内容超长时留给后续分块校验兜底
@@ -344,7 +372,7 @@ def create_app(
         return {
             "selected": store.generation_engine(),
             "local": local.snapshot(downloader),
-            "hardware": probe_gpu().to_dict(),
+            "hardware": _hardware_view(probe_gpu()),
         }
 
     @application.post("/api/generation/engine/release")
@@ -362,7 +390,7 @@ def create_app(
         return {
             "selected": store.generation_engine(),
             "local": local.snapshot(downloader),
-            "hardware": gpu.to_dict(),
+            "hardware": _hardware_view(gpu),
         }
 
     @application.post("/api/generation/jobs", response_model=GenerationJob)
@@ -492,8 +520,15 @@ def create_app(
 
     @application.get("/api/songs/folder")
     def get_songs_folder() -> dict:
-        path = str(library.archive.music_dir.resolve())
-        return {"ok": True, "path": path}
+        folder = library.archive.music_dir.resolve()
+        return {
+            "ok": True,
+            # folder 为历史字段，path 为当前前端读取字段，均保留以兼容旧客户端
+            "folder": str(folder),
+            "path": str(folder),
+            "folder_relative": _folder_relative(folder),
+            "exists": folder.is_dir(),
+        }
 
     @application.post("/api/songs/folder/open")
     def open_songs_folder() -> dict:

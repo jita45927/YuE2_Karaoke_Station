@@ -12,6 +12,9 @@
   let error = '';
   let fetching = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let requestController: AbortController | null = null;
+  // 单次日志请求超时后放弃本轮，但轮询继续，避免一次挂起后永久停更
+  const REQUEST_TIMEOUT_MS = 5000;
   let lastJobId = '';
   let wasActive = false;
   let pre: HTMLPreElement | null = null;
@@ -28,10 +31,18 @@
   async function load(reset = false): Promise<void> {
     if (!jobId || fetching || unavailable) return;
     fetching = true;
+    const controller = new AbortController();
+    requestController = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
     try {
       const query = reset ? 'after=0&limit=400' : `after=${next}&limit=400`;
       const response = await fetch(
         `${await resolvedBase()}/api/generation/jobs/${encodeURIComponent(jobId)}/logs?${query}`,
+        { signal: controller.signal },
       );
       if (response.status === 404) {
         unavailable = true;
@@ -48,8 +59,14 @@
       await tick();
       if (pre && stickToBottom) pre.scrollTop = pre.scrollHeight;
     } catch (exception) {
-      error = exception instanceof Error ? exception.message : '日志读取失败';
+      if (timedOut) {
+        error = '日志读取超时，正在重试';
+      } else if (!(exception instanceof DOMException && exception.name === 'AbortError')) {
+        error = exception instanceof Error ? exception.message : '日志读取失败';
+      }
     } finally {
+      clearTimeout(timeoutId);
+      if (requestController === controller) requestController = null;
       fetching = false;
     }
   }
@@ -64,6 +81,11 @@
       clearInterval(timer);
       timer = null;
     }
+  }
+
+  function abortRequest(): void {
+    requestController?.abort();
+    requestController = null;
   }
 
   function syncPolling(id: string, isActive: boolean): void {
@@ -90,7 +112,10 @@
 
   $: syncPolling(jobId, active);
 
-  onDestroy(stopTimer);
+  onDestroy(() => {
+    stopTimer();
+    abortRequest();
+  });
 </script>
 
 {#if jobId && !unavailable && (lines.length > 0 || active || error)}

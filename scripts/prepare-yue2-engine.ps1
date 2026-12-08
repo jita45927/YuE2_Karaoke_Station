@@ -1,11 +1,25 @@
-param(
+﻿param(
     [string]$Source = "",
     [string]$CudaBin = "",
     [switch]$SkipCuda
 )
 
 $ErrorActionPreference = 'Stop'
+# 仓库根目录（scripts 的上一级）；所有路径均相对它解析，脚本不再绑定任何本机盘符。
 $root = Split-Path -Parent $PSScriptRoot
+$rootPath = [System.IO.Path]::GetFullPath($root)
+$target = Join-Path $root 'build\yue2-engine'
+$checksumsFile = Join-Path $PSScriptRoot 'engine-checksums.json'
+
+function Assert-PathInsideRepo {
+    param([string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $prefix = $rootPath.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if ($full -ne $rootPath -and -not $full.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to touch path outside the repository: $full (repo: $rootPath)"
+    }
+    return $full
+}
 
 function Resolve-EngineSource {
     param([string[]]$Candidates)
@@ -30,8 +44,11 @@ function Resolve-CudaBin {
         $fromEnv = Join-Path $env:CUDA_PATH 'bin'
         if (Test-Path $fromEnv) { return (Resolve-Path $fromEnv).Path }
     }
-    $toolkitRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA'
-    if (Test-Path $toolkitRoot) {
+    # 从环境变量推导 Toolkit 默认安装位置，避免硬编码盘符。
+    $toolkitRoot = if ($env:ProgramFiles) {
+        Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA'
+    }
+    if ($toolkitRoot -and (Test-Path $toolkitRoot)) {
         $versions = Get-ChildItem $toolkitRoot -Directory |
             Where-Object { $_.Name -match '^v12\.' } |
             Sort-Object { [version]($_.Name.TrimStart('v')) } -Descending
@@ -48,18 +65,21 @@ function Resolve-CudaBin {
 $sourceCandidates = @()
 if ($Source) { $sourceCandidates += $Source }
 if ($env:KARAOKE_YUE2_ENGINE_SOURCE) { $sourceCandidates += $env:KARAOKE_YUE2_ENGINE_SOURCE }
-$sourceCandidates += 'E:\comfyui\_yue2\engines\yue2\build\Release'
-$sourceCandidates += 'E:\comfyui\_yue2\engines\yue2\build-all\Release'
 
 $engineSource = Resolve-EngineSource -Candidates $sourceCandidates
 if (-not $engineSource) {
-    throw "yue-server.exe not found. Tried: $($sourceCandidates -join '; '). Use -Source or KARAOKE_YUE2_ENGINE_SOURCE."
+    throw "yue-server.exe not found. Use -Source or KARAOKE_YUE2_ENGINE_SOURCE."
 }
 Write-Host "Engine source: $engineSource"
 
-$target = Join-Path $root 'build\yue2-engine'
 if (Test-Path $target) {
-    Remove-Item -LiteralPath $target -Recurse -Force
+    # 删除前确认目标解析后仍位于仓库内，避免误删仓库外目录。
+    $resolvedTarget = (Resolve-Path -LiteralPath $target).Path
+    Assert-PathInsideRepo -Path $resolvedTarget | Out-Null
+    if ([System.IO.Path]::GetFullPath($resolvedTarget) -eq $rootPath) {
+        throw "Refusing to remove the repository root: $resolvedTarget"
+    }
+    Remove-Item -LiteralPath $resolvedTarget -Recurse -Force
 }
 New-Item -ItemType Directory -Path $target -Force | Out-Null
 
@@ -104,6 +124,33 @@ $license = Join-Path (Split-Path -Parent (Split-Path -Parent $engineSource)) 'LI
 if (-not (Test-Path $license)) { $license = Join-Path $engineSource 'LICENSE.txt' }
 if (Test-Path $license) {
     Copy-Item -LiteralPath $license -Destination (Join-Path $target 'LICENSE.txt')
+}
+
+# 有 checksums 清单时逐个校验 SHA256；清单缺失仅告警，绝不伪造哈希。
+if (Test-Path $checksumsFile) {
+    $checksums = Get-Content -LiteralPath $checksumsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entries = @{}
+    foreach ($property in $checksums.PSObject.Properties) {
+        $entries[$property.Name] = ([string]$property.Value).Trim()
+    }
+    if ($entries.Count -eq 0) {
+        Write-Warning "scripts/engine-checksums.json is empty; skipping SHA256 verification."
+    } else {
+        foreach ($name in $entries.Keys) {
+            $filePath = Join-Path $target $name
+            if (-not (Test-Path -LiteralPath $filePath)) {
+                throw "Checksum entry missing from engine package: $name"
+            }
+            $expected = $entries[$name].ToUpperInvariant()
+            $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actual -ne $expected) {
+                throw "SHA256 mismatch for $name (expected $expected, actual $actual)"
+            }
+        }
+        Write-Host "Verified $($entries.Count) engine file(s) against scripts/engine-checksums.json"
+    }
+} else {
+    Write-Warning "scripts/engine-checksums.json not found; skipping SHA256 verification (do not ship unverified engine binaries)."
 }
 
 $files = Get-ChildItem -LiteralPath $target -Recurse -File

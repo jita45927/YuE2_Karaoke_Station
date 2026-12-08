@@ -9,6 +9,55 @@ const {
 const { DesktopLyricsStore } = require('./desktopLyricsStore.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 
+// 共享窗口安全策略：主窗口、欢迎页与桌面歌词共用，抽成纯函数便于单元测试。
+// 现有界面未使用任何需要授权的能力（无全屏、剪贴板读取、摄像头/麦克风等），
+// 因此默认白名单为空，所有权限请求一律拒绝。
+const DEFAULT_ALLOWED_PERMISSIONS = Object.freeze([]);
+// 目前界面没有固定的外部链接；保持空白名单，未知外链一律拒绝并告警。
+const EXTERNAL_URL_ALLOWLIST = Object.freeze([]);
+
+function createPermissionHandler(allowedPermissions = DEFAULT_ALLOWED_PERMISSIONS) {
+  const allowed = new Set(Array.isArray(allowedPermissions) ? allowedPermissions : []);
+  return (webContents, permission, callback) => {
+    if (typeof callback !== 'function') return;
+    if (allowed.has(permission)) {
+      callback(true);
+      return;
+    }
+    console.warn(`[permissions] 已拒绝权限请求：${String(permission)}`);
+    callback(false);
+  };
+}
+
+function applyPermissionPolicy(session, allowedPermissions) {
+  if (!session || typeof session.setPermissionRequestHandler !== 'function') return;
+  session.setPermissionRequestHandler(createPermissionHandler(allowedPermissions));
+}
+
+function isAllowedExternalUrl(targetUrl, allowedHosts = EXTERNAL_URL_ALLOWLIST) {
+  let parsed;
+  try {
+    parsed = new URL(String(targetUrl));
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  // 带账号密码的 URL 不可信，直接拒绝
+  if (parsed.username || parsed.password) return false;
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname) return false;
+  const allowed = new Set(
+    (Array.isArray(allowedHosts) ? allowedHosts : [])
+      .map((host) => String(host || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (allowed.has(hostname)) return true;
+  for (const entry of allowed) {
+    if (hostname.endsWith(`.${entry}`)) return true;
+  }
+  return false;
+}
+
 const CHANNELS = Object.freeze({
   getSnapshot: 'desktop-lyrics:get-snapshot',
   show: 'desktop-lyrics:show',
@@ -182,6 +231,7 @@ class DesktopLyricsController {
       },
     });
     this.window = window;
+    applyPermissionPolicy(window.webContents?.session);
     const detachErrors = attachLoadFailureHandlers(
       window.webContents,
       (failure) => this.handleWindowFailure(window, failure),
@@ -403,4 +453,12 @@ class DesktopLyricsController {
   }
 }
 
-module.exports = { CHANNELS, DesktopLyricsController };
+module.exports = {
+  CHANNELS,
+  DesktopLyricsController,
+  DEFAULT_ALLOWED_PERMISSIONS,
+  EXTERNAL_URL_ALLOWLIST,
+  applyPermissionPolicy,
+  createPermissionHandler,
+  isAllowedExternalUrl,
+};

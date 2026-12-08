@@ -11,7 +11,7 @@
   import ModelDownloadStatus from './lib/ModelDownloadStatus.svelte';
   import PlayerControls from './lib/PlayerControls.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
-  import { syncDesktopLyrics } from './lib/desktopLyrics.ts';
+  import { getDesktopLyricsBridge, syncDesktopLyrics } from './lib/desktopLyrics.ts';
   import { getBackendUrl, JSON_HEADERS, responseError } from './lib/playerApi.ts';
   import {
     ACCENT_THEMES,
@@ -136,7 +136,48 @@
   onMount(() => {
     let active = true;
     let checking = false;
-    desktopSyncActive = true;
+    const desktopBridge = getDesktopLyricsBridge();
+    desktopSyncActive = Boolean(desktopBridge);
+    let lyricsTicker: ReturnType<typeof setInterval> | null = null;
+    let desktopVisible = false;
+    let desktopVisibilityKnown = false;
+
+    function startLyricsTicker(): void {
+      // 没有桌面歌词桥接或窗口已隐藏时不启动 80ms 同步
+      if (!desktopBridge || lyricsTicker) return;
+      if (desktopVisibilityKnown && !desktopVisible) return;
+      lyricsTicker = setInterval(() => {
+        if (!desktopSyncActive) return;
+        queueDesktopSync(liveDesktopPlayback(), get(lyricsState));
+      }, 80);
+    }
+
+    function stopLyricsTicker(): void {
+      if (!lyricsTicker) return;
+      clearInterval(lyricsTicker);
+      lyricsTicker = null;
+    }
+
+    function applyDesktopVisibility(snapshot: { visible: boolean }): void {
+      desktopVisible = Boolean(snapshot.visible);
+      desktopVisibilityKnown = true;
+      if (desktopVisible) startLyricsTicker();
+      else stopLyricsTicker();
+    }
+
+    let stopDesktopSettings = () => {};
+    if (desktopBridge) {
+      stopDesktopSettings = desktopBridge.onSettingsChanged((snapshot) => applyDesktopVisibility(snapshot));
+      void desktopBridge.getSnapshot()
+        .then((snapshot) => {
+          if (active) applyDesktopVisibility(snapshot);
+        })
+        .catch(() => {
+          // 读取失败时保持桥存在即同步的策略，避免桌面歌词停更
+        });
+      // 快照返回前只要存在桥接就先启动，窗口隐藏后由设置变更回调停止
+      startLyricsTicker();
+    }
     // 桌面歌词圆点单击 → 切换播放/暂停
     const stopDesktopToggle = window.karaoke?.desktopLyrics.onTogglePlayback(() => {
       void togglePlayback();
@@ -186,11 +227,6 @@
     void checkLocalEngine();
     const interval = setInterval(() => void checkHealth(), 4000);
     const engineInterval = setInterval(() => void checkLocalEngine(), 5000);
-    // 播放中用音频真实时钟每 80ms 同步一次，避免桌面歌词扫色滞后
-    const lyricsTicker = setInterval(() => {
-      if (!desktopSyncActive) return;
-      queueDesktopSync(liveDesktopPlayback(), get(lyricsState));
-    }, 80);
     return () => {
       active = false;
       desktopSyncActive = false;
@@ -198,7 +234,8 @@
       clearInterval(interval);
       clearInterval(engineInterval);
       if (vramNoticeTimer) clearTimeout(vramNoticeTimer);
-      clearInterval(lyricsTicker);
+      stopLyricsTicker();
+      stopDesktopSettings();
       stopLibrarySync();
       stopDesktopToggle?.();
       stopBackendStatus?.();

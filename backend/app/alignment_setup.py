@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,8 @@ from collections.abc import Callable
 from typing import Any
 
 from app.aligner_bridge import WORKER_SCRIPT, clear_cuda_cache, find_aligner_python
+
+logger = logging.getLogger(__name__)
 
 PYTHON_VERSION = "3.11.9"
 PYTHON_URLS = (
@@ -35,6 +38,11 @@ TORCH_URLS = (
     "https://pypi.org/simple",
 )
 HF_ENDPOINTS = (
+    "https://hf-mirror.com",
+    "https://huggingface.co",
+)
+ALLOWED_HF_ENDPOINTS = (
+    "https://www.modelscope.cn",
     "https://hf-mirror.com",
     "https://huggingface.co",
 )
@@ -61,6 +69,18 @@ _PERCENT = re.compile(r"(\d{1,3})(?:\.\d+)?%")
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _safe_hf_endpoint(value: str | None = None) -> str:
+    """只接受白名单内的 HuggingFace 端点，其余回退到项目默认镜像。"""
+    candidate = (value if value is not None else os.getenv("KARAOKE_HF_ENDPOINT", "")).strip()
+    candidate = candidate.rstrip("/")
+    if not candidate:
+        return HF_ENDPOINTS[0]
+    if candidate in ALLOWED_HF_ENDPOINTS:
+        return candidate
+    logger.warning("忽略不在白名单内的 HF_ENDPOINT，已回退到默认镜像 %s", HF_ENDPOINTS[0])
+    return HF_ENDPOINTS[0]
 
 
 def _sanitize(value: Any) -> str:
@@ -432,10 +452,8 @@ class AlignmentSetupService:
         environment = os.environ.copy()
         environment["TORCH_HOME"] = str(self.data_dir / "cache" / "torch")
         environment["HF_HOME"] = str(self.data_dir / "cache" / "hf")
-        # 国内镜像优先，允许通过 KARAOKE_HF_ENDPOINT 显式覆盖
-        environment["HF_ENDPOINT"] = (
-            os.getenv("KARAOKE_HF_ENDPOINT", "").strip() or HF_ENDPOINTS[0]
-        )
+        # 国内镜像优先，只接受白名单端点，其余回退默认镜像
+        environment["HF_ENDPOINT"] = _safe_hf_endpoint()
         environment["HF_HUB_ETAG_TIMEOUT"] = "15"
         environment["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
         # Xet CDN 在部分国内网络不可达，禁用后走普通 HTTP 下载

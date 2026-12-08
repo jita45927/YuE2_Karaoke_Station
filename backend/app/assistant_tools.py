@@ -21,6 +21,26 @@ from app.runninghub_client import RunningHubError
 from app.assistant_tool_schemas import TOOL_NAMES, TOOL_SCHEMAS
 
 
+def _extend_cancel_schema() -> None:
+    """cancel_generation 增加可选 song 参数，便于按歌名或歌曲 ID 精确取消。"""
+    for tool in TOOL_SCHEMAS:
+        function = tool.get("function") or {}
+        if function.get("name") != "cancel_generation":
+            continue
+        parameters = function.setdefault("parameters", {})
+        properties = parameters.setdefault("properties", {})
+        properties["song"] = {
+            "type": "string",
+            "description": (
+                "可选：歌名、歌曲 ID 或第 N 首。提供后只取消该歌曲的活动任务；"
+                "匹配到多首或没有活动任务时不会取消，并提示改用歌曲 ID"
+            ),
+        }
+
+
+_extend_cancel_schema()
+
+
 def duration_cap() -> float:
     """生产固定 300 秒；测试模式可用环境变量缩短，便于跑完整真实链路。"""
     raw = os.environ.get("YUE2_TEST_DURATION_SECONDS", "").strip()
@@ -1087,15 +1107,48 @@ def _get_status(args: dict, ctx: ToolContext) -> dict:
     }
 
 
+_CANCELLABLE_STATUSES = {"queued", "submitting", "running"}
+
+
+def _cancellable_job_for_song(query: str, ctx: ToolContext):
+    """按歌名/歌曲 ID 找到唯一的活动任务；有歧义或没有时抛错且不取消任何任务。"""
+    songs = _song_rows(ctx)
+    matches = [song for song in songs if song.id == query or song.title == query]
+    if not matches:
+        matches = [song for song in songs if query in song.title]
+    if not matches:
+        raise ToolError(f"没找到《{query}》，未取消任何任务")
+    if len(matches) > 1:
+        names = "、".join(f"《{song.title}》({song.id})" for song in matches[:5])
+        raise ToolError(f"歌名匹配到多首，未取消任何任务；请改用歌曲 ID 指定：{names}")
+    song = matches[0]
+    candidates = [
+        job
+        for job in ctx.jobs.list()
+        if job.song_id == song.id and job.status in _CANCELLABLE_STATUSES
+    ]
+    if not candidates:
+        raise ToolError(f"《{song.title}》当前没有可取消的生成任务，未取消任何任务")
+    if len(candidates) > 1:
+        raise ToolError(
+            f"《{song.title}》有多个可取消的任务，未取消任何任务；"
+            "请改用歌曲 ID 或任务 ID 指定"
+        )
+    return candidates[0]
+
+
 def _cancel(args: dict, ctx: ToolContext) -> dict:
     job_id = args.get("job_id")
+    song_query = str(args.get("song") or "").strip()
     if job_id:
         selected = str(job_id)
+    elif song_query:
+        selected = _cancellable_job_for_song(song_query, ctx).id
     else:
         active = next(
             (
                 job for job in ctx.jobs.list()
-                if job.status in {"queued", "submitting", "running"}
+                if job.status in _CANCELLABLE_STATUSES
             ),
             None,
         )
@@ -1109,7 +1162,9 @@ def _cancel(args: dict, ctx: ToolContext) -> dict:
     except (JobConflictError, RunningHubError) as exc:
         raise ToolError(f"取消失败：{exc}") from exc
     _emit_job(ctx, job)
-    return {"ok": True, "job": _dump(job), "note": "取消结果以任务状态为准"}
+    title = _song_titles(ctx).get(job.song_id, "")
+    note = f"已取消《{title}》的生成任务，结果以任务状态为准" if title else "取消结果以任务状态为准"
+    return {"ok": True, "job": _dump(job), "song_title": title, "note": note}
 
 
 def _song_rows(ctx: ToolContext) -> list[Song]:

@@ -17,7 +17,14 @@
   let summaries: AssistantConversationSummary[] = [];
   let loading = false;
   let error: string | null = null;
+  let creating = false;
   const refreshGate = createLatestOnly();
+
+  /** 让在途刷新立即失效，避免删除后旧响应把已删会话“复活”。 */
+  function invalidatePendingRefresh(): void {
+    refreshGate.next();
+    loading = false;
+  }
 
   async function refresh(): Promise<void> {
     const token = refreshGate.next();
@@ -36,6 +43,9 @@
   }
 
   async function handleNew(): Promise<void> {
+    // 连点“新对话”时忽略重复触发，只创建一条会话
+    if (creating) return;
+    creating = true;
     try {
       const conv = await createConversation();
       const summary: AssistantConversationSummary = {
@@ -51,6 +61,8 @@
       onChange();
     } catch (err) {
       error = err instanceof Error ? err.message : '创建失败';
+    } finally {
+      creating = false;
     }
   }
 
@@ -59,6 +71,8 @@
     if (!confirm('删除这条历史对话？此操作不可恢复。')) return;
     try {
       await deleteConversation(id);
+      // 删除成功即作废在途刷新，旧列表不得覆盖删除结果
+      invalidatePendingRefresh();
       summaries = summaries.filter((s) => s.id !== id);
       if (currentId === id) {
         currentId = summaries[0]?.id ?? null;

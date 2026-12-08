@@ -32,6 +32,21 @@ ALLOWED_BINARY_TYPES = {"text/plain", "application/octet-stream"}
 
 logger = logging.getLogger(__name__)
 
+_WIN_PATH = re.compile(r"(?i)\b[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*")
+_BEARER_TOKEN = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+")
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(\b(?:api[_-]?key|token|secret|password|authorization|signature|sig)\b[\"']?\s*[:=]\s*[\"']?)"
+    r"(?:bearer\s+)?([^\s,;&\"'}\]]+)"
+)
+
+
+def _sanitize_response_detail(text: str) -> str:
+    """第三方响应体可能回显凭据或本地路径，写入错误信息前先脱敏。"""
+    text = _BEARER_TOKEN.sub(lambda match: f"{match.group(1)}<redacted>", text)
+    text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}<redacted>", text)
+    return _WIN_PATH.sub("<path>", text)
+
+
 
 def _unsent_reason(exc: BaseException) -> str | None:
     """连接尚未建立就失败时，可以确认请求没有到达 RunningHub，属于可安全重试的失败。"""
@@ -190,7 +205,9 @@ class RunningHubClient:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
                 return self._read_json_response(response)
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            detail = _sanitize_response_detail(
+                exc.read().decode("utf-8", errors="replace")
+            )[:500]
             message = f"RunningHub HTTP {exc.code}: {detail}"
             if 400 <= exc.code < 500 and exc.code not in (408, 429):
                 raise RunningHubPermanentError(message) from exc

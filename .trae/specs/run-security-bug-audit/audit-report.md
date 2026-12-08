@@ -582,6 +582,39 @@ $env:KARAOKE_BACKEND_PORT = "8775"
 - ChatPanel/LyricsPanel 以可抽出的状态机与保存队列覆盖，未引入 DOM 测试环境实例化整组件。
 - 剩余批次 E（P3）：日志脱敏、模型文件校验、前端渲染细节、Electron 权限默认放行等，按迭代吸收。
 
+## 附录 G：批次 E（P3）修复记录（2026-12-09）
+
+| 编号 | 状态 | 处理说明 |
+| --- | --- | --- |
+| P3-01 | 已修复 | `job_service._sanitize_log_line()` 在任务日志入口统一脱敏绝对路径与 `Bearer`/`api_key`/`token` 等；`runninghub_client` 响应体截断前先脱敏 |
+| P3-02 | 已修复 | 模型改用完整 SHA256（旁路 `.sha256` 首次信任、不匹配拒绝，按 mtime/size 缓存）；`HF_ENDPOINT` 白名单（modelscope/hf-mirror/huggingface），`aligner_bridge` 同步接入 |
+| P3-03 | 已并入 P2-I2 | 见批次 A/C |
+| P3-04 | 已修复 | `cancel_generation` 新增可选 `song`（歌名或 ID）；多匹配不取消并要求用 ID；返回被取消任务的歌名 |
+| P3-05 | 已修复 | `HistoryPanel` 删除后使在途刷新令牌失效；“新对话”增加进行中锁 |
+| P3-06 | 已修复 | `playerStore` 暂停/停止复位 `selectionInFlight` |
+| P3-07 | 已修复 | `ChatPanel` 刷新请求改请求槽，`finally` 仅在令牌仍属当前请求时清理 |
+| P3-08 | 已修复 | 设置读取 8s 超时与错误态；保存校验按当前引擎条件判断，不再被只读 Workflow ID 挡住 |
+| P3-09 | 已修复 | 日志轮询 5s 超时 + `onDestroy` abort，超时后继续下一轮 |
+| P3-10 | 已修复 | 歌词时间编辑使用原精度初值，值未变化不提交 |
+| P3-11 | 已修复 | 桌面歌词 80ms 同步仅在存在 bridge 且窗口可见时运行 |
+| P3-12 | 已修复 | 进度宽度经 `clampPercent` 夹取（0–100，非法按 0） |
+| P3-13 | 已修复 | 主窗口与桌面歌词显式 `setPermissionRequestHandler` 默认全拒（无功能需要白名单） |
+| P3-14 | 已修复 | splash 改 `sandbox: true`，加严格 CSP，导航与新窗口全部拦截 |
+| P3-15 | 已修复 | `shell.openExternal` 走域名白名单，当前项目无固定外链故全部 deny 并 warning |
+| P3-16 | 已修复 | 新增 `assertSender()` 校验 `app:*`/`splash:*` 的 senderFrame 来源 |
+| P3-17 | 已修复 | `prepare-yue2-engine.ps1` 移除硬编码路径、删除目标限定仓库内、存在 `engine-checksums.json` 时校验 SHA256（单 BOM 保持） |
+| P3-18 | 部分修复 | 新增 `scripts/make-sha256sums.ps1` 与 `release:checksums` 生成发布校验文件；代码签名需证书，未实施 |
+| P3-19 | 已修复 | `/api/songs/folder` 保留兼容字段并新增 `folder_relative`/`exists`；引擎信息只下发布尔能力，型号固定 `"GPU"`、显存置空 |
+| P3-20 | 已修复 | 导入失败同样清空音频与 LRC 文件输入，可重试同一文件 |
+| P3-21 | 已修复 | 对齐轮询改为带链号，旧链不能清理/续排，避免双轮询链 |
+
+**验证结果**：后端 328 项通过、前端 95 项通过、`svelte-check` 0 errors / 0 warnings、Electron 51 项通过。
+
+**说明与遗留**：
+- P3-02 的哈希采用“首次信任写入”策略，尚无可信官方哈希清单；后续可在 `scripts/engine-checksums.json` 固化已知版本哈希。
+- P3-18 代码签名未做（无证书）；已提供发布校验文件生成脚本。
+- 组件级 DOM 交互仍未引入浏览器测试环境，前端项以可抽出的状态机/纯函数覆盖。
+
 ## 附录 B：与上一轮审计（`audit-codebase-health`）的关系
 
 - 上一轮 P1「流式回答跨会话串写」已通过 `streamGuard` 与相关测试修复，本轮复跑前端 78 项测试通过，未再列为缺陷。

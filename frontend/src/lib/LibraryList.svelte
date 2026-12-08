@@ -186,6 +186,9 @@
       await refreshLibrary();
       actionMessage = `导入成功：${audioFile.name}`;
     } catch (err) {
+      // 失败时也要清空文件输入，否则无法重新选择同一个文件重试
+      audioInput.value = '';
+      if (lrcInput) lrcInput.value = '';
       actionMessage = err instanceof Error ? err.message : '导入失败';
     } finally {
       actionBusy = false;

@@ -250,10 +250,10 @@ def run_aligner(
         environment["HF_HOME"] = str(cache / "hf")
         environment["TORCH_HOME"] = str(cache / "torch")
         environment["PYTHONIOENCODING"] = "utf-8"
-        # 国内镜像优先：忽略外部环境里指向官方的 HF_ENDPOINT，除非用户显式覆盖
-        environment["HF_ENDPOINT"] = (
-            os.getenv("KARAOKE_HF_ENDPOINT", "").strip() or "https://hf-mirror.com"
-        )
+        # 国内镜像优先：KARAOKE_HF_ENDPOINT 需在白名单内，非法值回退默认镜像
+        from app.alignment_setup import _safe_hf_endpoint  # 延迟导入避免循环依赖
+
+        environment["HF_ENDPOINT"] = _safe_hf_endpoint()
         # Xet CDN 在部分国内网络不可达，禁用后走普通 HTTP 下载
         environment["HF_HUB_DISABLE_XET"] = "1"
         environment.setdefault("HF_HUB_ETAG_TIMEOUT", "15")

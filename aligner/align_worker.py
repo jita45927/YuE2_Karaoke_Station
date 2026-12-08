@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -27,6 +28,12 @@ DEMUCS_CHECKPOINT_URL = (
 )
 DEMUCS_CHECKPOINT_SHA_PREFIX = "8726e21a"
 DEMUCS_CHECKPOINT_MIN_BYTES = 50 * 1024 * 1024
+ALLOWED_HF_ENDPOINTS = (
+    "https://www.modelscope.cn",
+    "https://hf-mirror.com",
+    "https://huggingface.co",
+)
+DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 DOWNLOAD_CHUNK = 1024 * 256
 DOWNLOAD_TIMEOUT = 30
 
@@ -136,14 +143,50 @@ def _hf_snapshot_ready() -> bool:
         return False
 
 
-def _sha256_prefix(path: Path, length: int) -> str:
-    import hashlib
-
+def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
-    return digest.hexdigest()[:length]
+    return digest.hexdigest()
+
+
+def verify_model_sha256(path: Path, expected_prefix: str = "") -> tuple[bool, str]:
+    """完整 SHA256 校验；旁路 .sha256 缺失时写入首次信任值，后续不匹配即拒绝。"""
+    try:
+        digest = _sha256_file(path)
+    except OSError as exc:
+        return False, f"无法读取模型文件 {path.name}：{exc}"
+    if expected_prefix and not digest.startswith(expected_prefix.lower()):
+        return False, f"模型文件 {path.name} 的 SHA256 前缀不匹配，可能下载到了错误文件"
+    sidecar = path.with_name(path.name + ".sha256")
+    try:
+        if sidecar.is_file():
+            content = sidecar.read_text(encoding="utf-8", errors="replace").split()
+            expected = content[0].lower() if content else ""
+            if expected and expected != digest:
+                return False, (
+                    f"模型文件 {path.name} 的 SHA256 校验失败，文件可能已损坏，请删除后重试"
+                )
+            if expected == digest:
+                return True, ""
+        sidecar.write_text(digest + "\n", encoding="utf-8")
+    except OSError:
+        # 旁路文件写失败不应阻止首次信任加载
+        pass
+    return True, ""
+
+
+def resolve_hf_endpoint(value: str | None = None) -> str:
+    """只接受白名单内的 HuggingFace 端点，其余回退到项目默认镜像。"""
+    candidate = (value if value is not None else os.getenv("KARAOKE_HF_ENDPOINT", "")).strip()
+    candidate = candidate.rstrip("/")
+    if not candidate:
+        return DEFAULT_HF_ENDPOINT
+    if candidate in ALLOWED_HF_ENDPOINTS:
+        return candidate
+    log("忽略不在白名单内的 HF_ENDPOINT，已回退到默认镜像")
+    return DEFAULT_HF_ENDPOINT
 
 
 def _download_checkpoint(target: Path) -> None:
@@ -188,11 +231,13 @@ def _download_checkpoint(target: Path) -> None:
                             else:
                                 log(f"下载人声分离模型 {downloaded // (1024 * 1024)} MB")
             if partial.stat().st_size >= DEMUCS_CHECKPOINT_MIN_BYTES:
-                digest = _sha256_prefix(partial, len(DEMUCS_CHECKPOINT_SHA_PREFIX))
-                if digest != DEMUCS_CHECKPOINT_SHA_PREFIX:
-                    partial.unlink(missing_ok=True)
-                    raise RuntimeError("人声分离模型校验失败，已删除损坏文件")
                 os.replace(partial, target)
+                ok, reason = verify_model_sha256(
+                    target, expected_prefix=DEMUCS_CHECKPOINT_SHA_PREFIX
+                )
+                if not ok:
+                    target.unlink(missing_ok=True)
+                    raise RuntimeError(f"人声分离模型校验失败：{reason}")
                 return
             raise RuntimeError("人声分离模型下载不完整")
         except (OSError, RuntimeError) as exc:
@@ -206,13 +251,14 @@ def ensure_demucs_model() -> Path:
     """确保 htdemucs 权重在本地可用，缺失时有限时下载，绝不无限等待。"""
     checkpoint = _torch_checkpoint_dir() / DEMUCS_CHECKPOINT_NAME
     if checkpoint.is_file() and checkpoint.stat().st_size >= DEMUCS_CHECKPOINT_MIN_BYTES:
+        ok, reason = verify_model_sha256(checkpoint)
+        if not ok:
+            raise RuntimeError(reason)
         log(f"人声分离模型已缓存：{checkpoint}")
         return checkpoint
     log("首次使用需准备 htdemucs 人声分离模型")
-    # 国内镜像优先：忽略外部环境里指向官方的 HF_ENDPOINT，除非用户显式覆盖
-    os.environ["HF_ENDPOINT"] = (
-        os.getenv("KARAOKE_HF_ENDPOINT", "").strip() or "https://hf-mirror.com"
-    )
+    # 国内镜像优先：只接受白名单端点，其余回退默认镜像
+    os.environ["HF_ENDPOINT"] = resolve_hf_endpoint()
     # Xet CDN 在部分国内网络不可达，禁用后走普通 HTTP 下载
     os.environ["HF_HUB_DISABLE_XET"] = "1"
     try:

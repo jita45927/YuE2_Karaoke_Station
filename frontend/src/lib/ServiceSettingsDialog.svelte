@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import DesktopLyricsControls from './DesktopLyricsControls.svelte';
+  import { clampPercent } from './alignmentSetupStore.ts';
   import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
   import { getBackendUrl, JSON_HEADERS, responseError } from './playerApi.ts';
   import type {
@@ -34,8 +35,11 @@
   let loading = true;
   let saving = false;
   let errorMessage = '';
+  let loadError = '';
   let successMessage = '';
   let controller: AbortController | null = null;
+  const SETTINGS_LOAD_TIMEOUT_MS = 8000;
+  $: engineDownloadPercent = clampPercent(engineState?.local.download?.percent);
   let dialogElement: HTMLDivElement | null = null;
   let previouslyFocused: HTMLElement | null = null;
   // 显存低于 8 GB 时禁用常驻策略；已选中则回退到定时释放
@@ -51,23 +55,34 @@
 
   async function load(): Promise<void> {
     controller?.abort();
-    controller = new AbortController();
+    const request = new AbortController();
+    controller = request;
     loading = true;
     errorMessage = '';
+    loadError = '';
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      request.abort();
+    }, SETTINGS_LOAD_TIMEOUT_MS);
     try {
       const response = await fetch(`${await getBackendUrl()}/api/settings`, {
-        signal: controller.signal,
+        signal: request.signal,
       });
       if (!response.ok) throw await responseError(response, '服务设置读取失败，请确认本机服务已启动');
       settings = (await response.json()) as ServiceSettings;
     } catch (error) {
-      if (!isAbortError(error)) {
-        errorMessage = normalizeNetworkError(error).message;
+      if (request !== controller) return;
+      if (timedOut) {
+        loadError = '服务设置读取超时，请确认本机服务已启动后重试';
+      } else if (!isAbortError(error)) {
+        loadError = normalizeNetworkError(error).message;
       }
     } finally {
-      loading = false;
+      clearTimeout(timeoutId);
+      if (request === controller) loading = false;
     }
-    await refreshEngineState();
+    if (request === controller) await refreshEngineState();
   }
 
   async function refreshEngineState(): Promise<void> {
@@ -151,7 +166,12 @@
     if (saving || loading) return;
     errorMessage = '';
     successMessage = '';
-    if (!settings.runninghub_workflow_id.trim()) {
+    // 只读的 Workflow ID 仅用于展示，且读取失败时为空，不能无条件挡住具体引擎的保存
+    if (
+      settings.generation_engine === 'api' &&
+      !loadError &&
+      !settings.runninghub_workflow_id.trim()
+    ) {
       errorMessage = '请填写 RunningHub Workflow ID';
       return;
     }
@@ -184,6 +204,7 @@
       });
       if (!response.ok) throw await responseError(response, '服务设置保存失败，请检查填写内容');
       settings = (await response.json()) as ServiceSettings;
+      loadError = '';
       runninghubApiKey = '';
       llmApiKey = '';
       successMessage =
@@ -277,6 +298,9 @@
       {#if settings.security_warning}
         <p class="security-warning" role="alert">{settings.security_warning}</p>
       {/if}
+      {#if loadError}
+        <p class="settings-message error" role="alert">{loadError}</p>
+      {/if}
       <form class="service-settings" on:submit|preventDefault={() => void save()}>
         <div class="section-heading">
           <div><h3>服务连接</h3><p>密钥只发送至本机后端，读取时仅返回是否已配置。</p></div>
@@ -346,12 +370,12 @@
                     role="progressbar"
                     aria-valuemin="0"
                     aria-valuemax="100"
-                    aria-valuenow={Math.round(engineState.local.download.percent)}
+                    aria-valuenow={Math.round(engineDownloadPercent)}
                   >
-                    <i style={`width:${engineState.local.download.percent}%`}></i>
+                    <i style={`width:${engineDownloadPercent}%`}></i>
                   </div>
                   <p class="field-hint">
-                    {engineState.local.download.percent.toFixed(1)}%（{(engineState.local.download.downloaded_bytes / 1073741824).toFixed(2)} GB /
+                    {engineDownloadPercent.toFixed(1)}%（{(engineState.local.download.downloaded_bytes / 1073741824).toFixed(2)} GB /
                     {(engineState.local.download.total_bytes / 1073741824).toFixed(2)} GB）
                   </p>
                 {:else if engineState.local.download?.state === 'failed'}

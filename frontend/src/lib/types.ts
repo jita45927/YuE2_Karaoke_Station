@@ -298,8 +298,10 @@ export interface LocalEngineState {
 export interface LocalGpuInfo {
   /** true=满足；false=明确不满足；null=无法确认，首次本地生成时复核 */
   supported: boolean | null;
-  name: string | null;
-  total_mib: number | null;
+  /** 出于信息收敛固定返回 "GPU"，不再暴露具体显卡型号 */
+  name: 'GPU' | null;
+  /** 出于信息收敛固定返回 null，不再暴露显存数值 */
+  total_mib: null;
   source: string;
   reason: string;
   /** 显存 ≥ 8 GB 才允许常驻；null 表示无法确认 */

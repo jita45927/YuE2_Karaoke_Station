@@ -3,18 +3,24 @@ import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 import {
   bindAudio,
+  createLatestRequestSlot,
   createLyricTimingSaveQueue,
   currentLyricIndex,
+  formatLyricTimingInput,
   getActualPlaybackState,
   handleAssistantEvent,
   handlePlaybackEvent,
   load,
+  lyricTimingChanged,
   lyricsState,
+  parseLyricTimingInput,
+  pause,
   playSongById,
   playerError,
   songs,
   stop,
 } from './playerStore.ts';
+import { clampPercent, createAlignmentPoller } from './alignmentSetupStore.ts';
 
 function song(id, overrides = {}) {
   const now = new Date().toISOString();
@@ -454,4 +460,128 @@ test('在途保存与后续 flush 串行执行，不并发写同一行', async (
   assert.deepEqual(calls.sort((left, right) => left - right), [0, 2]);
   assert.equal(queue.pendingCount, 0);
   queue.cancelTimer();
+});
+
+test('切歌途中暂停会复位选择在途标志，之后刷新仍能清理旧选择', async () => {
+  const audio = new FakeAudio();
+  const unbind = bindAudio(audio);
+  let releasePlay = () => {};
+  let playStarted = false;
+  audio.play = () =>
+    new Promise((resolve) => {
+      playStarted = true;
+      releasePlay = () => {
+        audio.paused = false;
+        audio.emit('play');
+        resolve();
+      };
+    });
+
+  try {
+    load([song('switching')]);
+    const pending = playSongById('switching');
+    await flushAsyncWork();
+    assert.equal(playStarted, true);
+
+    // 切歌的 play() 仍挂起时暂停：旧令牌失效，标志必须立刻复位
+    pause();
+    releasePlay();
+    assert.equal(await pending, false);
+
+    // 若 selectionInFlight 仍为 true，这次刷新会误以为切歌仍在进行而保留旧播放
+    load([]);
+    assert.equal(getActualPlaybackState().song_id, null);
+    assert.equal(getActualPlaybackState().playing, false);
+  } finally {
+    unbind();
+    load([]);
+  }
+});
+
+test('旧请求的 finally 不会清空新请求指针', () => {
+  const slot = createLatestRequestSlot();
+  const first = slot.begin();
+  const second = slot.begin();
+  assert.equal(first.signal.aborted, true);
+  assert.equal(slot.isCurrent(first), false);
+  assert.equal(slot.isCurrent(second), true);
+
+  let pointer = second;
+  // 旧请求收尾：只允许在仍是当前请求时清空指针
+  if (slot.settle(first)) pointer = null;
+  assert.equal(pointer, second);
+  assert.equal(slot.isCurrent(second), true);
+
+  assert.equal(slot.settle(second), true);
+  assert.equal(slot.isCurrent(second), false);
+});
+
+test('歌词编辑初值保留原精度，值未变化时视为未提交', () => {
+  assert.equal(formatLyricTimingInput(12.345), '0:12.345');
+  assert.equal(formatLyricTimingInput(65.5), '1:05.5');
+  assert.equal(formatLyricTimingInput(0), '0:00');
+  assert.equal(parseLyricTimingInput('0:12.345'), 12.345);
+  assert.equal(parseLyricTimingInput('12.345'), 12.345);
+  assert.equal(parseLyricTimingInput('bad'), null);
+  assert.equal(parseLyricTimingInput('   '), null);
+
+  const current = 12.345;
+  const unchanged = parseLyricTimingInput(formatLyricTimingInput(current));
+  assert.equal(lyricTimingChanged(current, unchanged), false);
+  assert.equal(lyricTimingChanged(current, 12.35), true);
+});
+
+test('进度百分比夹取非法值并按 0-100 限制', () => {
+  assert.equal(clampPercent(undefined), 0);
+  assert.equal(clampPercent(null), 0);
+  assert.equal(clampPercent('bad'), 0);
+  assert.equal(clampPercent(-5), 0);
+  assert.equal(clampPercent(150), 100);
+  assert.equal(clampPercent('42.5'), 42.5);
+});
+
+test('退订再重订后只有一条轮询链继续运行', async () => {
+  const pending = [];
+  let calls = 0;
+  const state = {
+    status: 'idle',
+    phase: 'idle',
+    message: '',
+    detail: null,
+    percent: null,
+    error: null,
+    updated_at: null,
+  };
+  const poller = createAlignmentPoller({
+    fetchState: () => {
+      calls += 1;
+      return new Promise((resolve) => pending.push(resolve));
+    },
+    applyState: () => {},
+    nextDelayMs: () => 5,
+    requestTimeoutMs: 200,
+  });
+
+  try {
+    const release = poller.ensure();
+    assert.equal(calls, 1);
+    release();
+
+    const releaseAgain = poller.ensure();
+    assert.equal(calls, 2);
+
+    // 旧链的请求在重订后才返回：它不能清理新链，也不能再排一轮
+    pending[0](state);
+    await wait(30);
+    assert.equal(calls, 2);
+
+    // 新链自己完成后可以继续轮询
+    pending[1](state);
+    await wait(20);
+    assert.equal(calls, 3);
+
+    releaseAgain();
+  } finally {
+    poller.stop();
+  }
 });

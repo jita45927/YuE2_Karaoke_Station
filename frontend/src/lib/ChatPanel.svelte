@@ -10,7 +10,7 @@
   import { createStreamGuard } from './streamGuard.ts';
   import JobLogPanel from './JobLogPanel.svelte';
   import { describeToolState, type ToolDisplayState } from './toolViewState.ts';
-  import { alignmentNotices } from './playerStore.ts';
+  import { alignmentNotices, createLatestRequestSlot } from './playerStore.ts';
   import type {
     AssistantConversation,
     AssistantEventCallback,
@@ -102,8 +102,8 @@
     busy = false;
   }
   let _jobsRefreshPromise: Promise<void> | null = null;
-  let _jobsRefreshController: AbortController | null = null;
   let _panelActive = false;
+  const jobsRefreshSlot = createLatestRequestSlot();
 
   async function refreshJobsNow(force = false): Promise<void> {
     if (!_panelActive) return;
@@ -112,11 +112,9 @@
       await _jobsRefreshPromise;
       return;
     }
-    if (_jobsRefreshController) _jobsRefreshController.abort();
-    const controller = new AbortController();
-    _jobsRefreshController = controller;
+    const controller = jobsRefreshSlot.begin();
     const timeoutId = window.setTimeout(() => controller.abort(), 3000);
-    _jobsRefreshPromise = (async () => {
+    const task = (async () => {
       try {
         const refreshed = await fetchGenerationJobs(backendUrl, controller.signal);
         if (_panelActive && !controller.signal.aborted) {
@@ -131,11 +129,12 @@
         }
       } finally {
         window.clearTimeout(timeoutId);
-        _jobsRefreshPromise = null;
-        if (_jobsRefreshController === controller) _jobsRefreshController = null;
+        // 只有当前请求能清空指针：旧请求的 finally 不能中断新请求
+        if (jobsRefreshSlot.settle(controller)) _jobsRefreshPromise = null;
       }
     })();
-    await _jobsRefreshPromise;
+    _jobsRefreshPromise = task;
+    await task;
   }
 
   function localMessage(role: 'user' | 'assistant', content: string, id: string): MessageView {
@@ -614,7 +613,7 @@
     return () => {
       _panelActive = false;
       window.clearInterval(interval);
-      _jobsRefreshController?.abort();
+      jobsRefreshSlot.abort();
     };
   });
 

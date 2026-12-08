@@ -267,6 +267,67 @@ function lyricTimingSaveKey(item: LyricTimingSave): string {
   return `${item.songId}:${item.index}`;
 }
 
+/** 歌词编辑框初值：保留最多 3 位小数，避免 12.345 被显示成 12.3 后回车截断写回。 */
+export function formatLyricTimingInput(seconds: number): string {
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const minutes = Math.floor(safe / 60);
+  const rest = safe - minutes * 60;
+  const [integerPart, fractionPart] = rest.toFixed(3).replace(/\.?0+$/, '').split('.');
+  const restLabel = `${integerPart.padStart(2, '0')}${fractionPart ? `.${fractionPart}` : ''}`;
+  return `${minutes}:${restLabel}`;
+}
+
+/** 解析“分:秒”或纯秒数；非法输入返回 null。 */
+export function parseLyricTimingInput(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(\d+):(\d{1,2}(?:\.\d+)?)$/);
+  if (match) {
+    const seconds = Number(match[1]) * 60 + Number(match[2]);
+    return Number.isFinite(seconds) ? seconds : null;
+  }
+  const raw = Number(trimmed);
+  return Number.isFinite(raw) && raw >= 0 ? raw : null;
+}
+
+/** 时间差小于 1 微秒视为未修改，防止直接回车把显示精度写回。 */
+export function lyricTimingChanged(current: number, next: number): boolean {
+  return Math.abs(current - next) > 1e-6;
+}
+
+export interface LatestRequestSlot {
+  /** 开始新请求：中止上一条并返回本次令牌。 */
+  begin(): AbortController;
+  isCurrent(controller: AbortController): boolean;
+  /** 仅当令牌仍是当前请求时清空指针，旧请求的 finally 不能影响新请求。 */
+  settle(controller: AbortController): boolean;
+  abort(): void;
+}
+
+/** 单槽请求登记：保证旧请求的收尾不会清空新请求的指针。 */
+export function createLatestRequestSlot(): LatestRequestSlot {
+  let current: AbortController | null = null;
+  return {
+    begin(): AbortController {
+      current?.abort();
+      current = new AbortController();
+      return current;
+    },
+    isCurrent(controller: AbortController): boolean {
+      return current === controller;
+    },
+    settle(controller: AbortController): boolean {
+      if (current !== controller) return false;
+      current = null;
+      return true;
+    },
+    abort(): void {
+      current?.abort();
+      current = null;
+    },
+  };
+}
+
 /**
  * 歌词时间保存队列：同一行（songId + index）只保留最新值，250ms 尾随防抖、串行提交。
  * 单次 flush 内逐项继续尝试剩余项；失败项保留在队列中等待下次 flush 重试，
@@ -696,6 +757,8 @@ async function resume(): Promise<boolean> {
 export function pause(): void {
   playRequest += 1;
   desiredPlaying = false;
+  // 切歌途中暂停会让在途选择的旧令牌失效，其 finally 不再复位该标志，必须在这里复位
+  selectionInFlight = false;
   audioElement?.pause();
   playbackStore.update((state) => ({ ...state, playing: false }));
 }

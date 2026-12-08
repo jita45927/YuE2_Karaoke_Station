@@ -9,7 +9,13 @@
     updateLyricText,
     updateLyricTiming,
   } from './playerApi';
-  import { reloadLyrics, createLyricTimingSaveQueue } from './playerStore.ts';
+  import {
+    reloadLyrics,
+    createLyricTimingSaveQueue,
+    formatLyricTimingInput,
+    lyricTimingChanged,
+    parseLyricTimingInput,
+  } from './playerStore.ts';
   import type { LyricsLine, LyricsState, LyricsStatus } from './types';
 
   export let songId: string | null = null;
@@ -164,6 +170,8 @@
     if (!songId) return;
     const lower = index > 0 ? roundTiming(displayLines[index - 1].start_seconds + MIN_GAP) : 0;
     const target = Math.max(roundTiming(seconds), lower);
+    // 值未变化时不提交，避免重复写回并触发多余的重新读取
+    if (!lyricTimingChanged(displayLines[index].start_seconds, target)) return;
     commitCascade(cascadeStart(displayLines, index, target), index);
   }
 
@@ -187,22 +195,11 @@
     setStart(index, current + direction * step);
   }
 
-  function parseTimeInput(text: string): number | null {
-    const trimmed = text.trim();
-    if (!trimmed) return null;
-    const match = trimmed.match(/^(\d+):(\d{1,2}(?:\.\d+)?)$/);
-    if (match) {
-      const seconds = Number(match[1]) * 60 + Number(match[2]);
-      return Number.isFinite(seconds) ? seconds : null;
-    }
-    const raw = Number(trimmed);
-    return Number.isFinite(raw) && raw >= 0 ? raw : null;
-  }
-
   async function startEditing(index: number): Promise<void> {
     if (!songId) return;
     editing = index;
-    editValue = formatTime(displayLines[index].start_seconds);
+    // 保留原始精度（如 12.345），直接回车也不会把精度截断后写回
+    editValue = formatLyricTimingInput(displayLines[index].start_seconds);
     await tick();
     editInput?.focus();
     editInput?.select();
@@ -217,13 +214,16 @@
   function commitEditing(): void {
     if (editing === null) return;
     const index = editing;
-    const parsed = parseTimeInput(editValue);
+    const current = displayLines[index].start_seconds;
+    const parsed = parseLyricTimingInput(editValue);
     if (parsed === null) {
       saveError = '时间格式应为 分:秒（如 1:23.4），也可直接输入秒数';
       cancelEditing();
       return;
     }
     cancelEditing();
+    // 值未变化时不提交；否则才走级联与保存
+    if (!lyricTimingChanged(current, parsed)) return;
     setStart(index, parsed);
   }
 
@@ -235,9 +235,9 @@
     const index = editing;
     const lower = index > 0 ? roundTiming(displayLines[index - 1].start_seconds + MIN_GAP) : 0;
     const direction = event.deltaY < 0 ? 1 : -1;
-    const current = parseTimeInput(editValue) ?? displayLines[index].start_seconds;
+    const current = parseLyricTimingInput(editValue) ?? displayLines[index].start_seconds;
     const target = Math.max(lower, roundTiming(current + direction * WHEEL_STEP));
-    editValue = formatTime(target);
+    editValue = formatLyricTimingInput(target);
     setStart(index, target);
   }
 

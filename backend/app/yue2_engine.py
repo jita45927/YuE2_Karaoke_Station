@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -42,7 +43,16 @@ MODEL_FILES = (
     ("YuE2-3B-Q8_0.gguf", 3810232064),
     ("YuE2-Vae-F32.gguf", 530497344),
 )
+# 只信任这三个 HuggingFace 端点，防止任意 HF_ENDPOINT 把下载引向不受信任的主机
+ALLOWED_HF_ENDPOINTS = (
+    "https://www.modelscope.cn",
+    "https://hf-mirror.com",
+    "https://huggingface.co",
+)
+DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_VERIFY_CACHE: dict[str, tuple[int, int, int, bool]] = {}
+_VERIFY_LOCK = threading.Lock()
 
 # 本地引擎与模型下载都不走系统代理：回环地址被代理劫持会直接失败。
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -135,6 +145,63 @@ def _is_gguf(path: Path) -> bool:
         return False
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_model_sha256(path: Path) -> tuple[bool, str]:
+    """校验模型完整 SHA256；旁路 .sha256 缺失时写入首次信任值。"""
+    sidecar = path.with_name(path.name + ".sha256")
+    try:
+        digest = _file_sha256(path)
+    except OSError as exc:
+        return False, f"无法读取模型文件 {path.name}：{exc}"
+    try:
+        if sidecar.is_file():
+            content = sidecar.read_text(encoding="utf-8", errors="replace").split()
+            expected = content[0].lower() if content else ""
+            if expected and expected != digest:
+                return False, (
+                    f"模型文件 {path.name} 的 SHA256 校验失败，文件可能已损坏，请重新下载"
+                )
+            if expected == digest:
+                return True, ""
+        sidecar.write_text(digest + "\n", encoding="utf-8")
+    except OSError:
+        # 旁路文件写失败不应阻止首次信任加载
+        pass
+    return True, ""
+
+
+def _model_verified(path: Path) -> bool:
+    """带缓存的 SHA256 校验，避免每次状态查询都重算数百 MB 的模型。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    sidecar = path.with_name(path.name + ".sha256")
+    try:
+        sidecar_stamp = sidecar.stat().st_mtime_ns if sidecar.is_file() else -1
+    except OSError:
+        sidecar_stamp = -1
+    key = str(path)
+    stamp = (stat.st_mtime_ns, stat.st_size, sidecar_stamp)
+    with _VERIFY_LOCK:
+        cached = _VERIFY_CACHE.get(key)
+        if cached is not None and cached[:3] == stamp:
+            return cached[3]
+    ok, reason = verify_model_sha256(path)
+    if not ok:
+        logger.warning("模型校验未通过：%s", reason)
+    with _VERIFY_LOCK:
+        _VERIFY_CACHE[key] = (*stamp, ok)
+    return ok
+
+
 def request_payload(request: GenerationRequest) -> dict:
     """把站内生成参数映射成 yue-server 的 Yue2Request。"""
     return {
@@ -191,12 +258,13 @@ class ModelDownloader:
         configured = os.environ.get("KARAOKE_YUE2_MODEL_BASE", "").strip()
         if configured:
             return [configured.rstrip("/") + "/"]
-        endpoint = os.environ.get("HF_ENDPOINT", "").strip()
-        if endpoint:
-            bases = [f"{endpoint.rstrip('/')}/{HF_REPO}/resolve/main/"]
-        else:
-            # 国内网络访问 huggingface.co 经常超时，默认先走镜像，再回落官方。
-            bases = [f"https://hf-mirror.com/{HF_REPO}/resolve/main/"]
+        endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+        if endpoint and endpoint not in ALLOWED_HF_ENDPOINTS:
+            logger.warning(
+                "HF_ENDPOINT 不在允许列表内，已回退到默认镜像 %s", DEFAULT_HF_ENDPOINT
+            )
+            endpoint = ""
+        bases = [f"{endpoint or DEFAULT_HF_ENDPOINT}/{HF_REPO}/resolve/main/"]
         bases.append(f"https://huggingface.co/{HF_REPO}/resolve/main/")
         return list(dict.fromkeys(bases))
 
@@ -214,6 +282,8 @@ class ModelDownloader:
         for name, size in self.files:
             path = self.model_dir / name
             if not path.is_file() or path.stat().st_size != size or not _is_gguf(path):
+                return False
+            if not _model_verified(path):
                 return False
         return True
 
@@ -332,7 +402,9 @@ class ModelDownloader:
     def _is_complete(self, name: str, expected: int) -> bool:
         path = self.model_dir / name
         try:
-            return path.is_file() and path.stat().st_size == expected and _is_gguf(path)
+            if not path.is_file() or path.stat().st_size != expected or not _is_gguf(path):
+                return False
+            return _model_verified(path)
         except OSError:
             return False
 
@@ -445,6 +517,8 @@ class Yue2Engine:
             path = self.model_dir / name
             try:
                 if not path.is_file() or path.stat().st_size != size or not _is_gguf(path):
+                    return False
+                if not _model_verified(path):
                     return False
             except OSError:
                 return False
