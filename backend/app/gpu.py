@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -60,6 +61,25 @@ _cached: GpuProbe | None = None
 def _is_virtual(name: str) -> bool:
     lowered = name.strip().lower()
     return any(keyword in lowered for keyword in _VIRTUAL_KEYWORDS)
+
+
+def _is_integrated(name: str) -> bool:
+    """按名称判断是否为核显；仅用于没有可读显存容量的适配器。"""
+    lowered = name.strip().lower()
+    if "intel" in lowered:
+        if "arc" in lowered:
+            # Arc 独显带型号（A770/B580）；Core Ultra 核显名为 Arc(TM) Graphics
+            return re.search(r"\b[a-z]\d{3}\b", lowered) is None
+        return "graphics" in lowered
+    if "amd" in lowered and "radeon" in lowered:
+        # RX / Pro / FirePro / VII 为独显，其余 Radeon（含 Vega、780M 等核显）按核显处理
+        return re.search(r"\b(rx|pro|firepro|vii)\b", lowered) is None
+    return "qualcomm" in lowered or "adreno" in lowered
+
+
+def _dedicated_adapters(adapters: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """去掉没有独立显存的核显；容量可读的适配器保留，交由容量判定。"""
+    return [(name, memory) for name, memory in adapters if memory > 0 or not _is_integrated(name)]
 
 
 def parse_nvidia_smi(text: str) -> tuple[str, int] | None:
@@ -267,6 +287,8 @@ def _probe_uncached() -> GpuProbe:
         return _judge(nvidia[0], nvidia[1], "nvidia-smi")
 
     adapters = _registry_adapters()
+    if adapters is not None:
+        adapters = _dedicated_adapters(adapters)
     if adapters:
         name, memory = max(adapters, key=lambda item: item[1])
         return _judge(name, memory // (1024 * 1024) if memory else None, "registry")
@@ -277,6 +299,8 @@ def _probe_uncached() -> GpuProbe:
         )
 
     wmi = _wmi_adapters()
+    if wmi is not None:
+        wmi = _dedicated_adapters(wmi)
     if wmi:
         name, memory = max(wmi, key=lambda item: item[1])
         return _judge(name, memory // (1024 * 1024) if memory else None, "wmi")
@@ -311,10 +335,14 @@ def runtime_total_vram_mib() -> int | None:
     if nvidia is not None:
         return nvidia[1]
     adapters = _registry_adapters()
+    if adapters is not None:
+        adapters = _dedicated_adapters(adapters)
     if adapters:
         memory = max(adapters, key=lambda item: item[1])[1]
         return memory // (1024 * 1024) if memory else None
     wmi = _wmi_adapters()
+    if wmi is not None:
+        wmi = _dedicated_adapters(wmi)
     if wmi:
         memory = max(wmi, key=lambda item: item[1])[1]
         return memory // (1024 * 1024) if memory else None

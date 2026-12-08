@@ -5,7 +5,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.gpu import _judge, parse_nvidia_smi, probe_gpu
+from app.gpu import (
+    _dedicated_adapters,
+    _is_integrated,
+    _judge,
+    parse_nvidia_smi,
+    probe_gpu,
+)
 
 
 class GpuProbeTests(unittest.TestCase):
@@ -59,6 +65,65 @@ class GpuProbeTests(unittest.TestCase):
         self.assertFalse(probe.resident_allowed)
         self.assertIn("6 GB", probe.reason)
         self.assertIn("低于", probe.reason)
+
+
+class IntegratedGpuTests(unittest.TestCase):
+    def test_integrated_names(self):
+        for name in (
+            "Intel(R) Iris(R) Xe Graphics",
+            "Intel(R) UHD Graphics 620",
+            "Intel(R) HD Graphics 530",
+            "Intel(R) Arc(TM) Graphics",
+            "Intel(R) Arc(TM) 140V Graphics",
+            "AMD Radeon(TM) Graphics",
+            "AMD Radeon(TM) Vega 8 Graphics",
+            "AMD Radeon 780M",
+            "Qualcomm Adreno 680",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(_is_integrated(name))
+
+    def test_discrete_names_are_not_integrated(self):
+        for name in (
+            "Intel(R) Arc(TM) A770 Graphics",
+            "Intel(R) Arc(TM) B580 Graphics",
+            "NVIDIA GeForce RTX 4060",
+            "AMD Radeon RX 6600 XT",
+            "AMD Radeon Pro W6800",
+            "AMD Radeon VII",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(_is_integrated(name))
+
+    def test_registry_without_discrete_gpu_is_rejected(self):
+        with (
+            patch("app.gpu._query_nvidia_smi", return_value=None),
+            patch(
+                "app.gpu._registry_adapters",
+                return_value=[("Intel(R) Iris(R) Xe Graphics", 0)],
+            ),
+            patch("app.gpu._wmi_adapters", return_value=None),
+        ):
+            probe = probe_gpu(refresh=True)
+        self.assertFalse(probe.supported)
+        self.assertEqual(probe.source, "registry")
+        self.assertIn("未检测到独立显卡", probe.reason)
+
+    def test_amd_apu_only_is_rejected(self):
+        with (
+            patch("app.gpu._query_nvidia_smi", return_value=None),
+            patch(
+                "app.gpu._registry_adapters",
+                return_value=[("AMD Radeon(TM) Graphics", 0)],
+            ),
+            patch("app.gpu._wmi_adapters", return_value=None),
+        ):
+            probe = probe_gpu(refresh=True)
+        self.assertFalse(probe.supported)
+
+    def test_adapter_with_readable_memory_is_kept(self):
+        adapters = [("Intel(R) Iris(R) Xe Graphics", 0), ("GTX 1660", 6 * 1024**3)]
+        self.assertEqual(_dedicated_adapters(adapters), [("GTX 1660", 6 * 1024**3)])
 
 
 if __name__ == "__main__":

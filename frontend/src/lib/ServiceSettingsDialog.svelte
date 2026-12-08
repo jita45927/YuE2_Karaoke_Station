@@ -190,7 +190,8 @@
         settings.generation_engine === 'local'
           ? '服务设置已保存；本地模型会在后台下载，完成后即可生成。'
           : '服务设置已安全保存；留空的密钥保持原值。';
-      await refreshEngineState();
+      // 引擎状态刷新可能受本地健康检查影响，不阻塞「保存完成」的反馈
+      void refreshEngineState();
     } catch (error) {
       if (!isAbortError(error)) {
         errorMessage = normalizeNetworkError(error).message;

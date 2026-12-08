@@ -68,7 +68,7 @@ Get-ChildItem -LiteralPath $engineSource -Filter '*.dll' -File | ForEach-Object 
     Copy-Item -LiteralPath $_.FullName -Destination $target
 }
 
-$cudaNames = @('cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll')
+$cudaNames = @('cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll', 'nvJitLink*.dll')
 if (-not $SkipCuda) {
     $cudaBin = Resolve-CudaBin -Explicit $CudaBin
     if (-not $cudaBin) {

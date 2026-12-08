@@ -24,7 +24,9 @@ from app.models import GenerationRequest
 logger = logging.getLogger(__name__)
 
 DEFAULT_PORT = 8087
-HEALTH_TIMEOUT = 2
+# 本地引擎健康检查只需毫秒级；端口空闲时 Windows 防火墙可能丢弃 SYN，
+# 过长的超时会让状态接口和设置保存每次白等数秒
+HEALTH_TIMEOUT = 0.6
 # 引擎启动时写入 <backend>0 的加载行，取最后一条即为本次进程实际使用的后端
 _BACKEND_LOG = re.compile(r"\[Load\] KV backend: (\S+)")
 _BACKEND_TAIL_BYTES = 256 * 1024
@@ -484,6 +486,10 @@ class Yue2Engine:
         return data
 
     def is_available(self) -> bool:
+        process = self._process
+        if process is not None and process.poll() is not None:
+            # 本进程拉起的引擎已退出，无需再做网络探测
+            return False
         try:
             self._call("GET", "/health", None, HEALTH_TIMEOUT)
             return True

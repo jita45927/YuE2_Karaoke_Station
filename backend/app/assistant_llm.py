@@ -43,10 +43,14 @@ def _error_message(status: int, detail: str) -> str:
     except ValueError:
         pass
     if status in {401, 403}:
-        return "大模型 API Key 无效或无权访问当前模型，请检查服务设置"
+        hint = f"：{message}" if message else "，请检查服务设置"
+        return f"大模型 API Key 无效或无权访问当前模型{hint}"
     if status == 429:
         return f"大模型请求被限流：{message or '请稍后重试'}"
-    return f"大模型接口返回 HTTP {status}：{message or detail[:200] or code}"
+    fallback = message or detail[:200] or code
+    if not fallback:
+        fallback = "接口未返回错误详情，请检查接口地址、模型名称和密钥权限"
+    return f"大模型接口返回 HTTP {status}：{fallback}"
 
 
 def _whole_message(body: str) -> dict[str, Any]:
