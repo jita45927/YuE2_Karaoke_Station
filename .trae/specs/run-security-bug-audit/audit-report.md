@@ -546,6 +546,24 @@ $env:KARAOKE_BACKEND_PORT = "8775"
 - 令牌与媒体 URL 仍会出现在本机请求日志；如需进一步收敛可改为短期票证。
 - 本批次未包含：`cancel`/完成竞态、任务总超时、删除与对齐子进程协调、LRC 共享锁、GBK 旧文件编辑 500（批次 C）；前端轮询与 Electron 启动项（批次 D）。
 
+## 附录 E：批次 C 修复记录（2026-12-09）
+
+| 项 | 状态 | 实现位置 | 回归测试 |
+| --- | --- | --- | --- |
+| C1 取消/完成竞态 + 总超时（P2-J1/J2） | 已修复 | `job_service.py`：`cancel()` 用 `expected="running"` 写终态，任务已结束则抛冲突；新增 `MAX_RUNNING_SECONDS=1800`、本地 `max(900, duration*2+300)`，running 任务超时置 failed 并写日志，排队不计时 | `test_audit_batch_c1.py`（竞态、超时） |
+| C2 落盘回滚 + `submitting` 回收（P2-J3） | 已修复 | `job_service.py`：`_set_status()` 保存失败回滚内存字段与 `updated_at`；新增 `SUBMITTING_TIMEOUT=300`，超时提交置 `unknown` 并提示手动处理 | `test_audit_batch_c1.py`（回滚、回收） |
+| C3 本地引擎残留（P2-J4） | 已修复 | `yue2_engine.py`：`is_available()` 发现进程退出即清引用/日志句柄并继续 HTTP 探测；`_spawn()` 复用存活进程、清理已退出实例 | `test_audit_batch_c1.py`（残留探测） |
+| C4 删除与对齐协调（P2-I3） | 已修复 | `archive.py`：删除先落 `.deleting` 墓碑，失败保留墓碑；`library.py`：`list()` 跳过墓碑目录、`delete()` 调用 `forget()`、`create_app` 注入 alignment；`alignment_service.py`：`forget()` 取消排队、`_save_success()` 拒绝写回已删歌曲 | `test_audit_batch_c2.py`（墓碑、删除、forget） |
+| C5 歌词写入共享锁（P2-I4） | 已修复 | `archive.py` 新增模块级 `LYRICS_LOCK`（RLock），`record_lyrics`、API 编辑、对齐写回、助手改写统一持有；锁内仅本地文件操作 | `test_audit_batch_c2.py`（编辑链路） |
+| C6 导入标题与旧编码（P2-I1/I2） | 已修复 | `main.py`：`title: str = Form("")`；`library.py`：标题清洗并剥离 `.mp3`（不再出现 `.mp3.mp3`）；`_editable_lrc()` 用 `decode_lrc_bytes()` 读取 GBK 旧文件，保存后转为 UTF-8 | `test_audit_batch_c2.py`（标题、GBK 编辑） |
+
+**验证结果**：后端 299 项通过、前端 81 项通过、`svelte-check` 0 errors / 0 warnings、Electron 36 项通过。
+
+**说明与遗留**：
+- 删除时不强杀正在运行的 demucs 子进程，但通过 `_abandoned` + 墓碑保证其结束后不写回、列表不复活。
+- 总超时为“长时间无进度”口径：云端固定 30 分钟，本地按目标时长估算；排队等待不计入。
+- 剩余批次 D：前端轮询超时与保活、Electron 生产环境 `ELECTRON_RENDERER_URL` 信任、日志脱敏、模型文件校验、Electron 权限默认放行。
+
 ## 附录 B：与上一轮审计（`audit-codebase-health`）的关系
 
 - 上一轮 P1「流式回答跨会话串写」已通过 `streamGuard` 与相关测试修复，本轮复跑前端 78 项测试通过，未再列为缺陷。

@@ -35,6 +35,10 @@ from app.yue2_engine import LocalEngineError, LocalEngineNotFound, Yue2Engine
 
 logger = logging.getLogger(__name__)
 MAX_QUERY_RETRIES = 90  # 2 秒一次的轮询约 3 分钟，短暂断网不应让付费任务提前失败
+# 云端任务总时长上限：查询成功但一直非终态时也要停止等待，避免永久“生成中”
+MAX_RUNNING_SECONDS = 1800
+# 提交阶段最长等待：提交中崩溃/卡住的任务回收为 unknown，避免永久占用调度
+SUBMITTING_TIMEOUT = 300
 
 # 重新生成时追加的版本编号，如《星痕 (2)》《星痕（3）》
 _TITLE_VERSION = re.compile(r"\s*[（(](\d+)[)）]\s*$")
@@ -109,6 +113,17 @@ def next_version_title(title: str, existing_titles: list[str]) -> str:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _seconds_since(timestamp: str) -> float:
+    """返回 UTC 时间戳到当前时刻的秒数；格式异常时按 0 处理，不影响任务推进。"""
+    try:
+        moment = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return 0.0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - moment).total_seconds()
 
 
 class JobNotFoundError(LookupError):
@@ -430,9 +445,22 @@ class GenerationJobService:
             if job is None or (expected is not None and job.status != expected):
                 return None
             before = (job.status, job.status_message, job.error)
+            previous_updated_at = job.updated_at
+            previous_values = {key: getattr(job, key) for key in changes}
+            # 只有实际变化才刷新 updated_at，避免“无进度的轮询”把总超时不断延后
+            changed = any(previous_values[key] != value for key, value in changes.items())
             for key, value in changes.items():
                 setattr(job, key, value)
-            job.updated_at = utc_now()
+            if changed:
+                job.updated_at = utc_now()
+            try:
+                self._save_locked()
+            except Exception:
+                # 落盘失败必须回滚内存，否则任务会卡在 submitting 等不落盘的状态
+                for key, value in previous_values.items():
+                    setattr(job, key, value)
+                job.updated_at = previous_updated_at
+                raise
             if (
                 job.provider == "local"
                 and job.status != before[0]
@@ -442,7 +470,6 @@ class GenerationJobService:
             ):
                 # 本地任务结束即进入显存空闲计时；歌词对齐在独立进程里，不占用引擎
                 self._last_local_idle_at = time.monotonic()
-            self._save_locked()
             if job.status != before[0]:
                 entry = f"状态 {before[0]} → {job.status}：{job.status_message}"
                 if job.error:
@@ -471,14 +498,33 @@ class GenerationJobService:
             self._cancel_provider(job)
         except LocalEngineError as exc:
             raise JobConflictError(str(exc)) from exc
+        message = "取消成功" if job.provider == "local" else "云端取消成功"
+        # 取消网络调用期间 worker 可能已经完成并归档，必须带 expected 写终态，
+        # 不能用 expected=None 把 succeeded 覆盖成 cancelled。
         cancelled = self._set_status(
-            job_id,
-            expected=None,
-            status="cancelled",
-            status_message="取消成功" if job.provider == "local" else "云端取消成功",
+            job_id, expected="running", status="cancelled", status_message=message
         )
         if cancelled is None:
-            raise JobConflictError("任务状态已变化，请刷新后重试")
+            current = self.get(job_id)
+            if current.status == "running":
+                # 极小概率的并发窗口：再尝试一次带条件写入
+                cancelled = self._set_status(
+                    job_id, expected="running", status="cancelled", status_message=message
+                )
+                if cancelled is not None:
+                    return cancelled
+                current = self.get(job_id)
+            if current.status in {
+                "succeeded",
+                "failed",
+                "cancelled",
+                "download_failed",
+                "unknown",
+            }:
+                raise JobConflictError(
+                    f"任务已结束（当前状态：{current.status}），无法取消"
+                )
+            raise JobConflictError(f"当前状态（{current.status}）无法安全取消")
         return cancelled
 
     def _cancel_provider(self, job: GenerationJob) -> None:
@@ -590,11 +636,47 @@ class GenerationJobService:
     def _next_job(self, provider: str) -> GenerationJob | None:
         with self._lock:
             jobs = [job for job in self._jobs.values() if job.provider == provider]
+            for job in jobs:
+                if (
+                    job.status == "submitting"
+                    and _seconds_since(job.updated_at) > SUBMITTING_TIMEOUT
+                ):
+                    # 提交阶段卡住（如进程在提交后崩溃）：回收为 unknown 并允许继续调度其它任务
+                    self._set_status(
+                        job.id,
+                        expected="submitting",
+                        status="unknown",
+                        status_message="提交超时，结果未知；请检查任务列表后手动处理",
+                    )
             active = [job for job in jobs if job.status == "running"]
             candidates = active or [job for job in jobs if job.status == "queued"]
             if not candidates:
                 return None
             return min(candidates, key=lambda job: job.created_at).model_copy(deep=True)
+
+    def _running_timeout(self, job: GenerationJob) -> float:
+        """running 状态允许的最长无进度时长（秒）。"""
+        if job.provider == "local":
+            duration = float(job.request.duration_seconds or 0.0)
+            return max(900.0, duration * 2 + 300)
+        return float(MAX_RUNNING_SECONDS)
+
+    def _timed_out(self, job: GenerationJob) -> bool:
+        """running 任务长时间无实际进度时标记 failed，避免永久“生成中”。"""
+        timeout = self._running_timeout(job)
+        if _seconds_since(job.updated_at) <= timeout:
+            return False
+        self.logs.append(
+            job.id, f"超过 {int(timeout)} 秒没有进度更新，已按总超时停止等待"
+        )
+        self._set_status(
+            job.id,
+            expected="running",
+            status="failed",
+            status_message="生成超时：长时间没有进度，已停止等待",
+            error=f"超过 {int(timeout)} 秒没有进度更新，已停止等待",
+        )
+        return True
 
     def run_once(self) -> bool:
         """云端与本机引擎各自独立推进，避免一方长时间生成阻塞另一方。"""
@@ -606,6 +688,8 @@ class GenerationJobService:
             worked = True
             if job.status == "queued":
                 self._submit(job)
+            elif self._timed_out(job):
+                continue
             else:
                 self._poll(job)
         return worked

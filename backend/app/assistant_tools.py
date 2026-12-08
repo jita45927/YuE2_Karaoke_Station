@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.alignment_service import LyricsAlignmentService
-from app.archive import MusicArchive, atomic_write_text
+from app.archive import LYRICS_LOCK, MusicArchive, atomic_write_text
 from app.job_service import GenerationJobService, JobConflictError, JobNotFoundError, utc_now
 from app.library import SongLibrary
 from app.lrc import parse_lrc, serialize_lrc
@@ -1402,15 +1402,17 @@ def _update_lrc(args: dict, ctx: ToolContext) -> dict:
         raise ToolError(f"LRC 格式无效：{exc}") from exc
     status = "estimated" if any(line["estimated"] for line in lines) else "ready"
     try:
-        atomic_write_text(path, serialize_lrc(lines))
-        ctx.archive.record_lyrics(
-            song.id,
-            status,
-            updated_at=utc_now(),
-            lines=lines,
-            error=None,
-            lrc_name=path.name,
-        )
+        # 与 API 编辑、对齐 worker 共用同一把歌词锁，避免互相覆盖
+        with LYRICS_LOCK:
+            atomic_write_text(path, serialize_lrc(lines))
+            ctx.archive.record_lyrics(
+                song.id,
+                status,
+                updated_at=utc_now(),
+                lines=lines,
+                error=None,
+                lrc_name=path.name,
+            )
     except (OSError, ValueError) as exc:
         raise ToolError(f"写入《{song.title}》歌词失败：{exc}") from exc
     refreshed = ctx.library.get(song.id)

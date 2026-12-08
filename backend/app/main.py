@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -145,7 +145,7 @@ def create_app(
         model_provider=store.alignment_model,
     )
     jobs.set_on_audio_ready(alignment.enqueue)
-    library = SongLibrary(data_dir, jobs)
+    library = SongLibrary(data_dir, jobs, alignment=alignment)
     assistant = assistant_service or AssistantService(
         data_dir, store, jobs, library, alignment=alignment
     )
@@ -445,7 +445,7 @@ def create_app(
     @application.post("/api/songs/import", response_model=Song)
     async def import_song(
         request: Request,
-        title: str = "",
+        title: str = Form(""),
         audio: UploadFile = File(...),
         lrc: UploadFile | None = None,
     ) -> Song:

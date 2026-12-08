@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import math
 import re
-import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from app.archive import MusicArchive, atomic_write_text
+from app.archive import LYRICS_LOCK, MusicArchive, atomic_write_text
 from app.job_service import GenerationJobService, JobNotFoundError
 from app.lrc import decode_lrc_bytes, parse_lrc, repair_timing_order, serialize_lrc
 from app.models import GenerationJob, LyricsState, Song
@@ -44,12 +43,21 @@ def _validate_timing_order(lines: list[dict]) -> None:
 
 
 class SongLibrary:
-    def __init__(self, data_dir: Path, jobs: GenerationJobService) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        jobs: GenerationJobService,
+        *,
+        alignment: object | None = None,
+    ) -> None:
         self.music_dir = data_dir / "music"
         self.jobs = jobs
         self.archive = MusicArchive(self.music_dir)
-        # 歌词编辑是读改写，必须串行，避免并发请求互相覆盖出倒序时间
-        self._lrc_lock = threading.Lock()
+        # 删除时用于取消队列中的歌词对齐任务；允许为空（部分测试不注入）
+        self.alignment = alignment
+        # 歌词编辑是读改写，必须串行，避免并发请求互相覆盖出倒序时间；
+        # 与对齐 worker、助手写歌词共用同一把可重入锁
+        self._lrc_lock = LYRICS_LOCK
 
     def _manifest(self, song_id: str) -> dict | None:
         try:
@@ -192,6 +200,9 @@ class SongLibrary:
         if self.music_dir.is_dir():
             for entry in self.music_dir.iterdir():
                 if entry.name in songs or not entry.is_dir() or not _SONG_ID.fullmatch(entry.name):
+                    continue
+                # 删除中的目录带 .deleting 墓碑，即使 manifest 仍合法也不再收录
+                if (entry / ".deleting").exists():
                     continue
                 manifest = self._manifest(entry.name)
                 if manifest is not None:
@@ -351,7 +362,7 @@ class SongLibrary:
         lrc_path = path.with_suffix(".lrc") if path is not None else None
         if song.status != "ready" or lrc_path is None or not lrc_path.is_file():
             raise HTTPException(status_code=404, detail="该歌曲没有可编辑的 LRC 歌词")
-        raw = lrc_path.read_text(encoding="utf-8")
+        raw = decode_lrc_bytes(lrc_path.read_bytes())
         try:
             lines = parse_lrc(raw, repair_order=True) if raw.strip() else []
         except (OSError, ValueError) as exc:
@@ -503,6 +514,9 @@ class SongLibrary:
             raise HTTPException(status_code=404, detail="歌曲不存在")
         # 必须先删任务再删文件：worker 在任务锁内确认任务存活后才归档，已删歌曲不会复活
         self.jobs.delete_song_jobs(song_id)
+        # 同步取消歌词对齐队列中的任务，避免对齐结束后把已删除歌曲写回来
+        if self.alignment is not None:
+            self.alignment.forget(song_id)
         self.archive.remove(song_id)
 
     def import_song(
@@ -524,5 +538,13 @@ class SongLibrary:
             raise HTTPException(status_code=400, detail="音频文件过小")
         song_id = uuid.uuid4().hex
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        manifest = self.archive.import_audio(song_id, title or "未命名", audio_bytes, lrc_bytes=lrc_bytes)
+        # 前端会把用户标题与文件名混传：去掉首尾空白与残留的 .mp3 扩展名，
+        # 避免落盘出现「歌名.mp3.mp3」，也避免标题为空
+        clean_title = (title or "").strip()
+        if clean_title.lower().endswith(".mp3"):
+            clean_title = clean_title[:-4].strip()
+        clean_title = clean_title or "未命名"
+        manifest = self.archive.import_audio(
+            song_id, clean_title, audio_bytes, lrc_bytes=lrc_bytes
+        )
         return self._song_from_manifest(song_id, manifest)

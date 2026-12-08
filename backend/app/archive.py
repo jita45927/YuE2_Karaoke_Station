@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 
 from app.lrc import decode_lrc_bytes, parse_lrc, serialize_lrc
 from app.models import GenerationJob
+
+logger = logging.getLogger(__name__)
+
+# 歌词写入（.lrc + manifest.lyrics）是读改写，API 编辑、对齐 worker 与助手必须共享同一把锁
+LYRICS_LOCK = threading.RLock()
 
 _NAME_STRIP = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
@@ -165,52 +172,53 @@ class MusicArchive:
         error: str | None = None,
         lrc_name: str | None = None,
     ) -> dict:
-        target = self.song_dir(song_id)
-        manifest = self.read_manifest(target)
-        if manifest.get("id") != song_id:
-            raise ValueError("歌曲清单 id 不匹配")
-        manifest["lyrics_status"] = status
-        manifest["updated_at"] = updated_at
-        manifest["lyrics"] = {
-            "status": status,
-            "updated_at": updated_at,
-            "lines": lines or [],
-            "stats": stats,
-            "backend": backend,
-            "low_confidence_line_indexes": low_confidence_line_indexes or [],
-            "error": error,
-        }
-        files = [
-            item
-            for item in manifest.get("files", [])
-            if isinstance(item, dict) and item.get("role") not in {"lrc", "alignment"}
-        ]
-        if lrc_name is not None:
-            if Path(lrc_name).name != lrc_name or Path(lrc_name).suffix.lower() != ".lrc":
-                raise ValueError("非法 LRC 文件名")
-            lrc_path = target / lrc_name
-            files.append(
-                {
-                    "role": "lrc",
-                    "rel_path": lrc_name,
-                    "bytes": lrc_path.stat().st_size,
-                    "mime": "text/plain; charset=utf-8",
-                }
-            )
-        alignment_path = target / "alignment.json"
-        if alignment_path.is_file():
-            files.append(
-                {
-                    "role": "alignment",
-                    "rel_path": "alignment.json",
-                    "bytes": alignment_path.stat().st_size,
-                    "mime": "application/json",
-                }
-            )
-        manifest["files"] = files
-        data = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
-        _atomic_write(target / "manifest.json", data)
-        return manifest
+        with LYRICS_LOCK:
+            target = self.song_dir(song_id)
+            manifest = self.read_manifest(target)
+            if manifest.get("id") != song_id:
+                raise ValueError("歌曲清单 id 不匹配")
+            manifest["lyrics_status"] = status
+            manifest["updated_at"] = updated_at
+            manifest["lyrics"] = {
+                "status": status,
+                "updated_at": updated_at,
+                "lines": lines or [],
+                "stats": stats,
+                "backend": backend,
+                "low_confidence_line_indexes": low_confidence_line_indexes or [],
+                "error": error,
+            }
+            files = [
+                item
+                for item in manifest.get("files", [])
+                if isinstance(item, dict) and item.get("role") not in {"lrc", "alignment"}
+            ]
+            if lrc_name is not None:
+                if Path(lrc_name).name != lrc_name or Path(lrc_name).suffix.lower() != ".lrc":
+                    raise ValueError("非法 LRC 文件名")
+                lrc_path = target / lrc_name
+                files.append(
+                    {
+                        "role": "lrc",
+                        "rel_path": lrc_name,
+                        "bytes": lrc_path.stat().st_size,
+                        "mime": "text/plain; charset=utf-8",
+                    }
+                )
+            alignment_path = target / "alignment.json"
+            if alignment_path.is_file():
+                files.append(
+                    {
+                        "role": "alignment",
+                        "rel_path": "alignment.json",
+                        "bytes": alignment_path.stat().st_size,
+                        "mime": "application/json",
+                    }
+                )
+            manifest["files"] = files
+            data = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+            _atomic_write(target / "manifest.json", data)
+            return manifest
 
     def song_dir(self, song_id: str) -> Path:
         target = (self.music_dir / song_id).resolve()
@@ -227,28 +235,53 @@ class MusicArchive:
         return manifest
 
     def remove(self, song_id: str) -> None:
-        """彻底删除一首歌的所有文件。"""
+        """彻底删除一首歌的所有文件。
+
+        先落一个空文件 ``.deleting`` 作为墓碑：删除过程中歌曲目录不再被视为有效歌曲，
+        即便仍有文件被占用而无法删除，列表也不会重新收录它。全部删净后墓碑随目录消失。
+        删除失败只记日志，不抛异常打断上层（任务已被取消）。
+        """
         try:
             target = self.song_dir(song_id)
         except ValueError:
             return
         if not target.is_dir():
             return
+        tombstone = target / ".deleting"
+        try:
+            _atomic_write(tombstone, b"")
+        except OSError as exc:
+            logger.warning("无法写入删除墓碑 %s：%s", tombstone, exc)
+        failed = False
         for child in sorted(target.rglob("*"), reverse=True):
+            if child.name == ".deleting":
+                continue
             if child.is_file() or child.is_symlink():
                 try:
                     child.unlink()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    failed = True
+                    logger.warning("删除歌曲 %s 的文件失败 %s：%s", song_id, child, exc)
             elif child.is_dir():
                 try:
                     child.rmdir()
-                except OSError:
-                    pass
-        try:
-            target.rmdir()
-        except OSError:
-            pass
+                except OSError as exc:
+                    failed = True
+                    logger.warning("删除歌曲 %s 的目录失败 %s：%s", song_id, child, exc)
+        if not failed:
+            try:
+                tombstone.unlink()
+            except OSError as exc:
+                failed = True
+                logger.warning("删除歌曲 %s 的墓碑失败 %s：%s", song_id, tombstone, exc)
+        if not failed:
+            try:
+                target.rmdir()
+            except OSError as exc:
+                failed = True
+                logger.warning("删除歌曲 %s 的目录失败 %s：%s", song_id, target, exc)
+        if failed:
+            logger.warning("歌曲 %s 未完全删除，已保留删除墓碑等待下次清理", song_id)
 
     def import_audio(
         self,

@@ -488,8 +488,11 @@ class Yue2Engine:
     def is_available(self) -> bool:
         process = self._process
         if process is not None and process.poll() is not None:
-            # 本进程拉起的引擎已退出，无需再做网络探测
-            return False
+            # 本进程拉起的引擎已退出：清掉残留引用与日志句柄，再探测端口，
+            # 外部启动的同端口引擎仍应视为可用。
+            with self._lock:
+                self._process = None
+                self._close_log()
         try:
             self._call("GET", "/health", None, HEALTH_TIMEOUT)
             return True
@@ -548,6 +551,14 @@ class Yue2Engine:
         return args, cwd
 
     def _spawn(self) -> None:
+        process = self._process
+        if process is not None:
+            if process.poll() is None:
+                # 已有存活进程：直接复用，避免重复启动占用端口/显存
+                return
+            # 旧进程已退出：先清引用与日志句柄，避免覆盖后泄漏旧句柄
+            self._process = None
+            self._close_log()
         args, cwd = self._engine_args()
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         if self.log_path is not None:

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.aligner_bridge import run_aligner, terminate_running_aligner
-from app.archive import MusicArchive, atomic_write_text
+from app.archive import LYRICS_LOCK, MusicArchive, atomic_write_text
 from app.lrc import (
     aggregate_words,
     detect_language,
@@ -54,6 +54,8 @@ class LyricsAlignmentService:
         self.model_provider = model_provider
         self._queue: deque[str] = deque()
         self._queued: set[str] = set()
+        # 已删除歌曲：强制跳过写回，即使正在运行的子进程尚未结束
+        self._abandoned: set[str] = set()
         self._condition = threading.Condition(threading.RLock())
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -91,9 +93,31 @@ class LyricsAlignmentService:
         with self._condition:
             return self._queue.popleft() if self._queue else None
 
+    def forget(self, song_id: str) -> bool:
+        """歌曲被删除时调用：移出待处理队列并标记为放弃，之后不再写回。
+
+        不终止正在运行的子进程，只保证它跑完后不会重新落地 LRC/manifest。
+        返回是否真的移除了一个排队或正在处理的任务。
+        """
+        with self._condition:
+            removed = song_id in self._queued
+            if song_id in self._queue:
+                self._queue = deque(item for item in self._queue if item != song_id)
+            self._queued.discard(song_id)
+            self._abandoned.add(song_id)
+            self._condition.notify_all()
+        if removed:
+            logger.info("歌词对齐已放弃（歌曲已删除）：%s", song_id)
+        return removed
+
+    def _is_abandoned(self, song_id: str) -> bool:
+        with self._condition:
+            return song_id in self._abandoned
+
     def _finish(self, song_id: str) -> None:
         with self._condition:
             self._queued.discard(song_id)
+            self._abandoned.discard(song_id)
             self._condition.notify_all()
 
     def run_once(self) -> bool:
@@ -173,6 +197,10 @@ class LyricsAlignmentService:
         return asr_chars == 0 and no_activity
 
     def process(self, song_id: str) -> None:
+        if self._is_abandoned(song_id):
+            logger.info("歌曲已删除，跳过歌词对齐：%s", song_id)
+            self._finish(song_id)
+            return
         target, manifest, audio_path, audio_name = self._paths(song_id)
         self.archive.record_lyrics(song_id, "processing", updated_at=_utc_now())
         lyrics_text = (target / "lyrics.txt").read_text(encoding="utf-8")
@@ -302,9 +330,12 @@ class LyricsAlignmentService:
         stats: dict[str, Any],
         error: str | None,
     ) -> None:
+        if self._is_abandoned(song_id):
+            logger.warning("歌曲已删除，跳过歌词写回：%s", song_id)
+            return
+        target = audio_path.parent
         updated_at = _utc_now()
         lrc_path = audio_path.with_suffix(".lrc")
-        atomic_write_text(lrc_path, serialize_lrc(lines))
         backend = payload.get("backend") if isinstance(payload.get("backend"), dict) else {}
         alignment = {
             "status": status,
@@ -315,21 +346,31 @@ class LyricsAlignmentService:
             "error": error,
             "words": payload.get("words", []),
         }
-        atomic_write_text(
-            audio_path.parent / "alignment.json",
-            json.dumps(alignment, ensure_ascii=False, indent=2) + "\n",
-        )
-        self.archive.record_lyrics(
-            song_id,
-            status,
-            updated_at=updated_at,
-            lines=lines,
-            stats=stats,
-            backend=backend,
-            low_confidence_line_indexes=stats.get("low_confidence_lines", []),
-            error=error,
-            lrc_name=lrc_path.name,
-        )
+        with LYRICS_LOCK:
+            # 删除过程会先落 .deleting 墓碑；命中说明歌曲已删除，不能再重建目录/manifest
+            if (
+                self._is_abandoned(song_id)
+                or not target.is_dir()
+                or (target / ".deleting").exists()
+            ):
+                logger.warning("歌曲已删除，跳过歌词写回：%s", song_id)
+                return
+            atomic_write_text(lrc_path, serialize_lrc(lines))
+            atomic_write_text(
+                target / "alignment.json",
+                json.dumps(alignment, ensure_ascii=False, indent=2) + "\n",
+            )
+            self.archive.record_lyrics(
+                song_id,
+                status,
+                updated_at=updated_at,
+                lines=lines,
+                stats=stats,
+                backend=backend,
+                low_confidence_line_indexes=stats.get("low_confidence_lines", []),
+                error=error,
+                lrc_name=lrc_path.name,
+            )
 
     def start(self) -> None:
         with self._condition:
@@ -341,7 +382,7 @@ class LyricsAlignmentService:
         music_dir = self.data_dir / "music"
         if music_dir.is_dir():
             for entry in music_dir.iterdir():
-                if not entry.is_dir():
+                if not entry.is_dir() or (entry / ".deleting").exists():
                     continue
                 try:
                     manifest = self.archive.read_manifest(entry)
