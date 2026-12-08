@@ -364,14 +364,20 @@ class AlignmentSetupService:
             raise SetupError("Python 3.11 安装后验证失败")
 
     def _verify_installer(self, installer: Path) -> None:
+        # -Command 后的参数不会进入 $args，路径通过环境变量传递
         script = (
-            "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]; "
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+            "$p = $env:KARAOKE_PYTHON_INSTALLER; "
+            "$signature = Get-AuthenticodeSignature -LiteralPath $p; "
             "if ($null -eq $signature.SignerCertificate -or $signature.Status -ne 'Valid' "
             "-or $signature.SignerCertificate.Subject -notmatch 'Python Software Foundation') "
             "{ throw 'Python 安装程序数字签名校验失败' }"
         )
+        environment = os.environ.copy()
+        environment["KARAOKE_PYTHON_INSTALLER"] = str(installer)
         self._run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script, str(installer)]
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=environment,
         )
 
     def _install_dependencies(self, interpreter: str) -> None:

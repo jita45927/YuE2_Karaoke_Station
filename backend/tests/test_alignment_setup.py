@@ -162,9 +162,13 @@ class AlignmentSetupTests(unittest.TestCase):
         with patch.object(self.service, "_run", return_value=0) as run:
             self.service._verify_installer(Path("python-installer.exe"))
         command = run.call_args.args[0]
-        self.assertIn("Get-AuthenticodeSignature", command[-2])
-        self.assertIn("Python Software Foundation", command[-2])
-        self.assertEqual(command[-1], "python-installer.exe")
+        self.assertIn("Get-AuthenticodeSignature", command[-1])
+        self.assertIn("Python Software Foundation", command[-1])
+        self.assertNotIn("$args", command[-1])
+        self.assertEqual(
+            run.call_args.kwargs["env"]["KARAOKE_PYTHON_INSTALLER"],
+            "python-installer.exe",
+        )
 
     def test_dependency_commands_use_domestic_indexes_then_official_fallbacks(self):
         with patch.object(self.service, "_run_with_fallback") as run_fallback:
