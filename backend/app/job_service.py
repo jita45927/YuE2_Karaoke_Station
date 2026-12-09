@@ -31,6 +31,7 @@ from app.runninghub_client import (
     runninghub_error_message,
 )
 from app.settings_store import SettingsStore
+from app.usage_store import UsageStore, usage_note
 from app.yue2_engine import LocalEngineError, LocalEngineNotFound, Yue2Engine
 
 logger = logging.getLogger(__name__)
@@ -163,10 +164,12 @@ class GenerationJobService:
         poll_interval: float = 2.0,
         on_audio_ready: Callable[[str], None] | None = None,
         local_gpu_probe: Callable[[], GpuProbe] | None = None,
+        usage_store: UsageStore | None = None,
     ) -> None:
         self.data_dir = data_dir
         self.jobs_path = data_dir / "jobs.json"
         self.settings = settings
+        self.usage_store = usage_store
         self.client = client or RunningHubClient(settings)
         self.local_engine = local_engine or Yue2Engine(
             data_dir / "models" / "yue2",
@@ -872,7 +875,9 @@ class GenerationJobService:
             self.archive.store(job, audio)
             return True
 
-    def _download_and_archive(self, job: GenerationJob, audio_url: str) -> None:
+    def _download_and_archive(
+        self, job: GenerationJob, audio_url: str, *, cost_note: str = ""
+    ) -> None:
         """在 running 状态下下载并归档；失败时保留 audio_url 供「重试下载」使用。"""
         current = self._set_status(
             job.id,
@@ -917,7 +922,7 @@ class GenerationJobService:
             job.id,
             expected="running",
             status="succeeded",
-            status_message="生成完成，歌词待对齐",
+            status_message="生成完成，歌词待对齐" + (f" · {cost_note}" if cost_note else ""),
             progress=100.0,
             error=None,
             audio_url=None,
@@ -973,6 +978,24 @@ class GenerationJobService:
             )
             return
         provider_status = str(result.get("status") or "").upper()
+        if provider_status in {
+            "SUCCESS",
+            "SUCCEEDED",
+            "COMPLETED",
+            "FINISHED",
+            "FAILED",
+            "FAILURE",
+            "ERROR",
+            "CANCELLED",
+            "CANCELED",
+        } and self.usage_store is not None:
+            # 终态记录一次用量：即使音频下载失败，云端费用也已经产生
+            try:
+                self.usage_store.record_cloud_job(
+                    job, result.get("usage"), provider_status=provider_status
+                )
+            except Exception:
+                logger.exception("记录云端用量失败：%s", job.id)
         if provider_status in {"SUCCESS", "SUCCEEDED", "COMPLETED", "FINISHED"}:
             audio_url = self._audio_url(result.get("results") or [])
             if not audio_url:
@@ -984,7 +1007,9 @@ class GenerationJobService:
                     error="未找到节点 41 音频",
                 )
                 return
-            self._download_and_archive(job, audio_url)
+            self._download_and_archive(
+                job, audio_url, cost_note=usage_note(result.get("usage"))
+            )
         elif provider_status in {"FAILED", "FAILURE", "ERROR"}:
             self._set_status(
                 job.id,

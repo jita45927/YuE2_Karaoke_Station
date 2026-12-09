@@ -20,6 +20,7 @@ from app.gpu import GpuProbe
 from app.models import CreateGenerationJobRequest
 from app.runninghub_client import RunningHubError, UnknownSubmissionError
 from app.settings_store import SettingsStore, SettingsUpdate
+from app.usage_store import UsageStore
 from app.yue2_engine import LocalEngineUnavailable
 
 MP3_FRAME = b"\xff\xfb\x90\x00" + bytes(413)
@@ -235,6 +236,53 @@ class JobServiceTests(unittest.TestCase):
         self.assertEqual(self.fake.submit_calls, 1)
         target = self.data_dir / "music" / job.song_id / "my song.mp3"
         self.assertEqual(target.read_bytes(), MP3_FRAME)
+
+    def test_cloud_terminal_usage_is_recorded_once(self):
+        usage = {
+            "consumeCoins": "1.5",
+            "consumeMoney": "0.25",
+            "thirdPartyConsumeMoney": "0.05",
+            "taskCostTime": "35",
+        }
+        self.service.usage_store = UsageStore(self.data_dir / "usage")
+        url = "https://cdn.myqcloud.com/right.mp3"
+        self.fake.queries.append(
+            {"status": "SUCCESS", "usage": usage, "results": [{"nodeId": "41", "url": url}]}
+        )
+        job = self.service.create(job_body())
+        self.service.run_once()  # 提交
+        self.fake.on_download = lambda _url: (_ for _ in ()).throw(RunningHubError("下载失败"))
+        self.service.run_once()  # 成功但下载失败，费用已产生
+        self.assertEqual(self.service.get(job.id).status, "download_failed")
+
+        self.fake.on_download = None
+        self.fake.queries.append(
+            {"status": "SUCCESS", "usage": usage, "results": [{"nodeId": "41", "url": url}]}
+        )
+        self.service.retry_download(job.song_id)
+        self.service.run_once()
+        completed = self.service.get(job.id)
+        self.assertEqual(completed.status, "succeeded")
+        self.assertIn("RH币 1.5", completed.status_message or "")
+        self.assertIn("¥0.25", completed.status_message or "")
+
+        stats = self.service.usage_store.stats("all")
+        self.assertEqual(stats["cloud"]["tasks"], 1)
+        self.assertAlmostEqual(stats["cloud"]["consume_money"], 0.25)
+        self.assertAlmostEqual(stats["cloud"]["consume_coins"], 1.5)
+
+    def test_failed_cloud_job_records_usage(self):
+        self.service.usage_store = UsageStore(self.data_dir / "usage")
+        self.fake.queries.append(
+            {"status": "FAILED", "errorMessage": "boom", "usage": {"consumeCoins": "2"}}
+        )
+        job = self.service.create(job_body())
+        self.service.run_once()  # 提交
+        self.service.run_once()  # 失败终态
+        self.assertEqual(self.service.get(job.id).status, "failed")
+        stats = self.service.usage_store.stats("all")
+        self.assertEqual(stats["cloud"]["tasks"], 1)
+        self.assertAlmostEqual(stats["cloud"]["consume_coins"], 2.0)
 
     def test_retry_download_accepts_legacy_failed_download(self):
         job = self.service.create(job_body())

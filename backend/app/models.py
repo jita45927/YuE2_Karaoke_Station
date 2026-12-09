@@ -135,3 +135,32 @@ class LyricsState(BaseModel):
     backend: dict[str, Any] | None = None
     error: str | None = None
     updated_at: str | None = None
+
+
+UsagePeriod = Literal["3d", "week", "month", "3month", "all"]
+
+
+class CloudUsageStats(BaseModel):
+    tasks: int = 0
+    tasks_with_usage: int = 0
+    consume_coins: float = 0.0
+    consume_money: float = 0.0
+    third_party_money: float = 0.0
+    task_cost_seconds: float = 0.0
+
+
+class LlmUsageStats(BaseModel):
+    calls: int = 0
+    calls_with_usage: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class UsageStatsResponse(BaseModel):
+    period: UsagePeriod
+    start: str | None = None
+    end: str
+    timezone: str = "Asia/Shanghai"
+    cloud: CloudUsageStats
+    llm: LlmUsageStats

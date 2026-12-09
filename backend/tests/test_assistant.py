@@ -1,7 +1,9 @@
+import io
 import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,6 +112,7 @@ class LlmPayloadTests(unittest.TestCase):
         list(client.stream(settings, [{"role": "user", "content": "Hi"}], []))
         self.assertEqual(opened["payload"]["reasoning_effort"], "none")
         self.assertEqual(opened["payload"]["model"], "deepseek/deepseek-v4.1-flash")
+        self.assertEqual(opened["payload"]["stream_options"], {"include_usage": True})
 
 
 class FakeLlm:
@@ -128,6 +131,7 @@ class FakeLlm:
             "type": "done",
             "content": "".join(pieces),
             "tool_calls": current.get("calls") or [],
+            "usage": current.get("usage"),
         }
 
 
@@ -192,6 +196,22 @@ class AssistantApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         return response, sse_events(response)
+
+    def test_chat_records_llm_usage(self):
+        self.llm.rounds = [
+            {
+                "text": "你好",
+                "calls": [],
+                "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35},
+            }
+        ]
+        self.chat("你好")
+        stats = self.assistant.usage_store.stats("all")
+        self.assertEqual(stats["llm"]["calls"], 1)
+        self.assertEqual(stats["llm"]["calls_with_usage"], 1)
+        self.assertEqual(stats["llm"]["prompt_tokens"], 30)
+        self.assertEqual(stats["llm"]["completion_tokens"], 5)
+        self.assertEqual(stats["llm"]["total_tokens"], 35)
 
     @staticmethod
     def _proposals(events):
@@ -1507,6 +1527,55 @@ class OpenAIStreamingTests(unittest.TestCase):
         self.assertEqual(done["tool_calls"][0]["name"], "generate_music")
         self.assertEqual(json.loads(done["tool_calls"][0]["arguments"]), {"title": "夜路", "style": "dream pop"})
         self.assertEqual(len(opener.requests), 1)
+
+    def test_usage_only_final_chunk_is_captured(self):
+        chunks = [
+            {"choices": [{"delta": {"content": "hi"}}]},
+            {
+                "choices": [],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            },
+        ]
+        lines = [f"data: {json.dumps(chunk)}\n".encode() for chunk in chunks]
+        lines.append(b"data: [DONE]\n\n")
+        opener = FakeOpener(FakeResponse(lines))
+        client = OpenAICompatibleClient(opener=opener, sleep=lambda _: None)
+        settings = LlmSettings(base_url="https://llm.invalid/v1", model="mock", api_key="mock")
+        result = list(client.stream(settings, [], []))
+        self.assertEqual(
+            result[-1]["usage"],
+            {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+        )
+
+    def test_stream_options_retried_without_field_on_400(self):
+        lines = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', b"data: [DONE]\n\n"]
+
+        class Opener:
+            def __init__(self):
+                self.requests = []
+
+            def open(self, request, timeout):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    raise urllib.error.HTTPError(
+                        request.full_url,
+                        400,
+                        "Bad Request",
+                        None,
+                        io.BytesIO(b'{"detail":"unknown field stream_options"}'),
+                    )
+                return FakeResponse(lines)
+
+        opener = Opener()
+        client = OpenAICompatibleClient(opener=opener, sleep=lambda _: None)
+        settings = LlmSettings(base_url="https://llm.invalid/v1", model="mock", api_key="mock")
+        result = list(client.stream(settings, [], []))
+        self.assertEqual(result[-1]["content"], "hi")
+        first = json.loads(opener.requests[0].data)
+        second = json.loads(opener.requests[1].data)
+        self.assertIn("stream_options", first)
+        self.assertNotIn("stream_options", second)
+        self.assertEqual(len(opener.requests), 2)
 
 
 class ProposalHistoryTests(unittest.TestCase):

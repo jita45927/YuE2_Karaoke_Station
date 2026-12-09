@@ -1,4 +1,4 @@
-import type { GenerationJob, Song } from './types.ts';
+import type { GenerationJob, Song, UsagePeriod, UsageStatsResponse } from './types.ts';
 import { withApiToken } from './apiToken.ts';
 
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8765';
@@ -45,6 +45,18 @@ export async function fetchSongs(signal?: AbortSignal): Promise<Song[]> {
   const response = await fetch(`${await getBackendUrl()}/api/songs`, { signal });
   if (!response.ok) throw await responseError(response, '曲库读取失败，请确认本机服务已启动');
   return (await response.json()) as Song[];
+}
+
+export async function fetchUsageStats(
+  period: UsagePeriod,
+  signal?: AbortSignal,
+): Promise<UsageStatsResponse> {
+  const response = await fetch(
+    `${await getBackendUrl()}/api/usage/stats?period=${encodeURIComponent(period)}`,
+    { signal },
+  );
+  if (!response.ok) throw await responseError(response, 'API 用量统计读取失败，请稍后再试');
+  return (await response.json()) as UsageStatsResponse;
 }
 
 export async function fetchSongLyrics(song: Song, signal?: AbortSignal): Promise<Response> {

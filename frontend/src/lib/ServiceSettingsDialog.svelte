@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import DesktopLyricsControls from './DesktopLyricsControls.svelte';
+  import UsageStatsPanel from './UsageStatsPanel.svelte';
   import { clampPercent } from './alignmentSetupStore.ts';
   import { isAbortError, normalizeNetworkError } from './apiErrors.ts';
   import { getBackendUrl, JSON_HEADERS, responseError } from './playerApi.ts';
@@ -533,6 +534,8 @@
             />
           </label>
         </fieldset>
+
+        <UsageStatsPanel />
 
         <fieldset disabled={loading || saving}>
           <legend>歌词对齐模型</legend>

@@ -31,6 +31,7 @@ from app.job_service import GenerationJobService, JobConflictError, JobNotFoundE
 from app.library import SongLibrary
 from app.models import CreateGenerationJobRequest, GenerationJob
 from app.settings_store import LlmSettings, SettingsStore
+from app.usage_store import UsageStore
 
 logger = logging.getLogger(__name__)
 MAX_ROUNDS = 4
@@ -371,14 +372,32 @@ class AssistantService:
         library: SongLibrary,
         llm: Any = None,
         alignment: Any = None,
+        usage_store: UsageStore | None = None,
     ) -> None:
         self.settings = settings
         self.jobs = jobs
         self.library = library
         self.llm = llm or OpenAICompatibleClient()
         self.alignment = alignment
+        self.usage_store = usage_store
         self.archive = MusicArchive(Path(data_dir) / "music")
         self.conversations = ConversationStore(data_dir / "conversations")
+
+    def _record_llm_usage(
+        self, prepared: PreparedChat, round_index: int, usage: dict | None
+    ) -> None:
+        """记录一轮已完成的 LLM 调用；失败只告警，不影响对话。"""
+        if self.usage_store is None:
+            return
+        try:
+            self.usage_store.record_llm_call(
+                request_id=prepared.request_id,
+                round_index=round_index,
+                model=prepared.settings.model,
+                usage=usage,
+            )
+        except Exception:
+            logger.warning("记录 LLM 用量失败", exc_info=True)
 
     @staticmethod
     def _configured_llm(settings: LlmSettings) -> LlmSettings:
@@ -803,6 +822,8 @@ class AssistantService:
             for round_index in range(MAX_ROUNDS):
                 round_text: list[str] = []
                 calls: list[dict] = []
+                round_usage: dict | None = None
+                stream_completed = False
                 for chunk in self.llm.stream(prepared.settings, messages, TOOL_SCHEMAS):
                     if chunk.get("type") == "text":
                         text = str(chunk.get("text") or "")
@@ -817,6 +838,11 @@ class AssistantService:
                             text_after_last_tool = True
                             yield from emit_text(content)
                         calls = chunk.get("tool_calls") or []
+                        usage = chunk.get("usage")
+                        round_usage = usage if isinstance(usage, dict) else None
+                        stream_completed = True
+                if stream_completed:
+                    self._record_llm_usage(prepared, round_index, round_usage)
                 text = "".join(round_text)
                 if not calls:
                     if (

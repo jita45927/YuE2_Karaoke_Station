@@ -52,9 +52,12 @@ from app.models import (
     LyricTimingUpdate,
     LyricsState,
     Song,
+    UsagePeriod,
+    UsageStatsResponse,
 )
 from app.runninghub_client import RunningHubClient, RunningHubError
 from app.settings_store import ServiceSettings, SettingsStore, SettingsUpdate
+from app.usage_store import UsageStore
 from app.yue2_engine import ModelDownloader, Yue2Engine
 
 
@@ -139,6 +142,7 @@ def create_app(
     alignment_service: LyricsAlignmentService | None = None,
     alignment_setup_service: AlignmentSetupService | None = None,
     assistant_service: AssistantService | None = None,
+    usage_store: UsageStore | None = None,
     auto_setup: bool = False,
 ) -> FastAPI:
     data_dir = data_dir or Path(
@@ -148,6 +152,7 @@ def create_app(
         )
     )
     store = settings_store or SettingsStore(data_dir / "settings.json")
+    usage = usage_store or UsageStore(data_dir / "usage")
     local = local_engine or Yue2Engine(
         data_dir / "models" / "yue2",
         log_path=data_dir / "logs" / "yue2-engine.log",
@@ -156,6 +161,7 @@ def create_app(
     jobs = job_service or GenerationJobService(
         data_dir, store, runninghub_client, local_engine=local
     )
+    jobs.usage_store = usage
     setup = alignment_setup_service or AlignmentSetupService(
         data_dir,
         model_size_provider=store.alignment_model,
@@ -183,6 +189,7 @@ def create_app(
     assistant = assistant_service or AssistantService(
         data_dir, store, jobs, library, alignment=alignment
     )
+    assistant.usage_store = usage
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -216,6 +223,7 @@ def create_app(
     application.state.assistant_service = assistant
     application.state.local_engine = local
     application.state.model_downloader = downloader
+    application.state.usage_store = usage
 
     api_token = os.getenv("KARAOKE_API_TOKEN", "").strip()
 
@@ -323,6 +331,10 @@ def create_app(
     @application.get("/api/settings", response_model=ServiceSettings)
     def get_settings() -> ServiceSettings:
         return store.get_public()
+
+    @application.get("/api/usage/stats", response_model=UsageStatsResponse)
+    def get_usage_stats(period: UsagePeriod = "week") -> UsageStatsResponse:
+        return UsageStatsResponse(**usage.stats(period))
 
     @application.put("/api/settings", response_model=ServiceSettings)
     def put_settings(patch: SettingsUpdate) -> ServiceSettings:

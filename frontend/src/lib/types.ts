@@ -283,6 +283,34 @@ export interface LocalEngineDownload {
   updated_at: string;
 }
 
+export type UsagePeriod = '3d' | 'week' | 'month' | '3month' | 'all';
+
+export interface CloudUsageStats {
+  tasks: number;
+  tasks_with_usage: number;
+  consume_coins: number;
+  consume_money: number;
+  third_party_money: number;
+  task_cost_seconds: number;
+}
+
+export interface LlmUsageStats {
+  calls: number;
+  calls_with_usage: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsageStatsResponse {
+  period: UsagePeriod;
+  start: string | null;
+  end: string;
+  timezone: string;
+  cloud: CloudUsageStats;
+  llm: LlmUsageStats;
+}
+
 export interface LocalEngineState {
   installed: boolean;
   running: boolean;

@@ -56,6 +56,36 @@ def _error_message(status: int, detail: str) -> str:
     return f"大模型接口返回 HTTP {status}：{fallback}"
 
 
+def _normalize_usage(raw: Any) -> dict[str, int] | None:
+    """把不同供应商的 usage 字段归一为 prompt/completion/total tokens。"""
+    if not isinstance(raw, dict):
+        return None
+
+    def number(*keys: str) -> int:
+        for key in keys:
+            value = raw.get(key)
+            if isinstance(value, bool) or value is None:
+                continue
+            try:
+                return max(0, int(float(value)))
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    prompt = number("prompt_tokens", "input_tokens")
+    completion = number("completion_tokens", "output_tokens")
+    total = number("total_tokens")
+    if total <= 0:
+        total = prompt + completion
+    if prompt == 0 and completion == 0 and total == 0:
+        return None
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": total,
+    }
+
+
 def _whole_message(body: str) -> dict[str, Any]:
     try:
         payload = json.loads(body)
@@ -84,6 +114,7 @@ def _whole_message(body: str) -> dict[str, Any]:
     return {
         "content": str(message.get("content") or ""),
         "tool_calls": [call for call in calls if call["name"]],
+        "usage": _normalize_usage(payload.get("usage")),
     }
 
 
@@ -120,6 +151,8 @@ class OpenAICompatibleClient:
             "temperature": 0.7,
             "tools": tools,
             "tool_choice": "auto",
+            # 兼容 OpenAI 协议：请求在最后一个分块返回 token 用量
+            "stream_options": {"include_usage": True},
         }
         base_lower = settings.base_url.lower()
         if "deepseek" in base_lower:
@@ -127,16 +160,20 @@ class OpenAICompatibleClient:
         if "runninghub" in base_lower and "deepseek" in settings.model.lower():
             # RunningHub 托管的 DeepSeek 用 reasoning_effort 控制思考模式，关闭后首字更快
             payload["reasoning_effort"] = "none"
-        request = urllib.request.Request(
-            chat_url(settings.base_url),
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream",
-                "Authorization": f"Bearer {settings.api_key}",
-            },
-        )
+
+        def build_request() -> urllib.request.Request:
+            return urllib.request.Request(
+                chat_url(settings.base_url),
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                    "Authorization": f"Bearer {settings.api_key}",
+                },
+            )
+
+        request = build_request()
 
         response = None
         last_error = "大模型接口请求失败"
@@ -146,6 +183,16 @@ class OpenAICompatibleClient:
                 break
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:500]
+                lowered = detail.lower()
+                if (
+                    exc.code in {400, 422}
+                    and "stream_options" in payload
+                    and ("stream_options" in lowered or "include_usage" in lowered)
+                ):
+                    # 个别第三方实现不认识 stream_options：去掉后立即重试一次
+                    payload.pop("stream_options", None)
+                    request = build_request()
+                    continue
                 last_error = _error_message(exc.code, detail)
                 if exc.code not in RETRY_STATUS or attempt + 1 >= MAX_ATTEMPTS:
                     raise LlmError(last_error) from exc
@@ -169,6 +216,7 @@ class OpenAICompatibleClient:
 
             content: list[str] = []
             slots: dict[int, dict[str, str]] = {}
+            usage: dict[str, int] | None = None
             started = time.monotonic()
             for raw in response:
                 if time.monotonic() - started > MAX_STREAM_SECONDS:
@@ -189,6 +237,10 @@ class OpenAICompatibleClient:
                     error = chunk["error"]
                     message = error.get("message") if isinstance(error, dict) else error
                     raise LlmError(f"大模型接口报错：{message}")
+                # usage-only 最终块的 choices 为空，必须在判空前捕获
+                normalized = _normalize_usage(chunk.get("usage"))
+                if normalized is not None:
+                    usage = normalized
                 choices = chunk.get("choices")
                 if not isinstance(choices, list) or not choices:
                     continue
@@ -221,4 +273,5 @@ class OpenAICompatibleClient:
                 "type": "done",
                 "content": "".join(content),
                 "tool_calls": _collect_calls(slots),
+                "usage": usage,
             }

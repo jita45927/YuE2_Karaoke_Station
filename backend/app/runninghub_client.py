@@ -269,13 +269,19 @@ class RunningHubClient:
                         "url": str(item.get("url") or ""),
                     }
                 )
+        # 部分接口把计费字段放在根层，与 usage 对象并存，统一合并供用量统计使用
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        merged_usage = dict(usage)
+        for key in ("consumeMoney", "consumeCoins", "thirdPartyConsumeMoney", "taskCostTime"):
+            if key in data and key not in merged_usage:
+                merged_usage[key] = data.get(key)
         return {
             "task_id": str(data.get("taskId") or task_id),
             "status": str(data.get("status") or ""),
             "error_code": str(data.get("errorCode") or ""),
             "error": str(data.get("errorMessage") or ""),
             "results": results,
-            "usage": data.get("usage") if isinstance(data.get("usage"), dict) else {},
+            "usage": merged_usage,
         }
 
     def cancel(self, task_id: str) -> dict:
