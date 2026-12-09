@@ -1292,6 +1292,37 @@ class AssistantApiTests(unittest.TestCase):
         deltas = "".join(event.get("delta", "") for event in events)
         self.assertNotIn("更正", deltas)
 
+    def test_not_clicked_proposal_is_not_button_complaint(self):
+        conversation = self.assistant.conversations.create()
+        self.assistant.conversations.append_turn(
+            conversation["id"], request_id="pp-1", user_text="生成一首《夜路》"
+        )
+        self.assistant.conversations.append_assistant(
+            conversation["id"],
+            "提案已就绪。",
+            "assistant-pp-1",
+            tools=[
+                {
+                    "tool": "generate_music",
+                    "status": "complete",
+                    "detail": "",
+                    "proposal": {
+                        "type": "generate",
+                        "params": {"title": "夜路"},
+                        "summary": {"title": "夜路"},
+                    },
+                }
+            ],
+        )
+        self.llm.rounds = [{"text": "提案还在，没有提交。", "calls": []}]
+        self.chat(
+            "刚才那个提案呢，我没点",
+            request_id="pp-2",
+            conversation_id=conversation["id"],
+        )
+        # “我没点”不是“按钮没出现”，不应再催一次工具
+        self.assertEqual(len(self.llm.requests), 1)
+
     def test_similar_song_request_forces_generate_not_regenerate(self):
         prepared = SimpleNamespace(
             explicit_generation=True,
