@@ -86,6 +86,7 @@ class ScriptedLlm:
                 "settings": settings,
                 "messages": copy.deepcopy(messages),
                 "tools": tools,
+                "tool_choice": tool_choice,
             }
         )
         current = self.rounds.pop(0) if self.rounds else {"text": "", "calls": []}

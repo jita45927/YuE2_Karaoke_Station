@@ -203,9 +203,9 @@ _CLAIM_EXEMPT = re.compile(
 )
 # 回复声称“提案/按钮已生成、已出现”，但本轮实际没有调用生成工具
 _PROPOSAL_CLAIM = re.compile(
-    r"(?:提案|按钮)[^。！？!?\n]{0,8}(?:已经|已|现在|马上|这就|应该)"
+    r"(?:提案|按钮)[^。！？!?\n]{0,6}(?:已经|已|现在|马上|这就|应该)"
     r"[^。！？!?\n]{0,4}(?:生成|准备好|就绪|出现|弹出|显示|展示)"
-    r"|(?:提案|按钮)[^。！？!?\n]{0,2}(?:生成|准备好|就绪|出现|弹出|显示|展示)"
+    r"|按钮[^。！？!?\n]{0,2}(?:已经|已)?(?:出现|弹出|显示)"
     r"|(?:现在|这就|马上)(?:正式)?(?:出提案|生成提案|展示提案)"
     r"|(?:已经|已)(?:正式)?(?:出|生成|展示)(?:了)?(?:一份)?提案"
 )
@@ -247,7 +247,7 @@ def _detect_operation_tool(text: str) -> str | None:
 _SUBMISSION_CLAIM = re.compile(
     r"已(?:经)?(?:重新|再次)?(?:提交|登记|创建(?:了)?任务)"
     r"|提交上了"
-    r"|任务号"
+    r"|任务号[^。！？!?\n]{0,6}(?:是|为|[:：])\s*[A-Za-z0-9]{4,}"
     # 排队类声明必须带任务语境，避免“对齐排队中/对齐队列”被误判为任务提交
     r"|(?:任务|提交|生成)[^。！？!?\n]{0,8}(?:已排队|排队中|queued)"
     r"|状态[^。！？!?\n]{0,6}(?:queued|排队)"
@@ -255,6 +255,7 @@ _SUBMISSION_CLAIM = re.compile(
 _NEGATED_CLAIM = re.compile(
     r"未(?:提交|登记|创建)|没有(?:提交|登记|创建)|(?:提交|登记)(?:失败|不成功)"
     r"|尚未(?:提交|登记)|无法提交|不能提交|不会提交|不需要提交"
+    r"|不能确认|无法确认|不确定|没有(?:真实|查到|找到|看到|任何)"
 )
 
 
@@ -502,7 +503,9 @@ class AssistantService:
         text = prepared.user_text
         title = re.search(r"《([^》]+)》", text)
         redo = re.search(r"(?:重新|重)(?:生成|做|跑)|再生成|换一版|重来一版", text)
-        if redo and title:
+        # “再生成一首和《X》一样的”是新建相似歌曲，不是重做 X 本身
+        similar = re.search(r"一样的|类似|同风格|差不多|相似的", text)
+        if redo and title and not similar:
             try:
                 titles = {song.title for song in self.library.list()}
             except Exception:
@@ -1257,21 +1260,23 @@ class AssistantService:
             yield {"type": "error", "message": message}
             yield from emit_text(message)
 
+        # 只看模型本轮原文，避免把刚追加的更正文案再次当成新的声明
+        model_text = "".join(response_parts)
         if (
             not submission_recorded
             and not (
                 _HISTORY_QUERY.search(prepared.user_text)
                 and not _INJECTION_PATTERN.search(prepared.user_text)
             )
-            and not _SUBMISSION_QUERY.search("".join(response_parts))
-            and not _CLAIM_EXEMPT.search("".join(response_parts))
+            and not _SUBMISSION_QUERY.search(model_text)
+            and not _CLAIM_EXEMPT.search(model_text)
             and not self._has_real_job_for_text(prepared.user_text)
-            and _has_submission_claim("".join(response_parts))
+            and _has_submission_claim(model_text)
         ):
             yield from emit_text(CORRECTION_TEXT)
 
         # 声称已出提案/按钮，但本轮始终没有生成提案：明确更正，避免用户空等按钮
-        if not proposal_created and _has_proposal_claim("".join(response_parts)):
+        if not proposal_created and _has_proposal_claim(model_text):
             yield from emit_text(PROPOSAL_CORRECTION_TEXT)
 
         # LRC 无旧结构可复用且未重建时，必须把风险明确写到前端文本里

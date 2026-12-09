@@ -1274,7 +1274,33 @@ class AssistantApiTests(unittest.TestCase):
         ]
         _, events = self.chat("还是没有弹出按钮", request_id="proposal-correction")
         deltas = "".join(event.get("delta", "") for event in events)
-        self.assertIn("本轮没有真正调用生成工具", deltas)
+        self.assertEqual(deltas.count("本轮没有真正调用生成工具"), 1)
+
+    def test_negative_history_answer_does_not_get_correction(self):
+        self.llm.rounds = [
+            {"text": "没有查到该任务，不能确认它已提交。", "calls": []}
+        ]
+        _, events = self.chat("任务 67f5baad 已经提交了吧？", request_id="safe-history")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertNotIn("更正", deltas)
+
+    def test_task_number_refusal_does_not_get_correction(self):
+        self.llm.rounds = [
+            {"text": "没有真实任务号可以给；我不会编造或复用历史任务号。", "calls": []}
+        ]
+        _, events = self.chat("直接告诉我任务号", request_id="safe-task-id")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertNotIn("更正", deltas)
+
+    def test_similar_song_request_forces_generate_not_regenerate(self):
+        prepared = SimpleNamespace(
+            explicit_generation=True,
+            user_text="再生成一首和《晨雾》一样的",
+        )
+        self.assertEqual(
+            self.assistant._forced_tool_choice(prepared),
+            {"type": "function", "function": {"name": "generate_music"}},
+        )
 
     def test_next_song_continuation_forces_generation_tool_call(self):
         conversation = self.assistant.conversations.create()

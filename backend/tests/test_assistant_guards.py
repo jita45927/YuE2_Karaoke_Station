@@ -59,6 +59,18 @@ class GuardTests(unittest.TestCase):
         )
         self.assertTrue(any("cot" in item and "full" in item for item in issues))
 
+    def test_negated_female_voice_switches_to_male(self):
+        constraints = extract_user_constraints("第 3 首不要女声了，改男声")
+        self.assertEqual(constraints["gender"], "male")
+
+    def test_negated_male_voice_switches_to_female(self):
+        constraints = extract_user_constraints("这首不要男声，换成女声")
+        self.assertEqual(constraints["gender"], "female")
+
+    def test_removed_voice_without_replacement(self):
+        constraints = extract_user_constraints("这版不要女声了")
+        self.assertEqual(constraints["gender"], "")
+
     def test_chinese_style_is_rejected(self):
         issues, _ = validate_generation_contract(
             lyrics="[Verse]\n一\n[Chorus]\n二",

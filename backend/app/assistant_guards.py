@@ -115,10 +115,17 @@ def extract_user_constraints(user_text: str) -> dict:
         if value and 40 <= int(value) <= 200:
             bpms.add(int(value))
     gender = ""
-    if re.search(r"女声|女歌手|女生|女嗓", text):
-        gender = "female"
-    elif re.search(r"男声|男歌手|男生|男嗓", text):
-        gender = "male"
+    # 按出现顺序取最后一次未被否定的性别要求：
+    # “不要女声了，改男声”应得到 male，而不是因为先看到“女声”就判成 female。
+    for match in re.finditer(
+        r"(?P<negation>不要|别|不用|去掉|不想要)?\s*"
+        r"(?P<role>女声|女歌手|女生|女嗓|男声|男歌手|男生|男嗓)"
+        r"(?![^。！？!?\n]{0,2}(?:不要|别|不用|去掉))",
+        text,
+    ):
+        if match.group("negation"):
+            continue
+        gender = "female" if match.group("role").startswith("女") else "male"
     genres: list[tuple[str, list[str]]] = []
     for keyword, tokens in _GENRES.items():
         if re.search(re.escape(keyword), lowered, re.I):
