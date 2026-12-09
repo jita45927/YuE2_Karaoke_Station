@@ -180,6 +180,12 @@ export function drawWaveLayers({ context, width, height, ratio, levels, palette,
 interface InfinityLayer {
   scaleX: number;
   scaleY: number;
+  /** 沿 Z 轴的纵深位置（相对 baseY 的比例），使三层不共面 */
+  zOffset: number;
+  /** 绕 X 轴的固定俯仰偏移（弧度），让三层互不平行 */
+  pitchOffset: number;
+  /** 绕 Y 轴的固定偏转偏移（弧度），让三层在水平方向张开 */
+  yawOffset: number;
   /** 形变循环的时间偏移，使三条线处在不同扭曲阶段 */
   morphDelay: number;
   /** 频段采样偏移，使三条线的起伏错开 */
@@ -190,9 +196,9 @@ interface InfinityLayer {
 }
 
 const INFINITY_LAYERS: readonly InfinityLayer[] = [
-  { scaleX: 1, scaleY: 1, morphDelay: 0, levelShift: 0, alpha: 1, lineWidth: 2.4, glow: true },
-  { scaleX: 0.92, scaleY: 0.84, morphDelay: 1100, levelShift: 7, alpha: 0.55, lineWidth: 1.6, glow: false },
-  { scaleX: 1.06, scaleY: 1.08, morphDelay: 2200, levelShift: 13, alpha: 0.32, lineWidth: 1.3, glow: false },
+  { scaleX: 1, scaleY: 1, zOffset: 0, pitchOffset: 0, yawOffset: 0, morphDelay: 0, levelShift: 0, alpha: 1, lineWidth: 2.4, glow: true },
+  { scaleX: 0.92, scaleY: 0.84, zOffset: -0.45, pitchOffset: 0.18, yawOffset: -0.16, morphDelay: 1100, levelShift: 7, alpha: 1, lineWidth: 2.4, glow: false },
+  { scaleX: 1.06, scaleY: 1.08, zOffset: 0.45, pitchOffset: -0.18, yawOffset: 0.16, morphDelay: 2200, levelShift: 13, alpha: 1, lineWidth: 2.4, glow: false },
 ];
 
 export function drawInfinity({ context, width, height, ratio, levels, palette, time }: SpectrumFrame): void {
@@ -202,6 +208,9 @@ export function drawInfinity({ context, width, height, ratio, levels, palette, t
   const baseY = height * 0.26;
   const segments = 240;
   const bandCount = levels.length;
+  // 以 X 轴为主转轴缓慢翻转；每层再叠加自己的固定俯仰/偏转角，使三个平面互呈角度
+  const tilt = time * 0.00035;
+  const cameraDistance = Math.max(baseY * 3.4, 1);
 
   context.lineJoin = 'round';
   context.lineCap = 'round';
@@ -217,16 +226,43 @@ export function drawInfinity({ context, width, height, ratio, levels, palette, t
       const denom = 1 + sin * sin;
       const x = baseX * layer.scaleX * (cos * (1 - morph) + (cos / denom) * morph);
       const y = baseY * layer.scaleY * (sin * (1 - morph) + ((2.8 * sin * cos) / denom) * morph);
+      // 频段按 π 周期映射：左右两个环得到完全对称的能量起伏，端点低频、中心高频。
+      // 原先按 2π 线性映射会让低频集中在右侧端点、高频落在左侧，出现「右跳左不动」。
+      const bandPhase =
+        0.5 -
+        0.5 *
+          Math.cos(
+            t * 2 + (layer.levelShift / Math.max(1, bandCount)) * Math.PI * 2,
+          );
       const level = sampleLevel(
         levels,
-        ((((t / (Math.PI * 2)) * bandCount + layer.levelShift) % bandCount) + bandCount) % bandCount,
+        (((bandPhase * bandCount) % bandCount) + bandCount) % bandCount,
       );
       // 音乐驱动：对应频段能量直接放大/收缩曲线半径，再叠加轻微时间摆动
       const wobble = Math.min(
         1.5,
         Math.max(0.7, 1 + 2.2 * (level - 0.15) + 0.05 * Math.sin(time / 520 + t * 3 + layer.levelShift)),
       );
-      points.push({ x: centerX + x * wobble, y: centerY + y * wobble });
+      const px = x * wobble;
+      const py = y * wobble;
+      // 三层都以曲线中心为支点做姿态旋转，纵深偏移只改变透视深度、不产生横向/纵向平移，
+      // 避免此前 pz 参与 yaw 计算导致整层向一侧偏移、左右不均衡。
+      const pitch = tilt + layer.pitchOffset;
+      const pitchCos = Math.cos(pitch);
+      const pitchSin = Math.sin(pitch);
+      const yawCos = Math.cos(layer.yawOffset);
+      const yawSin = Math.sin(layer.yawOffset);
+      // 先绕 Y 轴偏转，再绕 X 轴俯仰，均在以中心为原点的局部坐标中完成
+      const localX = px * yawCos;
+      const localZ = -px * yawSin;
+      const rotatedY = py * pitchCos - localZ * pitchSin;
+      const rotatedZ = py * pitchSin + localZ * pitchCos;
+      const perspective =
+        cameraDistance / (cameraDistance + rotatedZ + layer.zOffset * baseY);
+      points.push({
+        x: centerX + localX * perspective,
+        y: centerY + rotatedY * perspective,
+      });
     }
 
     if (layer.glow) {
