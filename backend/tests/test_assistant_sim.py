@@ -37,7 +37,7 @@ class ScriptedLiveLlm:
     def __init__(self) -> None:
         self.requests: list[dict] = []
 
-    def stream(self, settings, messages, tools):
+    def stream(self, settings, messages, tools, tool_choice=None):
         self.requests.append({"settings": settings, "messages": messages, "tools": tools})
         text = "这版建议先保持 84 bpm，暂不提交，等你确认再动。"
         yield {"type": "text", "text": text}

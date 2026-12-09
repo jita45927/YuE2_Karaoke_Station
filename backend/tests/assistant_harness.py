@@ -80,7 +80,7 @@ class ScriptedLlm:
     def reset(self, rounds: list[dict]) -> None:
         self.rounds = list(rounds)
 
-    def stream(self, settings, messages, tools):
+    def stream(self, settings, messages, tools, tool_choice=None):
         self.requests.append(
             {
                 "settings": settings,

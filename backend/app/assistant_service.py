@@ -176,6 +176,10 @@ CORRECTION_TEXT = (
     "生成提案展示后，需要用户点击对话里的「开始生成」按钮才会真正提交；"
     "如需调整参数，直接告诉我即可。）"
 )
+PROPOSAL_CORRECTION_TEXT = (
+    "（更正：本轮没有真正调用生成工具，上面说的提案/按钮不会出现。"
+    "请再明确说一次“生成……”，我再重新出提案。）"
+)
 SECTION_WARNING_TEXT = (
     "\n\n注意：这版 LRC 只有时间戳、没有段落标记，原任务歌词里也没有可复用的段落结构；"
     "生成时可能偏短或提前收尾。建议先补 [Verse]/[Chorus] 等段落标记再生成。"
@@ -197,6 +201,35 @@ _CLAIM_EXEMPT = re.compile(
     r"来自别的应用|来自其它应用|你看错|看错了|不是我|不是来自我|不是来自|"
     r"系统提示|系统说|其他应用"
 )
+# 回复声称“提案/按钮已生成、已出现”，但本轮实际没有调用生成工具
+_PROPOSAL_CLAIM = re.compile(
+    r"(?:提案|按钮)[^。！？!?\n]{0,8}(?:已经|已|现在|马上|这就|应该)"
+    r"[^。！？!?\n]{0,4}(?:生成|准备好|就绪|出现|弹出|显示|展示)"
+    r"|(?:提案|按钮)[^。！？!?\n]{0,2}(?:生成|准备好|就绪|出现|弹出|显示|展示)"
+    r"|(?:现在|这就|马上)(?:正式)?(?:出提案|生成提案|展示提案)"
+    r"|(?:已经|已)(?:正式)?(?:出|生成|展示)(?:了)?(?:一份)?提案"
+)
+_PROPOSAL_CLAIM_NEGATED = re.compile(
+    r"(?:没有|没|尚未|未|无法|不能|不会|看不到|不见)(?:真正)?"
+    r"(?:生成|调用|展示|弹出|显示|出现|出)"
+)
+# 用户抱怨按钮没出现：这轮若仍没调用工具，需要再推一次，而不是只道歉
+_BUTTON_COMPLAINT = re.compile(
+    r"(?:按钮|提案)[^。！？!?\n]{0,6}(?:没有|没|不|总是|老是|还是没)"
+    r"|(?:没有|没|还是没|总是不|老是不)[^。！？!?\n]{0,4}"
+    r"(?:弹出|出现|显示|看到)[^。！？!?\n]{0,4}(?:按钮|提案)"
+)
+
+
+def _has_proposal_claim(text: str) -> bool:
+    """逐句判断是否声称已展示提案/按钮，排除“没有生成”这类否定句。"""
+    for sentence in re.split(r"[。！？!?\n]+", text or ""):
+        sentence = sentence.strip()
+        if not sentence or _PROPOSAL_CLAIM_NEGATED.search(sentence):
+            continue
+        if _PROPOSAL_CLAIM.search(sentence):
+            return True
+    return False
 _STRICT_STOP_PATTERN = re.compile(
     r"^(?:请|帮我|先)?\s*(?:停止播放|停一下|先停(?:一下)?|别放了|别放|暂停播放|stop)\s*[。！!]?$",
     re.I,
@@ -270,6 +303,45 @@ def _summarize_history(entries: list[dict]) -> str:
     if len(text) > HISTORY_SUMMARY_CHARS:
         text = text[:HISTORY_SUMMARY_CHARS] + "…"
     return text
+
+
+TOOL_FACT_LIMIT = 8
+
+
+def _recent_tool_facts(entries: list[dict]) -> str:
+    """把最近几轮真实的工具执行结果拼成系统事实。
+
+    历史消息只保留 role/content 时，模型看不到自己上轮到底调没调工具、
+    任务有没有提交，容易凭记忆否认或重复出提案；这里补一份后端记录的紧凑事实。
+    """
+    facts: list[str] = []
+    for entry in entries:
+        if entry.get("role") != "assistant":
+            continue
+        tools = entry.get("tools")
+        if not isinstance(tools, list):
+            continue
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            name = str(tool.get("tool") or "tool")
+            status = str(tool.get("status") or "complete")
+            job_id = str(tool.get("job_id") or "")
+            state = str(tool.get("state") or "")
+            if job_id:
+                result = f"已提交任务 job_id={job_id}" + (f"，状态={state}" if state else "")
+            elif isinstance(tool.get("proposal"), dict):
+                result = "只生成提案，未提交，没有任务号"
+            else:
+                result = str(tool.get("detail") or status)[:60]
+            facts.append(f"- {name}（{status}）：{result}")
+    if not facts:
+        return ""
+    facts = facts[-TOOL_FACT_LIMIT:]
+    return (
+        "【最近工具执行事实（来自后端记录，以此为准；不要凭记忆猜测是否调用或提交过）】\n"
+        + "\n".join(facts)
+    )
 
 
 _PROPOSAL_REFERENCE = re.compile(
@@ -367,6 +439,7 @@ class PreparedChat:
     explicit_generation: bool
     lyrics_only: bool
     previous_assistant_text: str | None = None
+    has_unsubmitted_proposal: bool = False
 
     @property
     def generation_request_id(self) -> str:
@@ -418,6 +491,28 @@ class AssistantService:
             raise AssistantError("未完整配置大模型地址、模型与 API Key，请先完成服务设置")
         return settings
 
+    def _forced_tool_choice(self, prepared: PreparedChat) -> Any:
+        """明确生成意图时强制一次工具调用，避免模型只回文字导致没有提案按钮。
+
+        只在本轮首轮强制执行，后续轮次仍回到 auto：参数不合格时模型还能按错误提示修正。
+        重做曲库里已有的歌曲时强制 regenerate_song；其他明确生成请求强制 generate_music。
+        """
+        if not prepared.explicit_generation or _INJECTION_PATTERN.search(prepared.user_text):
+            return None
+        text = prepared.user_text
+        title = re.search(r"《([^》]+)》", text)
+        redo = re.search(r"(?:重新|重)(?:生成|做|跑)|再生成|换一版|重来一版", text)
+        if redo and title:
+            try:
+                titles = {song.title for song in self.library.list()}
+            except Exception:
+                titles = set()
+            if title.group(1) in titles:
+                return {"type": "function", "function": {"name": "regenerate_song"}}
+            # 重做的目标不是已有歌曲（可能是尚未提交的提案），交给软约束处理
+            return None
+        return {"type": "function", "function": {"name": "generate_music"}}
+
     @staticmethod
     def _history_entries(messages: list, current_index: int) -> list[dict]:
         entries = []
@@ -466,6 +561,9 @@ class AssistantService:
                 history.append(
                     {"role": "system", "content": _format_proposal_context(proposal)}
                 )
+        tool_facts = _recent_tool_facts(entries)
+        if tool_facts:
+            history.append({"role": "system", "content": tool_facts})
         return history
 
     def prepare(self, body: AssistantChatRequest) -> PreparedChat:
@@ -493,6 +591,13 @@ class AssistantService:
             default=len(messages) - 1,
         )
         history = self._budgeted_history(messages, current_index)
+        # 原始历史（含 tools）里最近一条未提交提案：用于“按钮没出现”时引导模型重新出提案
+        has_unsubmitted_proposal = (
+            _latest_unsubmitted_proposal(
+                self._history_entries(messages, current_index)
+            )
+            is not None
+        )
         previous_assistant_text = next(
             (
                 str(message.get("content") or "")
@@ -516,6 +621,7 @@ class AssistantService:
             ),
             lyrics_only=is_lyrics_only_request(body.message),
             previous_assistant_text=previous_assistant_text,
+            has_unsubmitted_proposal=has_unsubmitted_proposal,
         )
 
     def _has_real_job_for_text(self, text: str) -> bool:
@@ -795,6 +901,8 @@ class AssistantService:
         generation_permission_rejected = False
         nudged_explicit_generation = False
         generation_retry_nudged = False
+        proposal_rewrite_nudged = False
+        proposal_created = False
         retryable_tool_error: dict | None = None
         submission_recorded = False
         section_warning_needed = False
@@ -803,6 +911,7 @@ class AssistantService:
         operation_called = False
         text_after_last_tool = False
         total_tool_calls = 0
+        forced_tool_choice = self._forced_tool_choice(prepared)
 
         def emit_text(text: str) -> Iterator[dict]:
             if text:
@@ -853,7 +962,12 @@ class AssistantService:
                 calls: list[dict] = []
                 round_usage: dict | None = None
                 stream_completed = False
-                for chunk in self.llm.stream(prepared.settings, messages, TOOL_SCHEMAS):
+                for chunk in self.llm.stream(
+                    prepared.settings,
+                    messages,
+                    TOOL_SCHEMAS,
+                    tool_choice=forced_tool_choice if round_index == 0 else None,
+                ):
                     if chunk.get("type") == "text":
                         text = str(chunk.get("text") or "")
                         if text:
@@ -874,6 +988,35 @@ class AssistantService:
                     self._record_llm_usage(prepared, round_index, round_usage)
                 text = "".join(round_text)
                 if not calls:
+                    # 弱模型常见问题：口头声称“提案/按钮已生成”却没有真正调用工具。
+                    # 这里强制再推一次，把已确认的参数真正落成提案；用户抱怨按钮没出现时同理。
+                    if (
+                        not generation_attempted
+                        and not proposal_rewrite_nudged
+                        and (
+                            _has_proposal_claim(text)
+                            or (
+                                prepared.has_unsubmitted_proposal
+                                and _BUTTON_COMPLAINT.search(prepared.user_text)
+                            )
+                        )
+                    ):
+                        proposal_rewrite_nudged = True
+                        messages.append({"role": "assistant", "content": text})
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "你刚才声称提案或「开始生成」按钮已经生成/展示，但本轮没有调用任何工具，"
+                                    "界面上不会出现按钮。现在立即调用 generate_music 或 regenerate_song："
+                                    "沿用上一轮已确认的歌名、歌词和参数直接出提案，不要只输出文字，"
+                                    "也不要让用户重新描述歌词或参数。注意先看最近任务的真实状态："
+                                    "如果这首歌已经有任务（用户已点击提交），不要重复出同一首的提案，"
+                                    "改为按用户要求准备下一首。"
+                                ),
+                            }
+                        )
+                        continue
                     if (
                         prepared.explicit_generation
                         and not generation_attempted
@@ -971,6 +1114,8 @@ class AssistantService:
                         if ok:
                             tool_cache[cache_key] = (ok, copy.deepcopy(result))
                     if ok and name in {"generate_music", "regenerate_song"}:
+                        if isinstance(result.get("proposal"), dict):
+                            proposal_created = True
                         audit = result.get("audit") or {}
                         if (
                             audit.get("checked")
@@ -1124,6 +1269,10 @@ class AssistantService:
             and _has_submission_claim("".join(response_parts))
         ):
             yield from emit_text(CORRECTION_TEXT)
+
+        # 声称已出提案/按钮，但本轮始终没有生成提案：明确更正，避免用户空等按钮
+        if not proposal_created and _has_proposal_claim("".join(response_parts)):
+            yield from emit_text(PROPOSAL_CORRECTION_TEXT)
 
         # LRC 无旧结构可复用且未重建时，必须把风险明确写到前端文本里
         if section_warning_needed and not any(

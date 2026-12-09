@@ -242,6 +242,14 @@ _CONFIRM_REQUEST = re.compile(
     r"|(?:要不要|需不需要|要)(?:我|帮你)?[^。！？!?\n]{0,20}(?:提交|重新提交|生成|重跑)"
     r"|(?:你|您)说[^。！？!?\n]{0,16}(?:我就|再)(?:提交|生成|跑)"
 )
+# 多首连发：助手上一轮承诺“点完就出第 N 首”，用户只回“继续/下一首”也是明确的下一首生成指令
+_NEXT_SONG_REQUEST = re.compile(
+    r"^(?:继续|接着|下一首|下一曲|再下一首|继续下一首|接着下一首|再来一首|再来一版)"
+    r"[\s。！!,.，、~～]*$"
+)
+_NEXT_SONG_PROMISE = re.compile(
+    r"(?:出|生成|准备|开始|做)(?:第\s*\d+\s*首|下一首|下一曲)"
+)
 # 软件使用/设置/技术问题不是歌词草稿请求
 _HELP_INTENT = re.compile(
     r"(?:怎么|如何|怎样|在哪|哪里|为什么|是什么|什么意思|区别|特点|能不能|可以吗|是否|哪些|"
@@ -302,10 +310,13 @@ def has_explicit_generation_intent(
         if _LYRICS_ONLY.search(normalized) and not _SUBMIT_COMMAND.search(normalized):
             return False
         return True
+    previous = " ".join((previous_assistant_text or "").strip().lower().split())
+    # 助手上一轮承诺“点完就出第 N 首”，用户回“继续/下一首”时视为明确的下一首生成
+    if _NEXT_SONG_REQUEST.fullmatch(normalized):
+        return bool(previous and _NEXT_SONG_PROMISE.search(previous))
     # 助手刚请求过确认，用户回“好/可以/跑吧”等短句也是明确同意
     if len(normalized) > 12 or not _AFFIRMATIVE.fullmatch(normalized):
         return False
-    previous = " ".join((previous_assistant_text or "").strip().lower().split())
     return bool(previous and _CONFIRM_REQUEST.search(previous))
 
 

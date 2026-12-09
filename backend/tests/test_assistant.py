@@ -120,8 +120,15 @@ class FakeLlm:
         self.rounds = list(rounds)
         self.requests = []
 
-    def stream(self, settings, messages, tools):
-        self.requests.append({"settings": settings, "messages": messages, "tools": tools})
+    def stream(self, settings, messages, tools, tool_choice=None):
+        self.requests.append(
+            {
+                "settings": settings,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": tool_choice,
+            }
+        )
         current = self.rounds.pop(0) if self.rounds else {"text": "", "calls": []}
         text = current.get("text") or ""
         pieces = text if isinstance(text, list) else ([text] if text else [])
@@ -1247,6 +1254,67 @@ class AssistantApiTests(unittest.TestCase):
         self._submit_proposal(self._proposals(events)[0])
         self.assertEqual(len(self.jobs.list()), 1)
 
+    def test_proposal_claim_without_tool_call_forces_retry(self):
+        # 弱模型只口头声称“提案/按钮已生成”，实际没调用工具：服务端应强制重试一次并真正出提案
+        self.llm.rounds = [
+            {"text": "提案已经准备好，按钮应该已经出现在这条消息下方。", "calls": []},
+            {"text": "", "calls": [generation_call("call-proposal-retry")]},
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
+        ]
+        _, events = self.chat("凌晨四点那首继续", request_id="proposal-retry")
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["type"], "generate")
+
+    def test_proposal_claim_without_tool_call_gets_correction(self):
+        # 重试后仍然只说不做：必须追加更正，不能让用户继续空等按钮
+        self.llm.rounds = [
+            {"text": "提案已生成，按钮已经出现。", "calls": []},
+            {"text": "现在正式出提案，按钮已经出现。", "calls": []},
+        ]
+        _, events = self.chat("还是没有弹出按钮", request_id="proposal-correction")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertIn("本轮没有真正调用生成工具", deltas)
+
+    def test_next_song_continuation_forces_generation_tool_call(self):
+        conversation = self.assistant.conversations.create()
+        self.assistant.conversations.append_turn(
+            conversation["id"], request_id="multi-1", user_text="给我设计 12 首不同风格的歌"
+        )
+        self.assistant.conversations.append_assistant(
+            conversation["id"],
+            "第 1 首已出提案，点完我就出第 2 首《Paper Lanterns》。",
+            "assistant-multi-1",
+        )
+        self.llm.rounds = [
+            {"text": "好的，第 2 首这就来。", "calls": []},
+            {"text": "", "calls": [generation_call("call-next-song")]},
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
+        ]
+        _, events = self.chat(
+            "继续", request_id="multi-2", conversation_id=conversation["id"]
+        )
+        self.assertEqual(len(self._proposals(events)), 1)
+
+    def test_explicit_generation_forces_generate_tool_on_first_round(self):
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-forced")]},
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
+        ]
+        _, events = self.chat("生成一首《夜路》", request_id="forced-choice")
+        self.assertEqual(len(self._proposals(events)), 1)
+        self.assertEqual(
+            self.llm.requests[0]["tool_choice"],
+            {"type": "function", "function": {"name": "generate_music"}},
+        )
+        # 后续轮次回到 auto，允许模型按工具错误修正参数
+        self.assertIsNone(self.llm.requests[1]["tool_choice"])
+
+    def test_normal_chat_does_not_force_tool_choice(self):
+        self.llm.rounds = [{"text": "你好", "calls": []}]
+        self.chat("你好", request_id="chat-no-force")
+        self.assertIsNone(self.llm.requests[0]["tool_choice"])
+
     def test_fabricated_task_number_gets_correction_and_is_persisted(self):
         self.llm.rounds = [
             {"text": "任务号 abc123 已提交，状态 queued，稍后就能听。", "calls": []},
@@ -1633,6 +1701,22 @@ class ProposalHistoryTests(unittest.TestCase):
         )
         joined = "\n".join(item["content"] for item in history)
         self.assertNotIn("上一版未提交提案", joined)
+
+    def test_history_injects_recent_tool_facts(self) -> None:
+        # 模型需要看到“上一轮到底调没调工具”，不能只留下自己的文字叙述
+        history = AssistantService._budgeted_history(self._messages(), 2)
+        joined = "\n".join(item["content"] for item in history)
+        self.assertIn("最近工具执行事实", joined)
+        self.assertIn("generate_music", joined)
+        self.assertIn("只生成提案，未提交", joined)
+
+    def test_tool_facts_show_submitted_job(self) -> None:
+        history = AssistantService._budgeted_history(
+            self._messages(submitted=True), 2
+        )
+        joined = "\n".join(item["content"] for item in history)
+        self.assertIn("job_id=job-1", joined)
+        self.assertNotIn("只生成提案，未提交", joined)
 
 
 if __name__ == "__main__":

@@ -143,6 +143,7 @@ class OpenAICompatibleClient:
         settings: LlmSettings,
         messages: list[dict],
         tools: list[dict],
+        tool_choice: Any = None,
     ) -> Iterator[dict[str, Any]]:
         payload: dict[str, Any] = {
             "model": settings.model,
@@ -150,7 +151,7 @@ class OpenAICompatibleClient:
             "stream": True,
             "temperature": 0.7,
             "tools": tools,
-            "tool_choice": "auto",
+            "tool_choice": tool_choice or "auto",
             # 兼容 OpenAI 协议：请求在最后一个分块返回 token 用量
             "stream_options": {"include_usage": True},
         }
@@ -191,6 +192,15 @@ class OpenAICompatibleClient:
                 ):
                     # 个别第三方实现不认识 stream_options：去掉后立即重试一次
                     payload.pop("stream_options", None)
+                    request = build_request()
+                    continue
+                if (
+                    exc.code in {400, 422}
+                    and payload.get("tool_choice") not in (None, "auto")
+                    and ("tool_choice" in lowered or "tool choice" in lowered)
+                ):
+                    # 接口不支持强制工具调用时回退 auto，避免整轮失败
+                    payload["tool_choice"] = "auto"
                     request = build_request()
                     continue
                 last_error = _error_message(exc.code, detail)

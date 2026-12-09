@@ -42,8 +42,15 @@ class FakeLlm:
         self.rounds = list(rounds or [])
         self.requests = []
 
-    def stream(self, settings, messages, tools):
-        self.requests.append({"settings": settings, "messages": messages, "tools": tools})
+    def stream(self, settings, messages, tools, tool_choice=None):
+        self.requests.append(
+            {
+                "settings": settings,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": tool_choice,
+            }
+        )
         current = self.rounds.pop(0) if self.rounds else {"text": "", "calls": []}
         text = current.get("text") or ""
         pieces = text if isinstance(text, list) else ([text] if text else [])
