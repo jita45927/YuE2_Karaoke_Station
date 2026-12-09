@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { karaokeLineSpanSeconds } from './desktopLyrics.ts';
-  import type { DesktopLyricsPlaybackState, DesktopLyricsSnapshot, LyricsStatus } from './types';
+  import type {
+    DesktopLyricsAppearance,
+    DesktopLyricsPlaybackState,
+    DesktopLyricsSnapshot,
+    LyricsStatus,
+  } from './types';
 
-  const defaultAppearance = {
+  const defaultAppearance: DesktopLyricsAppearance = {
     fontSize: 42,
     color: '#ffffff',
     opacity: 0.92,
@@ -11,6 +16,8 @@
     strokeColor: '#101014',
     shadow: true,
     shadowBlur: 12,
+    windowWidth: 700,
+    alignment: 'center',
   };
 
   const emptyMessages: Record<LyricsStatus, string> = {
@@ -28,6 +35,8 @@
   let currentEl: HTMLElement | null = null;
   let handleEl: HTMLElement | null = null;
   let dragging = false;
+  // 调整歌词框宽度期间显示辅助边框，松开后隐藏
+  let showGuide = false;
   // 窗口默认穿透，只有光标靠近上边框圆点时临时接收鼠标事件
   let interactive = false;
   let suppressUntil = 0;
@@ -232,6 +241,9 @@
     const unsubscribe = bridge.onUpdate((nextSnapshot) => {
       if (active) snapshot = nextSnapshot;
     });
+    const offGuide = bridge.onBoundsGuide((visible) => {
+      if (active) showGuide = visible;
+    });
     void bridge.getSnapshot()
       .then((initialSnapshot) => {
         if (active) snapshot = initialSnapshot;
@@ -249,14 +261,17 @@
       window.removeEventListener('mouseup', handleMouseUp);
       window.removeEventListener('mouseleave', handleMouseLeave);
       unsubscribe();
+      offGuide();
     };
   });
 </script>
 
 <main
   class:locked={snapshot?.locked ?? false}
+  class:guide={showGuide}
   style={visualStyle}
   data-playing={state?.playing ?? false}
+  data-align={appearance.alignment}
   data-testid="desktop-lyrics-window"
 >
   <button
@@ -311,7 +326,11 @@
     user-select: none;
     -webkit-user-select: none;
   }
+  /* 调整歌词框宽度期间显示的辅助边框，松开滑块后隐藏 */
+  main.guide { box-shadow: inset 0 0 0 1px #ff3b30; }
   .lyrics-copy { width: 100%; color: var(--lyrics-color); opacity: var(--lyrics-opacity); text-align: center; }
+  main[data-align='left'] .lyrics-copy { text-align: left; }
+  main[data-align='right'] .lyrics-copy { text-align: right; }
   p { margin: 0; overflow-wrap: anywhere; }
   .current, .next, .empty {
     -webkit-text-stroke: var(--lyrics-stroke) var(--lyrics-stroke-color);

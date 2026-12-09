@@ -12,4 +12,10 @@ contextBridge.exposeInMainWorld('desktopLyrics', Object.freeze({
     ipcRenderer.on('desktop-lyrics:renderer-update', listener);
     return () => ipcRenderer.removeListener('desktop-lyrics:renderer-update', listener);
   },
+  onBoundsGuide: (callback) => {
+    if (typeof callback !== 'function') throw new TypeError('callback 必须是函数');
+    const listener = (_event, visible) => callback(visible === true);
+    ipcRenderer.on('desktop-lyrics:bounds-guide', listener);
+    return () => ipcRenderer.removeListener('desktop-lyrics:bounds-guide', listener);
+  },
 }));

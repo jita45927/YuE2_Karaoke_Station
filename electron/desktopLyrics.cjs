@@ -2,7 +2,6 @@ const path = require('node:path');
 const {
   EMPTY_PLAYBACK,
   WINDOW_HEIGHT,
-  WINDOW_WIDTH,
   restoreWindowBounds,
   validatePlaybackState,
 } = require('./desktopLyricsSettings.cjs');
@@ -71,6 +70,8 @@ const CHANNELS = Object.freeze({
   setPassthrough: 'desktop-lyrics:set-passthrough',
   togglePlayback: 'desktop-lyrics:toggle-playback',
   togglePlaybackRequest: 'desktop-lyrics:toggle-playback-request',
+  setBoundsGuide: 'desktop-lyrics:set-bounds-guide',
+  boundsGuide: 'desktop-lyrics:bounds-guide',
   settingsChanged: 'desktop-lyrics:settings-changed',
   rendererUpdate: 'desktop-lyrics:renderer-update',
 });
@@ -143,6 +144,10 @@ class DesktopLyricsController {
         this.assertMainSender(event);
         return this.syncState(state);
       }],
+      [CHANNELS.setBoundsGuide, (event, visible) => {
+        this.assertMainSender(event);
+        return this.setBoundsGuide(visible);
+      }],
       [CHANNELS.getRendererSnapshot, (event) => {
         this.assertDesktopSender(event);
         return this.snapshot();
@@ -196,7 +201,7 @@ class DesktopLyricsController {
       this.store.settings.position,
       displays.map((display) => display.workArea),
       this.screen.getPrimaryDisplay().workArea,
-      { width: WINDOW_WIDTH, height: WINDOW_HEIGHT },
+      { width: this.store.settings.appearance.windowWidth, height: WINDOW_HEIGHT },
     );
   }
 
@@ -414,7 +419,40 @@ class DesktopLyricsController {
 
   updateAppearance(patch) {
     this.store.updateAppearance(patch);
+    this.applyWindowWidth();
     return this.broadcast();
+  }
+
+  // 调整歌词框宽度期间显示辅助边框，松开滑块后隐藏；不持久化
+  setBoundsGuide(visible) {
+    if (!this.isUsable(this.window)) return false;
+    this.window.webContents.send(CHANNELS.boundsGuide, visible === true);
+    return true;
+  }
+
+  // 宽度变化时按对齐方式决定伸缩方向：居中左右同时变，左对齐向右变，右对齐向左变
+  applyWindowWidth() {
+    if (!this.isUsable(this.window)) return;
+    const { windowWidth: desiredWidth, alignment } = this.store.settings.appearance;
+    const bounds = this.window.getBounds();
+    if (bounds.width === desiredWidth) return;
+    const display = this.screen.getDisplayMatching(bounds);
+    const area = display?.workArea;
+    const width = area ? Math.min(desiredWidth, area.width) : desiredWidth;
+    let x;
+    if (alignment === 'left') {
+      x = bounds.x;
+    } else if (alignment === 'right') {
+      x = bounds.x + bounds.width - width;
+    } else {
+      x = Math.round(bounds.x + (bounds.width - width) / 2);
+    }
+    if (area) {
+      const maxX = Math.max(area.x, area.x + area.width - width);
+      x = Math.min(Math.max(x, area.x), maxX);
+    }
+    this.window.setBounds({ x, y: bounds.y, width, height: bounds.height });
+    this.store.setPosition(x, bounds.y);
   }
 
   syncState(state) {

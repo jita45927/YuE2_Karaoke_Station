@@ -10,6 +10,8 @@ const LYRICS_STATUSES = new Set([
   'failed',
 ]);
 
+const ALIGNMENTS = new Set(['left', 'center', 'right']);
+
 const DEFAULT_APPEARANCE = Object.freeze({
   fontSize: 42,
   color: '#ffffff',
@@ -18,6 +20,8 @@ const DEFAULT_APPEARANCE = Object.freeze({
   strokeColor: '#101014',
   shadow: true,
   shadowBlur: 12,
+  windowWidth: WINDOW_WIDTH,
+  alignment: 'center',
 });
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -78,6 +82,8 @@ function normalizeSettings(value) {
   if (validColor(appearance.strokeColor)) normalized.appearance.strokeColor = appearance.strokeColor.toLowerCase();
   if (typeof appearance.shadow === 'boolean') normalized.appearance.shadow = appearance.shadow;
   if (finiteInRange(appearance.shadowBlur, 0, 32)) normalized.appearance.shadowBlur = appearance.shadowBlur;
+  if (finiteInRange(appearance.windowWidth, 360, 1600)) normalized.appearance.windowWidth = Math.round(appearance.windowWidth);
+  if (ALIGNMENTS.has(appearance.alignment)) normalized.appearance.alignment = appearance.alignment;
   if (typeof value.locked === 'boolean') normalized.locked = value.locked;
   return normalized;
 }
@@ -111,6 +117,14 @@ function validateAppearancePatch(patch) {
       case 'shadow':
         if (typeof value !== 'boolean') throw new TypeError('shadow 必须是布尔值');
         validated.shadow = value;
+        break;
+      case 'windowWidth':
+        if (!finiteInRange(value, 360, 1600)) throw new RangeError('歌词框宽度必须在 360 到 1600 之间');
+        validated.windowWidth = Math.round(value);
+        break;
+      case 'alignment':
+        if (!ALIGNMENTS.has(value)) throw new TypeError('对齐方式必须是 left、center 或 right');
+        validated.alignment = value;
         break;
       default:
         throw new TypeError(`不支持的桌面歌词外观字段：${key}`);

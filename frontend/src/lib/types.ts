@@ -379,6 +379,8 @@ export interface DesktopLyricsPlaybackState {
   lyrics_pending: boolean;
 }
 
+export type DesktopLyricsAlignment = 'left' | 'center' | 'right';
+
 export interface DesktopLyricsAppearance {
   fontSize: number;
   color: string;
@@ -387,6 +389,10 @@ export interface DesktopLyricsAppearance {
   strokeColor: string;
   shadow: boolean;
   shadowBlur: number;
+  /** 歌词框宽度（像素），对应桌面歌词窗口宽度 */
+  windowWidth: number;
+  /** 歌词文本对齐方式 */
+  alignment: DesktopLyricsAlignment;
 }
 
 export type DesktopLyricsAppearancePatch = Partial<DesktopLyricsAppearance>;
@@ -405,6 +411,7 @@ export interface DesktopLyricsBridge {
   hide(): Promise<DesktopLyricsSnapshot>;
   setLocked(locked: boolean): Promise<DesktopLyricsSnapshot>;
   updateAppearance(patch: DesktopLyricsAppearancePatch): Promise<DesktopLyricsSnapshot>;
+  setBoundsGuide(visible: boolean): Promise<boolean>;
   syncState(state: DesktopLyricsPlaybackState): Promise<DesktopLyricsSnapshot>;
   onSettingsChanged(callback: (snapshot: DesktopLyricsSnapshot) => void): () => void;
   onTogglePlayback(callback: () => void): () => void;
@@ -413,6 +420,7 @@ export interface DesktopLyricsBridge {
 export interface DesktopLyricsRendererBridge {
   getSnapshot(): Promise<DesktopLyricsSnapshot>;
   onUpdate(callback: (snapshot: DesktopLyricsSnapshot) => void): () => void;
+  onBoundsGuide(callback: (visible: boolean) => void): () => void;
   startDrag(): Promise<boolean>;
   endDrag(): Promise<boolean>;
   setPassthrough(ignore: boolean): Promise<boolean>;

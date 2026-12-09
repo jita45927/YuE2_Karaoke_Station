@@ -8,6 +8,12 @@
     DesktopLyricsSnapshot,
   } from './types.ts';
 
+  const alignmentOptions = [
+    { value: 'left' as const, label: '左对齐' },
+    { value: 'center' as const, label: '居中' },
+    { value: 'right' as const, label: '右对齐' },
+  ];
+
   let bridge: DesktopLyricsBridge | null = null;
   let snapshot: DesktopLyricsSnapshot | null = null;
   let busy = false;
@@ -94,6 +100,23 @@
       />
     </label>
     <label>
+      <span>歌词框宽度 <output>{snapshot?.appearance.windowWidth ?? 700}px</output></span>
+      <input
+        aria-label="桌面歌词窗口宽度"
+        type="range" min="360" max="1600" step="10"
+        value={snapshot?.appearance.windowWidth ?? 700}
+        disabled={!bridge}
+        on:input={(event) => {
+          void bridge?.setBoundsGuide(true);
+          applyAppearance({ windowWidth: Number(event.currentTarget.value) });
+        }}
+        on:change={() => {
+          void bridge?.setBoundsGuide(false);
+          void appearanceQueue.flushNow();
+        }}
+      />
+    </label>
+    <label>
       <span>透明度 <output>{Math.round((snapshot?.appearance.opacity ?? 0.92) * 100)}%</output></span>
       <input
         aria-label="桌面歌词透明度"
@@ -150,6 +173,24 @@
     </label>
   </div>
 
+  <div class="alignment-setting">
+    <span>对齐方式</span>
+    <div class="alignment-options" role="radiogroup" aria-label="桌面歌词对齐方式">
+      {#each alignmentOptions as option}
+        <button
+          type="button"
+          class:active={(snapshot?.appearance.alignment ?? 'center') === option.value}
+          aria-pressed={(snapshot?.appearance.alignment ?? 'center') === option.value}
+          disabled={!bridge}
+          on:click={() => {
+            applyAppearance({ alignment: option.value });
+            void appearanceQueue.flushNow();
+          }}
+        >{option.label}</button>
+      {/each}
+    </div>
+  </div>
+
   <div class="toggles">
     <label>
       <input
@@ -191,6 +232,11 @@
   input[type="range"] { width: 100%; accent-color: var(--accent, #b8cf65); }
   .settings-grid .color-setting { display: flex; align-items: center; justify-content: space-between; }
   input[type="color"] { width: 40px; height: 25px; padding: 2px; border: 1px solid #3a3a43; border-radius: 5px; background: transparent; }
+  .alignment-setting { display: grid; gap: 8px; }
+  .alignment-setting > span { color: #b8b8c2; }
+  .alignment-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .alignment-options button { padding: 6px 8px; font-size: 11px; }
+  .alignment-options button.active { border-color: rgba(var(--accent-rgb, 232, 255, 101), .6); color: var(--accent, #dff59a); background: rgba(var(--accent-rgb, 232, 255, 101), .16); }
   .toggles { justify-content: space-between; gap: 12px; }
   .toggles label { display: flex; align-items: center; gap: 7px; }
   input[type="checkbox"] { accent-color: var(--accent, #b8cf65); }

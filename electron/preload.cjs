@@ -7,6 +7,7 @@ const desktopLyrics = Object.freeze({
   setLocked: (locked) => ipcRenderer.invoke('desktop-lyrics:set-locked', locked),
   updateAppearance: (patch) => ipcRenderer.invoke('desktop-lyrics:update-appearance', patch),
   syncState: (state) => ipcRenderer.invoke('desktop-lyrics:sync-state', state),
+  setBoundsGuide: (visible) => ipcRenderer.invoke('desktop-lyrics:set-bounds-guide', visible),
   onSettingsChanged: (callback) => {
     if (typeof callback !== 'function') throw new TypeError('callback 必须是函数');
     const listener = (_event, snapshot) => callback(snapshot);

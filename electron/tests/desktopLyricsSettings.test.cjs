@@ -42,6 +42,8 @@ test('损坏设置回退默认值，合法外观和锁定状态被保留', () =>
     strokeColor: '#010203',
     shadow: false,
     shadowBlur: 20,
+    windowWidth: 700,
+    alignment: 'center',
   });
   assert.equal(normalized.locked, true);
 
@@ -55,6 +57,12 @@ test('外观 IPC 参数逐字段校验并拒绝未知字段', () => {
     fontSize: 37,
     color: '#abcdef',
   });
+  assert.deepEqual(validateAppearancePatch({ windowWidth: 900.6, alignment: 'left' }), {
+    windowWidth: 901,
+    alignment: 'left',
+  });
+  assert.throws(() => validateAppearancePatch({ windowWidth: 100 }), /360 到 1600/);
+  assert.throws(() => validateAppearancePatch({ alignment: 'justify' }), /left、center 或 right/);
   assert.throws(() => validateAppearancePatch(null), /对象/);
   assert.throws(() => validateAppearancePatch({ fontSize: 500 }), /18 到 45/);
   assert.throws(() => validateAppearancePatch({ opacity: Number.NaN }), /0.15 到 1/);
