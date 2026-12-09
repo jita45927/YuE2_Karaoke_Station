@@ -10,6 +10,7 @@
   import LyricsPanel from './lib/LyricsPanel.svelte';
   import ModelDownloadStatus from './lib/ModelDownloadStatus.svelte';
   import PlayerControls from './lib/PlayerControls.svelte';
+  import HelpDialog from './lib/HelpDialog.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
   import { getDesktopLyricsBridge, syncDesktopLyrics } from './lib/desktopLyrics.ts';
   import { getBackendUrl, JSON_HEADERS, responseError } from './lib/playerApi.ts';
@@ -36,6 +37,7 @@
   let serviceState: 'connecting' | 'online' | 'offline' = 'connecting';
   let backendOfflineMessage = '';
   let settingsOpen = false;
+  let helpOpen = false;
   let themeMenuOpen = false;
   let accentTheme: AccentThemeId = readStoredAccentTheme();
   let localEngineRunning = false;
@@ -280,6 +282,7 @@
         <div class="brand-name">YuE2 <span>STATION</span></div>
         <p>让灵感，成为下一首歌</p>
       </div>
+      <button type="button" class="help-button" on:click={() => { helpOpen = true; }}>使用说明</button>
     </div>
     <div class="topbar-right">
       {#if localEngineRunning}
@@ -404,9 +407,12 @@
   <ServiceSettingsDialog on:close={() => { settingsOpen = false; }} />
 {/if}
 
+{#if helpOpen}
+  <HelpDialog on:close={() => { helpOpen = false; }} />
+{/if}
+
 <style>
-  .backend-alert {
-    display: flex;
+  .backend-alert {    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
@@ -432,5 +438,25 @@
   }
   .backend-alert-close:hover {
     background: rgba(224, 113, 113, 0.16);
+  }
+  .help-button {
+    margin-left: 6px;
+    padding: 5px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: #9a9aa4;
+    background: transparent;
+    font-size: 10px;
+    cursor: pointer;
+    transition: color .15s ease, border-color .15s ease, background .15s ease;
+  }
+  .help-button:hover {
+    color: var(--accent);
+    border-color: rgba(var(--accent-rgb), .5);
+    background: rgba(var(--accent-rgb), .08);
+  }
+  .help-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 </style>
