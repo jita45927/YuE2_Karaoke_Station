@@ -210,7 +210,7 @@
 
   .player-spectrum-wrap {
     position: relative;
-    height: 110px;
+    height: 150px;
     overflow: hidden;
     border-radius: 10px;
     background: rgba(10, 10, 14, 0.6);

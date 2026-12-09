@@ -11,8 +11,8 @@ import {
 } from './spectrumStyles.ts';
 import { computeBandLevels } from './spectrumRenderer.ts';
 
-test('十二种频谱风格都可用', () => {
-  const ids = ['bars', 'mirror', 'wave', 'dots', 'blocks', 'neon', 'peak', 'spark', 'ring', 'wave6', 'infinity', 'blackhole'];
+test('十三种频谱风格都可用', () => {
+  const ids = ['bars', 'mirror', 'wave', 'dots', 'blocks', 'neon', 'peak', 'spark', 'ring', 'wave6', 'infinity', 'blackhole', 'polyhedron'];
   assert.equal(SPECTRUM_STYLES.length, ids.length);
   for (const id of ids) {
     assert.equal(isSpectrumStyleId(id), true);

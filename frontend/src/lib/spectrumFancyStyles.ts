@@ -342,3 +342,309 @@ export function drawBlackHole({ context, width, height, ratio, levels, palette, 
     context.stroke();
   }
 }
+
+interface PolyhedronPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+const POLYHEDRON_VERTICES: ReadonlyArray<readonly [number, number, number]> = [
+  [-1, -1, -1],
+  [1, -1, -1],
+  [1, 1, -1],
+  [-1, 1, -1],
+  [-1, -1, 1],
+  [1, -1, 1],
+  [1, 1, 1],
+  [-1, 1, 1],
+];
+
+const POLYHEDRON_EDGES: ReadonlyArray<readonly [number, number]> = [
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [3, 0],
+  [4, 5],
+  [5, 6],
+  [6, 7],
+  [7, 4],
+  [0, 4],
+  [1, 5],
+  [2, 6],
+  [3, 7],
+];
+
+// 12 条边各自绑定一个频段：4 条竖边低频、4 条横边中频、4 条纵深边高频
+const POLYHEDRON_EDGE_BANDS: ReadonlyArray<number> = [
+  8, 0, 10, 2, 12, 4, 14, 6, 16, 18, 20, 22,
+];
+// 按方向分组，组内独立归一化，避免高频边被低频能量淹没
+const POLYHEDRON_EDGE_POOLS: ReadonlyArray<ReadonlyArray<number>> = [
+  [0, 2, 4, 6],
+  [1, 3, 5, 7],
+  [8, 9, 10, 11],
+];
+const POLYHEDRON_REST_SCALE = 0.2;
+const POLYHEDRON_MAX_SCALE = 2.5;
+
+type PolyhedronState = {
+  positions: Float32Array;
+  edgeLevels: Float32Array;
+  edgeVelocities: Float32Array;
+  initialized: boolean;
+};
+
+const polyhedronStates = new WeakMap<object, PolyhedronState>();
+
+function getPolyhedronState(context: object): PolyhedronState {
+  const existing = polyhedronStates.get(context);
+  if (existing) return existing;
+  const positions = new Float32Array(POLYHEDRON_VERTICES.length * 3);
+  POLYHEDRON_VERTICES.forEach(([x, y, z], index) => {
+    positions[index * 3] = x * POLYHEDRON_REST_SCALE;
+    positions[index * 3 + 1] = y * POLYHEDRON_REST_SCALE;
+    positions[index * 3 + 2] = z * POLYHEDRON_REST_SCALE;
+  });
+  const state: PolyhedronState = {
+    positions,
+    edgeLevels: new Float32Array(POLYHEDRON_EDGES.length),
+    edgeVelocities: new Float32Array(POLYHEDRON_EDGES.length),
+    initialized: false,
+  };
+  polyhedronStates.set(context, state);
+  return state;
+}
+
+function peakBandLevel(levels: ArrayLike<number>, band: number, bandCount: number): number {
+  let peak = 0;
+  for (let offset = -1; offset <= 1; offset += 1) {
+    const index = Math.min(bandCount - 1, Math.max(0, band + offset));
+    peak = Math.max(peak, levels[index]);
+  }
+  return peak;
+}
+
+/** 绕任意单位轴旋转（Rodrigues 公式）。 */
+function rotateAroundAxis(point: PolyhedronPoint, axis: PolyhedronPoint, angle: number): PolyhedronPoint {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const dot = point.x * axis.x + point.y * axis.y + point.z * axis.z;
+  return {
+    x: point.x * cos + (axis.y * point.z - axis.z * point.y) * sin + axis.x * dot * (1 - cos),
+    y: point.y * cos + (axis.z * point.x - axis.x * point.z) * sin + axis.y * dot * (1 - cos),
+    z: point.z * cos + (axis.x * point.y - axis.y * point.x) * sin + axis.z * dot * (1 - cos),
+  };
+}
+
+/**
+ * 多面体：静音时是发光线立方体，12 条边各映射一个频段；
+ * 每条边按目标长度做位置约束求解，8 个顶点被拉开/收拢，形成随音乐起伏的多面体。
+ * 整体绕一条倾斜轴缓慢旋转，并按深度决定绘制顺序。
+ */
+export function drawPolyhedron({ context, width, height, ratio, levels, palette, time }: SpectrumFrame): void {
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const base = Math.min(width, height) * 0.18;
+  const cameraDistance = base * 10;
+  const idlePulse = 1 + 0.015 * Math.sin(time / 1200);
+  const bandCount = levels.length;
+  const axisLength = Math.hypot(0.42, 1, 0.24);
+  const axis: PolyhedronPoint = {
+    x: 0.42 / axisLength,
+    y: 1 / axisLength,
+    z: 0.24 / axisLength,
+  };
+  // 固定等距倾角，避免旋转过程中出现“正面正方形”的瞬间
+  const tiltX: PolyhedronPoint = { x: 1, y: 0, z: 0 };
+  const tiltY: PolyhedronPoint = { x: 0, y: 1, z: 0 };
+  const angle = time * 0.0004 + 0.16;
+
+  // 12 条边分别绑定频段，按方向分组后做约束求解
+  const state = getPolyhedronState(context);
+  const rawEdgeLevels = POLYHEDRON_EDGE_BANDS.map((band) =>
+    peakBandLevel(levels, band, bandCount),
+  );
+  const poolMax = POLYHEDRON_EDGE_POOLS.map((edgeIndices) =>
+    Math.max(...edgeIndices.map((index) => rawEdgeLevels[index])),
+  );
+  const targetEdgeLevels = rawEdgeLevels.map((raw, index) => {
+    const pool = index >= 8 ? 2 : index % 2;
+    const max = poolMax[pool];
+    return max < 0.02 ? 0 : Math.min(1, Math.pow(raw / max, 0.55));
+  });
+
+  // 用弹簧响应替代线性平滑：起音快、带一点过冲，形成更明显的跳动感
+  const springStiffness = 0.45;
+  const springDamping = 0.55;
+  const maxEdgeLevel = 1.2;
+  for (let index = 0; index < targetEdgeLevels.length; index += 1) {
+    if (!state.initialized) {
+      state.edgeLevels[index] = targetEdgeLevels[index];
+      state.edgeVelocities[index] = 0;
+      continue;
+    }
+    const current = state.edgeLevels[index];
+    const velocity =
+      (state.edgeVelocities[index] + (targetEdgeLevels[index] - current) * springStiffness) *
+      springDamping;
+    const next = current + velocity;
+    if (next <= 0) {
+      state.edgeLevels[index] = 0;
+      state.edgeVelocities[index] = 0;
+    } else if (next >= maxEdgeLevel) {
+      state.edgeLevels[index] = maxEdgeLevel;
+      state.edgeVelocities[index] = 0;
+    } else {
+      state.edgeLevels[index] = next;
+      state.edgeVelocities[index] = velocity;
+    }
+  }
+  state.initialized = true;
+
+  const edgeScales = Array.from(
+    state.edgeLevels,
+    (level) => POLYHEDRON_REST_SCALE + (POLYHEDRON_MAX_SCALE - POLYHEDRON_REST_SCALE) * level,
+  );
+  // 每个顶点用相邻三条边的平均目标尺寸作为锚点，防止约束把立方体拉散
+  const vertexScales = new Float32Array(POLYHEDRON_VERTICES.length);
+  const vertexCounts = new Uint8Array(POLYHEDRON_VERTICES.length);
+  POLYHEDRON_EDGES.forEach(([from, to], index) => {
+    vertexScales[from] += edgeScales[index];
+    vertexScales[to] += edgeScales[index];
+    vertexCounts[from] += 1;
+    vertexCounts[to] += 1;
+  });
+  for (let index = 0; index < vertexScales.length; index += 1) {
+    vertexScales[index] /= Math.max(1, vertexCounts[index]);
+  }
+
+  // 位置约束求解：12 条边拉向各自目标长度，锚点负责保持立方体拓扑
+  const positions = state.positions;
+  for (let iteration = 0; iteration < 10; iteration += 1) {
+    POLYHEDRON_EDGES.forEach(([from, to], edgeIndex) => {
+      const fromOffset = from * 3;
+      const toOffset = to * 3;
+      const dx = positions[toOffset] - positions[fromOffset];
+      const dy = positions[toOffset + 1] - positions[fromOffset + 1];
+      const dz = positions[toOffset + 2] - positions[fromOffset + 2];
+      const length = Math.hypot(dx, dy, dz);
+      if (length < 1e-6) return;
+      const targetLength = 2 * edgeScales[edgeIndex];
+      const correction = ((targetLength - length) / length) * 0.5;
+      positions[fromOffset] -= dx * correction;
+      positions[fromOffset + 1] -= dy * correction;
+      positions[fromOffset + 2] -= dz * correction;
+      positions[toOffset] += dx * correction;
+      positions[toOffset + 1] += dy * correction;
+      positions[toOffset + 2] += dz * correction;
+    });
+
+    for (let index = 0; index < POLYHEDRON_VERTICES.length; index += 1) {
+      const [x, y, z] = POLYHEDRON_VERTICES[index];
+      const offset = index * 3;
+      positions[offset] += (x * vertexScales[index] - positions[offset]) * 0.05;
+      positions[offset + 1] += (y * vertexScales[index] - positions[offset + 1]) * 0.05;
+      positions[offset + 2] += (z * vertexScales[index] - positions[offset + 2]) * 0.05;
+    }
+  }
+
+  // 限制极端值，避免目标长度差异过大时数值发散
+  const maxPositionRadius = 8;
+  for (let index = 0; index < POLYHEDRON_VERTICES.length; index += 1) {
+    const offset = index * 3;
+    const radius = Math.hypot(positions[offset], positions[offset + 1], positions[offset + 2]);
+    if (radius > maxPositionRadius) {
+      const scale = maxPositionRadius / radius;
+      positions[offset] *= scale;
+      positions[offset + 1] *= scale;
+      positions[offset + 2] *= scale;
+    }
+  }
+
+  const points = POLYHEDRON_VERTICES.map((_, index) => {
+    const offset = index * 3;
+    const radius = base * idlePulse;
+    // 顶点位置来自约束求解结果
+    // 投影时统一乘回画布尺度
+    const tilted = rotateAroundAxis(
+      rotateAroundAxis(
+        {
+          x: positions[offset] * radius,
+          y: positions[offset + 1] * radius,
+          z: positions[offset + 2] * radius,
+        },
+        tiltX,
+        -0.42,
+      ),
+      tiltY,
+      0.62,
+    );
+    const rotated = rotateAroundAxis(tilted, axis, angle);
+    const perspective = cameraDistance / Math.max(1, cameraDistance + rotated.z);
+    return {
+      x: centerX + rotated.x * perspective,
+      y: centerY + rotated.y * perspective,
+      z: rotated.z,
+    };
+  });
+
+  // 以最远/最近顶点的深度为基准，映射到 0（远）~1（近）
+  const maxZ = base * Math.sqrt(3) * idlePulse * POLYHEDRON_MAX_SCALE;
+  const depthOf = (z: number) =>
+    Math.max(0, Math.min(1, (maxZ - z) / Math.max(1, 2 * maxZ)));
+
+  context.lineJoin = 'round';
+  context.lineCap = 'round';
+
+  // 中心微弱光晕，强调旋转轴心
+  const centerGlow = context.createRadialGradient(centerX, centerY, 0, centerX, centerY, base * 0.9);
+  centerGlow.addColorStop(0, rgba(palette.rgb, 0.12));
+  centerGlow.addColorStop(1, rgba(palette.rgb, 0));
+  context.fillStyle = centerGlow;
+  context.beginPath();
+  context.arc(centerX, centerY, base * 0.9, 0, Math.PI * 2);
+  context.fill();
+
+  const edges = POLYHEDRON_EDGES.map(([from, to]) => ({
+    from: points[from],
+    to: points[to],
+    z: (points[from].z + points[to].z) / 2,
+  })).sort((left, right) => right.z - left.z);
+
+  // 外发光：固定粗细与强度
+  context.strokeStyle = rgba(palette.rgb, 0.18);
+  context.lineWidth = 12 * ratio;
+  context.beginPath();
+  for (const edge of edges) {
+    context.moveTo(edge.from.x, edge.from.y);
+    context.lineTo(edge.to.x, edge.to.y);
+  }
+  context.stroke();
+
+  // 主线条：固定粗细、亮度和光晕
+  for (const edge of edges) {
+    context.strokeStyle = rgba(palette.rgb, 0.9);
+    context.lineWidth = 2 * ratio;
+    context.shadowColor = rgba(palette.rgb, 0.7);
+    context.shadowBlur = 10 * ratio;
+    context.beginPath();
+    context.moveTo(edge.from.x, edge.from.y);
+    context.lineTo(edge.to.x, edge.to.y);
+    context.stroke();
+  }
+  context.shadowBlur = 0;
+
+  // 8 个角画成统一大小的发光节点，不随频段或深度变化
+  const cornerDotRadius = 2.4 * ratio;
+  for (const point of [...points].sort((left, right) => right.z - left.z)) {
+    const depth = depthOf(point.z);
+    context.beginPath();
+    context.arc(point.x, point.y, cornerDotRadius, 0, Math.PI * 2);
+    context.fillStyle = rgba(palette.rgb, 0.45 + 0.55 * depth);
+    context.shadowColor = rgba(palette.rgb, 0.8);
+    context.shadowBlur = 8 * ratio;
+    context.fill();
+  }
+  context.shadowBlur = 0;
+}

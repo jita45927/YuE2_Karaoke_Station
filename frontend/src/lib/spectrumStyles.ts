@@ -10,7 +10,8 @@ export type SpectrumStyleId =
   | 'ring'
   | 'wave6'
   | 'infinity'
-  | 'blackhole';
+  | 'blackhole'
+  | 'polyhedron';
 
 export interface SpectrumStyle {
   id: SpectrumStyleId;
@@ -30,6 +31,7 @@ export const SPECTRUM_STYLES: readonly SpectrumStyle[] = [
   { id: 'wave6', label: '叠波' },
   { id: 'infinity', label: '无限' },
   { id: 'blackhole', label: '黑洞' },
+  { id: 'polyhedron', label: '盒子' },
 ];
 
 export const DEFAULT_SPECTRUM_STYLE: SpectrumStyleId = 'bars';

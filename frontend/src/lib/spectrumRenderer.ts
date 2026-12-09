@@ -5,6 +5,7 @@ import {
   drawInfinity,
   drawNeon,
   drawPeak,
+  drawPolyhedron,
   drawRing,
   drawSpark,
   drawWaveLayers,
@@ -206,6 +207,9 @@ export function drawSpectrum(frame: SpectrumFrame): void {
       break;
     case 'blackhole':
       drawBlackHole(frame);
+      break;
+    case 'polyhedron':
+      drawPolyhedron(frame);
       break;
     default:
       drawBars(frame);
