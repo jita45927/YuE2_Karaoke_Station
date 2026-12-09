@@ -4,6 +4,8 @@ export type AccentThemeId =
   | 'orange'
   | 'pink'
   | 'magenta'
+  | 'fuchsia'
+  | 'emerald'
   | 'cyan'
   | 'fruitgreen'
   | 'seablue';
@@ -24,7 +26,9 @@ export const ACCENT_THEMES: AccentPalette[] = [
   { id: 'vermilion', label: '朱红', accent: '#ff5a45', rgb: '255, 90, 69', soft: '#ff8f80', contrast: '#1d0b08' },
   { id: 'orange', label: '橘黄', accent: '#ffa53d', rgb: '255, 165, 61', soft: '#ffc27a', contrast: '#241304' },
   { id: 'pink', label: '粉红', accent: '#ff8ab5', rgb: '255, 138, 181', soft: '#ffb6d0', contrast: '#2a0f1a' },
-  { id: 'magenta', label: '紫红', accent: '#e0559e', rgb: '224, 85, 158', soft: '#f08cbe', contrast: '#2b0a1c' },
+  { id: 'magenta', label: '紫红', accent: '#7c3aed', rgb: '124, 58, 237', soft: '#a78bfa', contrast: '#140a2b' },
+  { id: 'fuchsia', label: '品红', accent: '#e0218a', rgb: '224, 33, 138', soft: '#f06ab3', contrast: '#2b0a1c' },
+  { id: 'emerald', label: '宝石绿', accent: '#0fe89a', rgb: '15, 232, 154', soft: '#7dffcf', contrast: '#03261b' },
   { id: 'cyan', label: '青色', accent: '#3fd4c9', rgb: '63, 212, 201', soft: '#8fe8e1', contrast: '#06231f' },
   { id: 'fruitgreen', label: '果绿', accent: '#8fd14f', rgb: '143, 209, 79', soft: '#b9e28a', contrast: '#13240a' },
   { id: 'seablue', label: '海蓝', accent: '#4f9df8', rgb: '79, 157, 248', soft: '#9ac5fb', contrast: '#ffffff' },

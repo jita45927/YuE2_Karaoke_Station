@@ -14,6 +14,8 @@ test('黄绿与七种新增配色都可用', () => {
     'orange',
     'pink',
     'magenta',
+    'fuchsia',
+    'emerald',
     'cyan',
     'fruitgreen',
     'seablue',
