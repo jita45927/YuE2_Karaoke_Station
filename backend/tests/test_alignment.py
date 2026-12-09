@@ -221,6 +221,68 @@ class LrcTextTests(unittest.TestCase):
         self.assertTrue(all(68.0 <= item["start"] <= 96.0 for item in summer))
         self.assertNotIn(True, [96.0 < item["start"] < 125.5 for item in summer])
 
+    def test_hallucinated_words_in_long_instrumental_are_dropped(self):
+        recognized = [
+            ("春", 1.0, 1.3),
+            ("风", 1.3, 1.6),
+            ("夏", 6.0, 6.3),
+            ("雨", 6.3, 6.6),
+            ("夏", 22.0, 22.3),
+            ("雨", 22.3, 22.6),
+        ]
+        filtered = align_worker.filter_silent_asr(
+            recognized, [(1.0, 2.0), (22.0, 23.0)]
+        )
+        self.assertEqual(
+            filtered,
+            [recognized[0], recognized[1], recognized[4], recognized[5]],
+        )
+
+    def test_words_in_short_pause_are_not_filtered(self):
+        recognized = [("夏", 3.0, 3.3)]
+        self.assertEqual(
+            align_worker.filter_silent_asr(recognized, [(1.0, 2.5), (3.5, 4.5)]),
+            recognized,
+        )
+
+    def test_matched_word_inside_long_silence_moves_to_singing_start(self):
+        parsed = align_worker.parse_lyrics("甲乙")
+        recognized = [("甲", 1.0, 1.3), ("乙", 10.0, 10.3)]
+        aligned = align_worker.align_to_lyrics(
+            parsed,
+            recognized,
+            activity_start=1.0,
+            activity_end=23.0,
+            activity_segments=[(1.0, 2.0), (22.0, 23.0)],
+        )
+        second = [item for item in aligned if item["word"] == "乙"][0]
+        self.assertGreaterEqual(second["start"], 22.0)
+
+    def test_line_after_instrumental_does_not_start_before_singing(self):
+        lyrics = "春风吹\n夏雨落"
+        parsed = align_worker.parse_lyrics(lyrics)
+        recognized = [
+            ("春", 1.0, 1.3),
+            ("风", 1.3, 1.6),
+            ("吹", 1.6, 1.9),
+            # 间奏里的幻觉歌词；真实演唱未被识别
+            ("夏", 8.0, 8.3),
+            ("雨", 8.3, 8.6),
+            ("落", 8.6, 8.9),
+        ]
+        segments = [(1.0, 2.0), (30.0, 32.0)]
+        filtered = align_worker.filter_silent_asr(recognized, segments)
+        aligned = align_worker.align_to_lyrics(
+            parsed,
+            filtered,
+            activity_start=1.0,
+            activity_end=32.0,
+            activity_segments=segments,
+        )
+        summer = [item for item in aligned if item["line"] == 1]
+        self.assertEqual(len(summer), 3)
+        self.assertTrue(all(item["start"] >= 30.0 for item in summer))
+
     def test_existing_demucs_checkpoint_skips_download(self):
         with tempfile.TemporaryDirectory() as temporary:
             checkpoint_dir = Path(temporary) / "hub" / "checkpoints"

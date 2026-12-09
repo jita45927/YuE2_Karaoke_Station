@@ -536,6 +536,59 @@ def vocal_activity_segments(vocals: Path) -> list[tuple[float, float]]:
     return _merge_active_frames(active, hop / samplerate)
 
 
+ASR_SILENCE_FILTER_GAP_SECONDS = 2.0
+
+
+def _silent_gaps(
+    segments: Sequence[tuple[float, float]],
+    min_gap: float = ASR_SILENCE_FILTER_GAP_SECONDS,
+) -> list[tuple[float, float]]:
+    """返回前奏以及相邻演唱区间之间的长静音段；1.2s 内的短停顿已被合并，不会出现。"""
+    gaps: list[tuple[float, float]] = []
+    if not segments:
+        return gaps
+    lead = float(segments[0][0])
+    if lead >= min_gap:
+        gaps.append((0.0, lead))
+    for (_, previous_end), (next_start, _) in zip(segments, segments[1:]):
+        begin = float(previous_end)
+        finish = float(next_start)
+        if finish - begin >= min_gap:
+            gaps.append((begin, finish))
+    return gaps
+
+
+def filter_silent_asr(
+    asr_chars: Sequence[tuple[str, float, float]],
+    activity_segments: Sequence[tuple[float, float]],
+    *,
+    min_gap: float = ASR_SILENCE_FILTER_GAP_SECONDS,
+) -> list[tuple[str, float, float]]:
+    """丢弃落在长间奏静音区的识别词。
+
+    whisper 在长间奏里容易按 initial_prompt 幻觉出后面的歌词，这些词会让字符级 DP
+    把整句锚定到间奏期，LRC 开始时间就会远早于真正演唱的时间。人声轨在间奏期基本
+    静音，逐帧能量得到的演唱区间足以识别这类幻觉；短停顿里的词不受影响。
+    """
+    gaps = _silent_gaps(activity_segments, min_gap)
+    if not gaps or not asr_chars:
+        return list(asr_chars)
+
+    def in_silence(start: float, end: float) -> bool:
+        middle = (float(start) + float(end)) / 2
+        return any(begin <= middle <= finish for begin, finish in gaps)
+
+    return [item for item in asr_chars if not in_silence(item[1], item[2])]
+
+
+def _silence_exit(moment: float, gaps: Sequence[tuple[float, float]]) -> float:
+    """时间点落在长静音段内时推到该静音段结束（下一段演唱开始）处。"""
+    for begin, finish in gaps:
+        if begin <= moment <= finish:
+            return finish
+    return moment
+
+
 def _clip_activity(
     segments: Sequence[tuple[float, float]], left: float, right: float
 ) -> list[tuple[float, float]]:
@@ -561,6 +614,10 @@ def _distribute_over_activity(
     windows = _clip_activity(segments, left, right)
     if count <= 0 or not windows:
         return None
+    # 一句未命中的歌词通常只落在同一个演唱段落里；明显短于最长窗口的碎片多半是
+    # 前一句人声的尾巴，留着会把整句铺到间奏之前，导致开始时间过早
+    longest = max(end - start for start, end in windows)
+    windows = [window for window in windows if window[1] - window[0] >= longest * 0.25]
     capacity = sum(end - start for start, end in windows)
     if capacity < count * 0.08:
         return None
@@ -723,9 +780,12 @@ def align_to_lyrics(
 
     words: list[dict[str, Any]] = []
     previous_end = 0.0
+    silent_gaps = _silent_gaps(activity_segments) if activity_segments else []
     for position, (line_index, unit, line_text) in enumerate(lyric_units):
         span = spans[position] or (previous_end, previous_end + 0.15, 0.3)
-        start = max(float(span[0]), previous_end)
+        # 起点若落在长间奏的静音区，说明是幻觉识别或插值跨进了间奏，
+        # 推进到静音结束处，避免这句歌词的开始时间远早于实际演唱
+        start = _silence_exit(max(float(span[0]), previous_end), silent_gaps)
         end = max(float(span[1]), start + 0.02)
         words.append(
             {
@@ -795,6 +855,12 @@ def main() -> int:
         initial_prompt=_prompt_from_lyrics(lyrics_text),
     )
     activity_segments = vocal_activity_segments(vocals_path)
+    raw_asr_count = len(asr_chars)
+    asr_chars = filter_silent_asr(asr_chars, activity_segments)
+    if len(asr_chars) != raw_asr_count:
+        log(
+            f"丢弃长间奏静音区的 {raw_asr_count - len(asr_chars)} 个疑似幻觉识别词"
+        )
     activity_start = activity_segments[0][0] if activity_segments else 0.0
     activity_end = activity_segments[-1][1] if activity_segments else 0.0
     log(
