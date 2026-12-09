@@ -1,6 +1,6 @@
 {
   "name": "yue2-karaoke-station",
-  "version": "1.0.0-dev.10",
+  "version": "1.0.0-dev.11",
   "private": true,
   "description": "YuE2 API music karaoke desktop station",
   "main": "electron/main.cjs",
@@ -63,7 +63,9 @@
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "YuE2-Karaoke-Station-${version}-portable.${ext}"
@@ -91,4 +93,3 @@
     "node": ">=22.12.0"
   }
 }
-
