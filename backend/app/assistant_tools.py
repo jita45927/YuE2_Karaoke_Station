@@ -19,6 +19,7 @@ from app.lrc import parse_lrc, serialize_lrc
 from app.models import CreateGenerationJobRequest, GenerationJob, Song
 from app.runninghub_client import RunningHubError
 from app.assistant_tool_schemas import TOOL_NAMES, TOOL_SCHEMAS
+from app.assistant_guards import validate_generation_contract
 
 
 def _extend_cancel_schema() -> None:
@@ -52,7 +53,10 @@ def duration_cap() -> float:
 
 
 class ToolError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: str = "tool_error", retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
 
 
 
@@ -173,6 +177,15 @@ def _apply_contract(name: str, result: dict, ok: bool) -> dict:
             result["retryable"] = bool(diagnosis.get("retryable")) if isinstance(diagnosis, dict) else True
         else:
             result["retryable"] = False
+    if (
+        not ok
+        and result.get("retryable")
+        and name in {"generate_music", "regenerate_song"}
+    ):
+        result["hint"] = (
+            "请按错误提示修正参数后立即重新调用本工具；"
+            "不要先让用户补充本应由你补全的歌词/风格。"
+        )
     return result
 
 
@@ -748,12 +761,24 @@ _REPLY_TITLE_META = (
 _COMPARE_STRIP = re.compile(r"[\s，。！？、,.!?;；:：\"'“”‘’（）()《》\[\]【】…—\-]")
 
 
-def _clean_reply_title(raw: str) -> str:
+_REPLY_TITLE_NOTE = re.compile(
+    r"新版|新版本|版本|自动编号|自动|保存为|保存|编号|原版|保持不变|重名"
+)
+
+
+def _reply_title_candidates(raw: str) -> list[str]:
     text = (raw or "").strip()
     for marker in _REPLY_TITLE_META:
         if marker in text:
             text = text.split(marker, 1)[0].strip()
-    return text
+    candidates = [text]
+    # 「《夜行（新版会自动编号，原版保持不变）》」这类括号说明不是歌名的一部分。
+    for opener in ("（", "("):
+        if opener in text:
+            head, tail = text.split(opener, 1)
+            if head.strip() and _REPLY_TITLE_NOTE.search(tail):
+                candidates.append(head.strip())
+    return [item for item in candidates if item]
 
 
 def _titles_match(left: str, right: str) -> bool:
@@ -809,8 +834,11 @@ def _parse_lyric_sections(text: str, *, stop_at_prose: bool) -> list[tuple[str, 
 def _reply_consistency_issues(lyrics: str, title: str, reply: str) -> list[str]:
     """比对本轮回复中展示的歌名/歌词与工具参数，返回不一致项。"""
     issues: list[str] = []
-    reply_titles = [_clean_reply_title(item) for item in _REPLY_TITLE.findall(reply or "")]
-    reply_titles = [item for item in reply_titles if item]
+    reply_titles = [
+        candidate
+        for item in _REPLY_TITLE.findall(reply or "")
+        for candidate in _reply_title_candidates(item)
+    ]
     if reply_titles and not any(_titles_match(title, item) for item in reply_titles):
         issues.append(f"回复歌名《{reply_titles[-1]}》与提案歌名《{title}》不一致")
 
@@ -845,7 +873,9 @@ def _assert_reply_consistency(lyrics: str, title: str, ctx: ToolContext) -> None
             "生成前一致性检查未通过："
             + "；".join(issues[:2])
             + "。本轮回复中展示的歌词/歌名与工具参数不一致，可能复用了上一轮旧歌词；"
-            "请重新写一版与回复一致的新歌词后再调用，不要沿用旧版。"
+            "请重新写一版与回复一致的新歌词后再调用，不要沿用旧版。",
+            code="reply_params_mismatch",
+            retryable=True,
         )
 
 
@@ -893,39 +923,31 @@ def _build_generation_payload(
         payload, ctx, str(payload.get("lyrics") or "")
     )
 
-    # 参数完整性校验（不是硬算，是守门）：
-    # 只对"明确声明纯器乐/ instrumental"的场景强制要求 lyrics 段落标记模板 + cot=full
-    # 不再把 EDM/dance/house 等同纯器乐——这些曲风可以有 vocal 歌词，让 LLM 自己决定
-    style_lower = str(payload.get("style") or "").lower()
-    lyrics_str = str(payload.get("lyrics") or "")
-    body_lines = sum(1 for l in lyrics_str.splitlines() if l.strip() and not l.strip().startswith("["))
-    # 明确声明纯器乐的关键词（这些才是真·纯器乐）
-    explicit_instrumental = (
-        "instrumental" in style_lower
-        or "纯器乐" in style_lower
-        or "纯音乐" in style_lower
-        or (not lyrics_str.strip())  # LLM 自己不写歌词 → 视为纯器乐意图
+    # 参数完整性校验（模型无关守门）：
+    # 非纯器乐必须有正文歌词；纯器乐只能有段落标记且 cot=full；
+    # 用户明确要求的 BPM/人声/曲风必须落到 style；style 至少两个维度。
+    issues, warnings = validate_generation_contract(
+        lyrics=str(payload.get("lyrics") or ""),
+        style=str(payload.get("style") or ""),
+        cot=str(payload.get("cot") or ""),
+        user_text=str(getattr(ctx, "user_text", "") or ""),
     )
-
-    if explicit_instrumental and not lyrics_str.strip():
+    if issues:
         raise ToolError(
-            "你生成的是纯器乐歌曲（lyrics 为空），请在 lyrics 字段填写段落标记模板——"
-            "空 lyrics 会让生成引擎无法判断 section 边界，大概率在 Outro/Drop 处硬切。"
-            "模板示例：\n[Intro]\n[Build-up]\n[Drop]\n[Breakdown]\n[Drop 2]\n[Outro]"
+            "生成参数不合格：" + "；".join(issues) + "。请按提示修正后立即重试。",
+            code="generation_contract",
+            retryable=True,
         )
-    # 有正文歌词的歌曲（包括 EDM 带 vocal 的情况）不强制 cot=full，让 LLM 选
-    if explicit_instrumental and body_lines == 0 and payload.get("cot", "") != "full":
-        raise ToolError(
-            f"纯器乐歌曲 cot 必须设为 full（当前值: cot={payload.get('cot')}）。"
-            "cot=off 会让生成引擎忽略段落标记，直接按 duration_seconds 硬切。"
-            "请改为 cot=full 后重试。"
-        )
+    if warnings:
+        audit["warnings"] = warnings
 
     payload.setdefault("request_id", _proposal_request_id(ctx))
     try:
         body = CreateGenerationJobRequest.model_validate(payload)
     except ValidationError as exc:
-        raise ToolError(_validation_message(exc)) from exc
+        raise ToolError(
+            _validation_message(exc), code="invalid_generation_params", retryable=True
+        ) from exc
     # 模型可能在回复里写了新歌词，工具参数却复制了上一轮旧歌词；提交前强制对齐
     _assert_reply_consistency(body.lyrics, body.title, ctx)
     return body, audit
@@ -1057,9 +1079,23 @@ def _diagnose_job(job) -> dict:
     }
 
 
-def _job_status_view(job, titles: dict[str, str]) -> dict:
+def _lyrics_status_label(status: str | None) -> str:
+    return {
+        "ready": "歌词已就绪",
+        "missing": "没有歌词文件",
+        "pending": "歌词对齐中",
+        "running": "歌词对齐中",
+        "failed": "歌词对齐失败",
+    }.get(str(status or ""), "未知")
+
+
+def _job_status_view(job, titles: dict[str, str], songs: dict | None = None) -> dict:
     view = _dump(job)
     view["song_title"] = titles.get(job.song_id, "")
+    song = (songs or {}).get(job.song_id)
+    lyrics_status = getattr(song, "lyrics_status", None)
+    view["song_lyrics_status"] = lyrics_status
+    view["lyrics_status_label"] = _lyrics_status_label(lyrics_status)
     view["diagnosis"] = _diagnose_job(job)
     return view
 
@@ -1095,11 +1131,12 @@ def _get_status(args: dict, ctx: ToolContext) -> dict:
     else:
         jobs = ctx.jobs.list()[:10]
     titles = _song_titles(ctx)
+    songs = {song.id: song for song in _song_rows(ctx)}
     for job in jobs:
         ctx.emit({"type": "generation.updated", "job": _dump(job)})
     return {
         "ok": True,
-        "jobs": [_job_status_view(job, titles) for job in jobs],
+        "jobs": [_job_status_view(job, titles, songs) for job in jobs],
         "note": (
             "先看 diagnosis.stage 说明失败环节，再按 next_actions 给出应对；"
             "按真实状态回答，不要补进度或承诺完成时间"
@@ -1541,7 +1578,16 @@ def execute_tool(name: str, arguments: str, ctx: ToolContext) -> tuple[bool, dic
             result = _song_info(args, ctx)
         return True, _apply_contract(name, result, True)
     except ToolError as exc:
-        return False, _apply_contract(name, {"ok": False, "error": str(exc)}, False)
+        return False, _apply_contract(
+            name,
+            {
+                "ok": False,
+                "error": str(exc),
+                "code": getattr(exc, "code", "tool_error"),
+                "retryable": bool(getattr(exc, "retryable", False)),
+            },
+            False,
+        )
     except Exception as exc:
         return False, _apply_contract(
             name, {"ok": False, "error": f"工具执行失败：{getattr(exc, 'detail', exc)}"}, False

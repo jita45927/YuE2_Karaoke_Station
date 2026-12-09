@@ -231,10 +231,14 @@ class AssistantApiTests(unittest.TestCase):
         return response.json()
 
     def test_discussion_call_only_shows_proposal_without_submitting(self):
+        folk_style = "Chinese folk, warm acoustic guitar, soft female vocal, Mandarin, 84 bpm"
         self.llm.rounds = [
             {
                 "text": "可以先把副歌写得更克制。",
-                "calls": [generation_call(), generation_call("duplicate-call")],
+                "calls": [
+                    generation_call(style=folk_style),
+                    generation_call("duplicate-call", style=folk_style),
+                ],
             },
             {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
         ]
@@ -1420,6 +1424,11 @@ class LyricsAuditUnitTests(unittest.TestCase):
         lyrics = "[Intro]\n相同的开场白\n相同的第二行\n\n[Chorus]\n相同的副歌一\n相同的副歌二"
         reply = f"**歌名：温暖时光**\n\n{lyrics}"
         self.assertEqual(_reply_consistency_issues(lyrics, "温暖时光", reply), [])
+
+    def test_reply_consistency_accepts_meta_note_after_title(self):
+        lyrics = "[Intro]\n相同的开场白\n相同的第二行"
+        reply = f"《夜行（新版会自动编号，原版保持不变）》已准备好。\n\n{lyrics}"
+        self.assertEqual(_reply_consistency_issues(lyrics, "夜行", reply), [])
 
     def test_reply_consistency_flags_title_mismatch(self):
         lyrics = "[Intro]\n相同的开场白\n相同的第二行"

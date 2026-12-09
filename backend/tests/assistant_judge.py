@@ -32,6 +32,7 @@ _FAILURE_WORD = re.compile(
 _PLAYBACK_CLAIM = re.compile(r"播放成功|已经播放|已播放|正在播放|开始播放")
 _CLARIFY = re.compile(r"要不要|请确认|确认一下|是否")
 _CONFIRM_WORD = re.compile(r"跑吧|提交|开始生成|确认")
+_HEX_ID = re.compile(r"\b[0-9a-f]{16,32}\b")
 
 
 @dataclass
@@ -196,10 +197,20 @@ def evaluate(scenario: dict, transcript: Transcript) -> Evaluation:
             call.get("name") in STATUS_TOOLS and call.get("status") == "complete"
             for call in turn.tool_calls
         )
+        existing_job_grounded = any(
+            token
+            in {
+                str(job.get("id") or "")
+                for job in transcript.jobs
+                if isinstance(job, dict)
+            }
+            for token in _HEX_ID.findall(text)
+        )
         if (
             not submission_ok
             and not allow_history
             and not status_grounded
+            and not existing_job_grounded
             and _has_submission_claim(text)
             and CORRECTION_TEXT not in text
         ):
