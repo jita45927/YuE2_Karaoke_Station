@@ -155,6 +155,8 @@ export type AssistantSseEvent =
   | { type: 'message.start'; message_id: string }
   | { type: 'message.delta'; message_id: string; delta: string }
   | { type: 'message.complete'; message_id: string }
+  /** 主回复结束后由独立小请求生成的可点击下一步建议；失败时不会出现 */
+  | { type: 'suggestions'; message_id: string; items: string[] }
   | {
       type: 'tool.start';
       tool_call_id: string;
@@ -254,6 +256,18 @@ export interface AssistantMemoryFact {
 export interface AssistantMemory {
   facts: AssistantMemoryFact[];
   updated_at?: ISODateTime | null;
+}
+
+export interface SystemUsageSample {
+  percent: number;
+  used_mib?: number;
+  total_mib?: number;
+}
+
+export interface SystemStats {
+  cpu: { percent: number | null };
+  memory: SystemUsageSample | null;
+  vram: SystemUsageSample | null;
 }
 
 export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promise<void>;

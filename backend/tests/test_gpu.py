@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from app.gpu import (
     _dedicated_adapters,
     _is_integrated,
     _judge,
+    nvidia_memory_usage,
     parse_nvidia_smi,
     probe_gpu,
 )
@@ -124,6 +126,30 @@ class IntegratedGpuTests(unittest.TestCase):
     def test_adapter_with_readable_memory_is_kept(self):
         adapters = [("Intel(R) Iris(R) Xe Graphics", 0), ("GTX 1660", 6 * 1024**3)]
         self.assertEqual(_dedicated_adapters(adapters), [("GTX 1660", 6 * 1024**3)])
+
+
+class NvidiaMemoryUsageTests(unittest.TestCase):
+    def test_returns_largest_adapter_usage(self):
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="1000, 4096\n2000, 8192\n"
+        )
+        with (
+            patch("app.gpu._nvidia_smi_candidates", return_value=[__file__]),
+            patch("app.gpu.subprocess.run", return_value=completed),
+        ):
+            self.assertEqual(nvidia_memory_usage(), (2000, 8192))
+
+    def test_returns_none_when_query_fails(self):
+        failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="")
+        with (
+            patch("app.gpu._nvidia_smi_candidates", return_value=[__file__]),
+            patch("app.gpu.subprocess.run", return_value=failed),
+        ):
+            self.assertIsNone(nvidia_memory_usage())
+
+    def test_returns_none_without_executable(self):
+        with patch("app.gpu._nvidia_smi_candidates", return_value=[]):
+            self.assertIsNone(nvidia_memory_usage())
 
 
 if __name__ == "__main__":

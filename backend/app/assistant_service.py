@@ -53,6 +53,39 @@ from app.usage_store import UsageStore
 logger = logging.getLogger(__name__)
 MAX_ROUNDS = 4
 MAX_HISTORY = 60
+MAX_FOLLOW_UPS = 3
+MAX_FOLLOW_UP_CHARS = 24
+FOLLOW_UP_PROMPT = (
+    "你是音乐生成应用的界面文案生成器。根据用户与助手最新一轮对话，用 JSON 输出最多 3 条"
+    "用户接下来最可能想做的事："
+    '{"suggestions": ["..."]}。'
+    "每条不超过 18 个汉字，必须是以用户口吻对助手提出的具体请求，"
+    "不要重复助手已给出的结论，不要编造应用没有的能力；没有合适建议就返回空数组。"
+)
+
+
+def _parse_follow_ups(raw: str) -> list[str]:
+    """解析并清洗建议列表；任何异常都视为没有建议，不影响主回复。"""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return []
+    items = payload.get("suggestions") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return []
+    cleaned: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split()).strip()
+        if not text or len(text) > MAX_FOLLOW_UP_CHARS or text in cleaned:
+            continue
+        cleaned.append(text)
+        if len(cleaned) >= MAX_FOLLOW_UPS:
+            break
+    return cleaned
+
+
 MAX_HISTORY_CHARS = 24000
 HISTORY_SUMMARY_CHARS = 2000
 HISTORY_SUMMARY_USER_CHARS = 80
@@ -517,6 +550,32 @@ class AssistantService:
             )
         except Exception:
             logger.warning("记录 LLM 用量失败", exc_info=True)
+
+    def _suggest_follow_ups(self, prepared: PreparedChat, content: str) -> list[str]:
+        """主回复结束后单独生成下一步建议；失败或输出不合法时返回空列表。"""
+        complete_json = getattr(self.llm, "complete_json", None)
+        if complete_json is None or not content.strip():
+            return []
+        excerpt = content.strip()
+        if len(excerpt) > 1200:
+            excerpt = excerpt[:1200]
+        messages = [
+            {"role": "system", "content": FOLLOW_UP_PROMPT},
+            {
+                "role": "user",
+                "content": f"用户：{prepared.user_text.strip()[:400]}\n助手：{excerpt}",
+            },
+        ]
+        try:
+            result = complete_json(prepared.settings, messages)
+        except Exception as exc:
+            logger.warning("生成下一步建议失败：%s", exc)
+            return []
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            # round_index 用 -1 标记这类附加调用，便于用量报表区分
+            self._record_llm_usage(prepared, -1, usage)
+        return _parse_follow_ups(str(result.get("content") or ""))
 
     @staticmethod
     def _configured_llm(settings: LlmSettings) -> LlmSettings:
@@ -1099,6 +1158,7 @@ class AssistantService:
             ):
                 submission_recorded = True
 
+        stream_failed = False
         try:
             for round_index in range(MAX_ROUNDS):
                 round_text: list[str] = []
@@ -1402,11 +1462,13 @@ class AssistantService:
             if tool_errors and not text_after_last_tool:
                 yield from emit_text(f"操作未完成：{tool_errors[-1]}")
         except LlmError as exc:
+            stream_failed = True
             message = str(exc)
             logger.warning("大模型调用失败：%s", message)
             yield {"type": "error", "message": message}
             yield from emit_text(f"对话失败：{message}")
         except Exception as exc:
+            stream_failed = True
             logger.exception("音乐助手执行失败")
             message = f"助手执行失败：{getattr(exc, 'detail', exc)}"
             yield {"type": "error", "message": message}
@@ -1449,3 +1511,13 @@ class AssistantService:
             except OSError:
                 logger.exception("助手会话保存失败")
         yield {"type": "message.complete", "message_id": message_id}
+
+        # 建议属于附加信息：单独一次小请求生成，失败或格式异常都不影响上面的正文
+        if content and not stream_failed:
+            follow_ups = self._suggest_follow_ups(prepared, content)
+            if follow_ups:
+                yield {
+                    "type": "suggestions",
+                    "message_id": message_id,
+                    "items": follow_ups,
+                }

@@ -10,6 +10,7 @@
   import LyricsPanel from './lib/LyricsPanel.svelte';
   import ModelDownloadStatus from './lib/ModelDownloadStatus.svelte';
   import PlayerControls from './lib/PlayerControls.svelte';
+  import SystemMonitor from './lib/SystemMonitor.svelte';
   import HelpDialog from './lib/HelpDialog.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
   import { getDesktopLyricsBridge, syncDesktopLyrics } from './lib/desktopLyrics.ts';
@@ -379,7 +380,10 @@
           <span class="eyebrow">YOUR MUSIC</span>
           <h2>我的音乐 <span>{$songs.length}</span></h2>
         </div>
-        <span class="library-label">本地曲库</span>
+        <div class="music-heading-aside">
+          <SystemMonitor />
+          <span class="library-label">本地曲库</span>
+        </div>
       </div>
 
       <div class="music-content">

@@ -68,6 +68,7 @@ from app.models import (
 )
 from app.runninghub_client import RunningHubClient, RunningHubError
 from app.settings_store import ServiceSettings, SettingsStore, SettingsUpdate
+from app.system_monitor import system_stats
 from app.usage_store import UsageStore
 from app.yue2_engine import ModelDownloader, Yue2Engine
 
@@ -305,6 +306,10 @@ def create_app(
             version=BACKEND_VERSION,
             nonce=os.getenv("KARAOKE_HEALTH_NONCE", "").strip(),
         )
+
+    @application.get("/api/system/stats")
+    def get_system_stats() -> dict:
+        return system_stats()
 
     @application.get("/api/alignment/setup")
     def get_alignment_setup() -> dict:

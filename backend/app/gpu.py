@@ -148,6 +148,46 @@ def _query_nvidia_smi() -> tuple[str, int] | None:
     return None
 
 
+def nvidia_memory_usage() -> tuple[int, int] | None:
+    """读取当前显存占用：返回 (已用 MiB, 总 MiB)；无 NVIDIA 显卡或读取失败为 None。"""
+    for executable in _nvidia_smi_candidates():
+        if not os.path.isfile(executable):
+            continue
+        try:
+            result = subprocess.run(
+                [
+                    executable,
+                    "--query-gpu=memory.used,memory.total",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode != 0:
+            continue
+        best: tuple[int, int] | None = None
+        for raw in result.stdout.splitlines():
+            parts = [part.strip() for part in raw.split(",")]
+            if len(parts) != 2:
+                continue
+            try:
+                used, total = int(float(parts[0])), int(float(parts[1]))
+            except ValueError:
+                continue
+            if total <= 0 or used < 0:
+                continue
+            # 多卡时取显存最大的一块，与容量探测保持一致
+            if best is None or total > best[1]:
+                best = (min(used, total), total)
+        if best is not None:
+            return best
+    return None
+
+
 def _registry_adapters() -> list[tuple[str, int]] | None:
     """读取注册表里的独显名称与显存（字节）。无法读取时返回 None。"""
     if os.name != "nt":

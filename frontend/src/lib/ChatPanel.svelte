@@ -61,6 +61,8 @@
     created_at: string;
     streaming: boolean;
     tools: ToolView[];
+    /** 消息末尾的可点击下一步建议，仅当前会话内有效 */
+    suggestions?: string[];
   }
 
   const memoryLabels: Record<string, string> = {
@@ -262,6 +264,13 @@
         updateAssistant(event.message_id, (message) => ({ ...message, streaming: false }));
         // 对话流结束后立即拉一次最新任务状态，确保 tool 行最终同步。
         void refreshJobsNow(true);
+        break;
+      case 'suggestions':
+        ensureAssistant(event.message_id);
+        updateAssistant(event.message_id, (message) => ({
+          ...message,
+          suggestions: event.items,
+        }));
         break;
       case 'tool.start':
         ensureAssistant(currentAssistantId || `assistant-${event.tool_call_id}`);
@@ -706,6 +715,14 @@
   }
 
 
+  async function sendFollowUp(messageId: string, text: string): Promise<void> {
+    if (busy) return;
+    // 点过之后收起当前建议，避免同一句被重复发送
+    updateAssistant(messageId, (message) => ({ ...message, suggestions: [] }));
+    draft = text;
+    await send();
+  }
+
   async function send(): Promise<void> {
     const text = draft.trim();
     if (!text || busy) return;
@@ -1006,6 +1023,18 @@
             {/each}
           </div>
         {/if}
+
+        {#if message.role === 'assistant' && !message.streaming && message.suggestions?.length}
+          <div class="follow-ups">
+            {#each message.suggestions as suggestion (suggestion)}
+              <button
+                type="button"
+                disabled={busy}
+                on:click={() => void sendFollowUp(message.id, suggestion)}
+              >{suggestion}</button>
+            {/each}
+          </div>
+        {/if}
       </article>
     {/each}
     </div>
@@ -1222,6 +1251,10 @@
   .proposal-batch:hover:not(:disabled) { border-color: rgba(214, 170, 80, .75); background: rgba(214, 170, 80, .15); }
   .proposal-batch:disabled { color: #74747c; border-color: rgba(255,255,255,.08); background: rgba(255,255,255,.02); cursor: default; }
   .proposal-error { margin: 7px 0 0; color: #c88d94; font-size: 10px; line-height: 1.5; }
+  .follow-ups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+  .follow-ups button { padding: 6px 11px; border: 1px solid rgba(255, 255, 255, .1); border-radius: 999px; color: #b9b9c4; background: rgba(255, 255, 255, .03); font-size: 11px; line-height: 1.4; text-align: left; cursor: pointer; transition: border-color .16s ease, color .16s ease, background .16s ease; }
+  .follow-ups button:hover:not(:disabled) { border-color: var(--accent, #d6aa50); color: #e6d6ae; background: rgba(214, 170, 80, .08); }
+  .follow-ups button:disabled { color: #6e6e77; border-color: rgba(255, 255, 255, .06); cursor: default; }
   .batch-panel { flex: 0 0 auto; min-height: 0; margin-bottom: 8px; padding: 9px 11px; border: 1px solid rgba(214, 170, 80, .24); border-radius: 10px; background: rgba(214, 170, 80, .04); }
   .batch-progress { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
   .batch-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 10px; margin-bottom: 7px; }

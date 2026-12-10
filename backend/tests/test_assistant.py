@@ -17,8 +17,11 @@ from app.archive import MusicArchive
 from app.assistant_llm import OpenAICompatibleClient
 from app.assistant_service import (
     HISTORY_SUMMARY_CHARS,
+    MAX_FOLLOW_UP_CHARS,
+    MAX_FOLLOW_UPS,
     MAX_HISTORY_CHARS,
     AssistantService,
+    _parse_follow_ups,
 )
 from app.assistant_tools import (
     TOOL_NAMES,
@@ -1538,6 +1541,63 @@ class AssistantApiTests(unittest.TestCase):
             if message["role"] in {"user", "assistant"} or "较早对话摘要" in message["content"]
         )
         self.assertLessEqual(history_chars, MAX_HISTORY_CHARS)
+
+    def test_follow_ups_are_streamed_after_message_complete(self):
+        self.llm.rounds = [
+            {
+                "text": "你好，想聊点什么？",
+                "calls": [],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            }
+        ]
+        self.llm.complete_json = lambda settings, messages, max_tokens=220: {
+            "content": '{"suggestions": ["帮我写一首抒情歌", "推荐一个有节奏感的风格"]}',
+            "usage": {"prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21},
+        }
+
+        _, events = self.chat("你好")
+
+        types = [event["type"] for event in events]
+        self.assertIn("suggestions", types)
+        self.assertLess(types.index("message.complete"), types.index("suggestions"))
+        suggestion_event = next(event for event in events if event["type"] == "suggestions")
+        self.assertEqual(
+            suggestion_event["items"], ["帮我写一首抒情歌", "推荐一个有节奏感的风格"]
+        )
+        # 正文一轮 + 建议一轮，各记一次用量
+        stats = self.assistant.usage_store.stats("all")
+        self.assertEqual(stats["llm"]["calls"], 2)
+
+    def test_follow_up_failure_does_not_emit_suggestions(self):
+        self.llm.rounds = [{"text": "好的。", "calls": []}]
+
+        def broken(settings, messages, max_tokens=220):
+            raise RuntimeError("建议服务不可用")
+
+        self.llm.complete_json = broken
+
+        _, events = self.chat("继续")
+
+        self.assertNotIn("suggestions", [event["type"] for event in events])
+        self.assertIn("message.complete", [event["type"] for event in events])
+
+
+class FollowUpParseTests(unittest.TestCase):
+    def test_parses_and_cleans_suggestions(self):
+        raw = '{"suggestions": ["  换一首更慢的  ", "把歌词改短一点", "换一首更慢的", "", 3]}'
+        self.assertEqual(_parse_follow_ups(raw), ["换一首更慢的", "把歌词改短一点"])
+
+    def test_limits_count_and_drops_overlong_items(self):
+        long_one = "太" * (MAX_FOLLOW_UP_CHARS + 1)
+        items = ["建议一", "建议二", "建议三", "建议四"]
+        raw = json.dumps({"suggestions": [long_one, *items]}, ensure_ascii=False)
+        self.assertEqual(_parse_follow_ups(raw), items[:MAX_FOLLOW_UPS])
+
+    def test_invalid_payloads_return_empty_list(self):
+        self.assertEqual(_parse_follow_ups(""), [])
+        self.assertEqual(_parse_follow_ups("not json"), [])
+        self.assertEqual(_parse_follow_ups("[]"), [])
+        self.assertEqual(_parse_follow_ups('{"suggestions": "换一首"}'), [])
 
 
 
