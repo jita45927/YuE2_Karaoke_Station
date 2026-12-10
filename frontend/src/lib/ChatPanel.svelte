@@ -2,7 +2,9 @@
   import { afterUpdate, onDestroy, onMount } from 'svelte';
   import {
     cancelGenerationBatch,
+    clearConversationMemory,
     fetchConversation,
+    fetchConversationMemory,
     fetchConversationSummaries,
     fetchGenerationJobs,
     streamAssistantChat,
@@ -16,6 +18,7 @@
   import type {
     AssistantConversation,
     AssistantEventCallback,
+    AssistantMemoryFact,
     AssistantSseEvent,
     AssistantToolName,
     GenerationJob,
@@ -60,8 +63,16 @@
     tools: ToolView[];
   }
 
-  const toolLabels: Record<AssistantToolName, string> = {
-    generate_music: '音乐生成',
+  const memoryLabels: Record<string, string> = {
+    language: '语言',
+    genre: '曲风',
+    vocal_gender: '人声',
+    energy: '能量/BPM',
+    duration: '常用时长',
+    avoid: '避免',
+  };
+
+  const toolLabels: Record<AssistantToolName, string> = {    generate_music: '音乐生成',
     get_status: '查询任务',
     cancel_generation: '取消生成',
     play_song: '播放歌曲',
@@ -94,6 +105,10 @@
   let cancellingBatchId = '';
   // 批次面板默认展开，可收起为一行，避免长列表持续挤压对话区
   let batchExpanded = true;
+  let memoryFacts: AssistantMemoryFact[] = [];
+  let memoryOpen = false;
+  let memoryBusy = false;
+  let memoryError = '';
 
   // 距底部不足 48px 视为仍在跟随最新消息，否则保持用户当前滚动位置
   function handleMessageScroll(): void {
@@ -365,6 +380,7 @@
       messages = hydrateMessages(stored.messages);
       stickToBottom = true;
       showScrollButton = false;
+      void loadMemory(stored.id);
       onConversationChanged(stored.id);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -728,6 +744,7 @@
         conversationId === conversationAtStart
       ) {
         conversationId = id;
+        void loadMemory(id);
         onConversationChanged(id);
       }
     } catch (error) {
@@ -747,6 +764,40 @@
     }
   }
 
+  async function loadMemory(id: string | null = conversationId): Promise<void> {
+    if (!id) {
+      memoryFacts = [];
+      return;
+    }
+    try {
+      const memory = await fetchConversationMemory(id, { override: backendUrl });
+      if (id !== conversationId) return;
+      memoryFacts = memory.facts || [];
+    } catch {
+      if (id === conversationId) memoryFacts = [];
+    }
+  }
+
+  function toggleMemory(): void {
+    memoryOpen = !memoryOpen;
+    if (memoryOpen) void loadMemory();
+  }
+
+  async function clearMemory(): Promise<void> {
+    if (!conversationId || memoryBusy) return;
+    memoryBusy = true;
+    memoryError = '';
+    try {
+      await clearConversationMemory(conversationId, { override: backendUrl });
+      memoryFacts = [];
+      memoryOpen = false;
+    } catch (error) {
+      memoryError = error instanceof Error ? error.message : '清除记忆失败';
+    } finally {
+      memoryBusy = false;
+    }
+  }
+
   function newConversation(): void {
     if (busy) return;
     conversationId = null;
@@ -758,6 +809,9 @@
     showScrollButton = false;
     errorMessage = '';
     draft = '';
+    memoryFacts = [];
+    memoryOpen = false;
+    memoryError = '';
     // 通知父级清空当前会话，并触发历史列表刷新，让上一轮对话立即可见
     onConversationChanged(null);
   }
@@ -798,8 +852,40 @@
       <span class="chat-eyebrow">AI CREATIVE PARTNER</span>
       <h1>创作助手</h1>
     </div>
-    <button type="button" class="new-chat" disabled={busy} on:click={newConversation}>新对话</button>
+    <div class="chat-heading-actions">
+      {#if conversationId}
+        <button type="button" class="memory-toggle" on:click={toggleMemory}>
+          记忆{memoryFacts.length ? ` (${memoryFacts.length})` : ''}
+        </button>
+      {/if}
+      <button type="button" class="new-chat" disabled={busy} on:click={newConversation}>新对话</button>
+    </div>
   </div>
+
+  {#if memoryOpen}
+    <div class="memory-panel" role="dialog" aria-label="会话偏好记忆">
+      <div class="memory-head">
+        <strong>会话偏好</strong>
+        <div>
+          <button type="button" disabled={memoryBusy || memoryFacts.length === 0} on:click={clearMemory}>
+            清除
+          </button>
+          <button type="button" aria-label="关闭记忆面板" on:click={() => (memoryOpen = false)}>×</button>
+        </div>
+      </div>
+      {#if memoryError}
+        <p class="memory-error">{memoryError}</p>
+      {:else if memoryFacts.length === 0}
+        <p class="memory-empty">还没有长期偏好。说“以后都用中文女声”这类明确要求才会记住。</p>
+      {:else}
+        <ul>
+          {#each memoryFacts as fact (fact.key)}
+            <li><span>{memoryLabels[fact.key] || fact.key}</span>{fact.value}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
 
   {#if $alignmentNotices.length > 0}
     <div class="alignment-notices" role="status" aria-live="polite">
@@ -1065,6 +1151,19 @@
   .new-chat { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #9a9aa4; font-size: 10px; background: rgba(255,255,255,.018); cursor: pointer; }
   .new-chat:hover:not(:disabled) { color: var(--accent); border-color: rgba(var(--accent-rgb), .25); }
   .new-chat:disabled { opacity: .45; cursor: default; }
+  .chat-heading-actions { display: flex; align-items: center; gap: 6px; }
+  .memory-toggle { padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #9a9aa4; font-size: 10px; background: rgba(255,255,255,.018); cursor: pointer; }
+  .memory-toggle:hover { color: var(--accent); border-color: rgba(var(--accent-rgb), .25); }
+  .memory-panel { flex: 0 0 auto; margin-top: 10px; padding: 10px 12px; border: 1px solid #33333c; border-radius: 9px; background: rgba(255,255,255,.025); font-size: 11px; color: #b8b8c2; }
+  .memory-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .memory-head div { display: flex; gap: 4px; }
+  .memory-head button { padding: 2px 7px; border: 1px solid #3a3a42; border-radius: 6px; color: #9a9aa4; background: transparent; font-size: 10px; cursor: pointer; }
+  .memory-head button:disabled { opacity: .4; cursor: default; }
+  .memory-panel ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+  .memory-panel li { display: flex; gap: 8px; }
+  .memory-panel li span { min-width: 58px; color: #777782; }
+  .memory-empty, .memory-error { margin: 0; color: #8a8a94; }
+  .memory-error { color: #e08a8a; }
   .messages-area { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .chat-messages { flex: 1; min-height: 0; overflow-y: auto; margin: 15px -6px 12px 0; padding: 4px 10px 4px 0; scrollbar-width: thin; scrollbar-color: #34343d transparent; }
   .scroll-bottom { position: absolute; left: 50%; bottom: 22px; z-index: 2; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid #3a3a42; border-radius: 50%; color: #c2c2cc; background: #1a1a1f; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); cursor: pointer; transform: translateX(-50%); animation: scroll-bottom-in .16s ease-out; transition: color .15s ease, border-color .15s ease, background .15s ease; }

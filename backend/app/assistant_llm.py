@@ -144,12 +144,14 @@ class OpenAICompatibleClient:
         messages: list[dict],
         tools: list[dict],
         tool_choice: Any = None,
+        max_tokens: int = 1600,
     ) -> Iterator[dict[str, Any]]:
         payload: dict[str, Any] = {
             "model": settings.model,
             "messages": messages,
             "stream": True,
             "temperature": 0.7,
+            "max_tokens": int(max_tokens),
             "tools": tools,
             "tool_choice": tool_choice or "auto",
             # 兼容 OpenAI 协议：请求在最后一个分块返回 token 用量
@@ -185,6 +187,15 @@ class OpenAICompatibleClient:
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:500]
                 lowered = detail.lower()
+                if (
+                    exc.code in {400, 422}
+                    and "max_tokens" in payload
+                    and "max_tokens" in lowered
+                ):
+                    # 个别第三方实现不认识 max_tokens：去掉后立即重试一次
+                    payload.pop("max_tokens", None)
+                    request = build_request()
+                    continue
                 if (
                     exc.code in {400, 422}
                     and "stream_options" in payload

@@ -718,6 +718,20 @@ def create_app(
             raise HTTPException(status_code=404, detail="会话不存在")
         return conversation
 
+    @application.get("/api/assistant/conversations/{conversation_id}/memory")
+    def get_assistant_memory(conversation_id: str) -> dict:
+        try:
+            return assistant.conversations.get_memory(conversation_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="会话不存在") from exc
+
+    @application.delete("/api/assistant/conversations/{conversation_id}/memory")
+    def clear_assistant_memory(conversation_id: str) -> dict:
+        ok = assistant.conversations.clear_memory(conversation_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"ok": True, "conversation_id": conversation_id}
+
     @application.delete("/api/assistant/conversations/{conversation_id}")
     def delete_assistant_conversation(conversation_id: str) -> dict:
         ok = assistant.conversations.delete(conversation_id)

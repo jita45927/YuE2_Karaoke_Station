@@ -113,6 +113,7 @@ class LlmPayloadTests(unittest.TestCase):
         self.assertEqual(opened["payload"]["reasoning_effort"], "none")
         self.assertEqual(opened["payload"]["model"], "deepseek/deepseek-v4.1-flash")
         self.assertEqual(opened["payload"]["stream_options"], {"include_usage": True})
+        self.assertEqual(opened["payload"]["max_tokens"], 1600)
 
 
 class FakeLlm:
@@ -1789,6 +1790,36 @@ class OpenAIStreamingTests(unittest.TestCase):
         second = json.loads(opener.requests[1].data)
         self.assertIn("stream_options", first)
         self.assertNotIn("stream_options", second)
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_max_tokens_retried_without_field_on_400(self):
+        lines = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', b"data: [DONE]\n\n"]
+
+        class Opener:
+            def __init__(self):
+                self.requests = []
+
+            def open(self, request, timeout):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    raise urllib.error.HTTPError(
+                        request.full_url,
+                        400,
+                        "Bad Request",
+                        None,
+                        io.BytesIO(b'{"detail":"unsupported parameter max_tokens"}'),
+                    )
+                return FakeResponse(lines)
+
+        opener = Opener()
+        client = OpenAICompatibleClient(opener=opener, sleep=lambda _: None)
+        settings = LlmSettings(base_url="https://llm.invalid/v1", model="mock", api_key="mock")
+        result = list(client.stream(settings, [], []))
+        self.assertEqual(result[-1]["content"], "hi")
+        first = json.loads(opener.requests[0].data)
+        second = json.loads(opener.requests[1].data)
+        self.assertEqual(first["max_tokens"], 1600)
+        self.assertNotIn("max_tokens", second)
         self.assertEqual(len(opener.requests), 2)
 
 

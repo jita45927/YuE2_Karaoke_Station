@@ -245,6 +245,17 @@ export interface AssistantConversation {
   messages: AssistantConversationMessage[];
 }
 
+export interface AssistantMemoryFact {
+  key: string;
+  value: string;
+  updated_at?: ISODateTime;
+}
+
+export interface AssistantMemory {
+  facts: AssistantMemoryFact[];
+  updated_at?: ISODateTime | null;
+}
+
 export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promise<void>;
 
 export type AlignmentModelSize = 'small' | 'medium' | 'large-v3';

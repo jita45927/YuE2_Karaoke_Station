@@ -4,6 +4,7 @@ import type {
   AssistantChatRequest,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantMemory,
   AssistantSseEvent,
   GenerationBatchResult,
   GenerationJob,
@@ -25,8 +26,7 @@ async function backendFetch(url: string, init?: RequestInit): Promise<Response> 
   }
 }
 
-export async function fetchGenerationJobs(
-  override?: string,
+export async function fetchGenerationJobs(  override?: string,
   signal?: AbortSignal,
 ): Promise<GenerationJob[]> {
   const response = await backendFetch(`${await baseUrl(override)}/api/generation/jobs`, { signal });
@@ -224,4 +224,27 @@ export async function streamAssistantChat(
 
   if (!terminalEventReceived) throw new Error(ASSISTANT_STREAM_INCOMPLETE_MESSAGE);
   return response.headers.get('x-conversation-id') || request.conversation_id || '';
+}
+
+export async function fetchConversationMemory(
+  conversationId: string,
+  options?: { override?: string; signal?: AbortSignal },
+): Promise<AssistantMemory> {
+  const response = await backendFetch(
+    `${await baseUrl(options?.override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}/memory`,
+    { signal: options?.signal },
+  );
+  if (!response.ok) throw await responseError(response, '读取会话记忆失败');
+  return (await response.json()) as AssistantMemory;
+}
+
+export async function clearConversationMemory(
+  conversationId: string,
+  options?: { override?: string },
+): Promise<void> {
+  const response = await backendFetch(
+    `${await baseUrl(options?.override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}/memory`,
+    { method: 'DELETE' },
+  );
+  if (!response.ok) throw await responseError(response, '清除会话记忆失败');
 }
