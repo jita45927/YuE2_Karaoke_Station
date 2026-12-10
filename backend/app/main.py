@@ -31,6 +31,17 @@ class AssistantProposalRequest(BaseModel):
     tool_call_id: str | None = None
 
 
+class BatchProposalItem(BaseModel):
+    proposal: dict
+    conversation_id: str | None = None
+    tool_call_id: str | None = None
+
+
+class AssistantBatchRequest(BaseModel):
+    batch_id: str | None = None
+    items: list[BatchProposalItem]
+
+
 from app.aligner_bridge import cuda_available
 from app.gpu import probe_gpu
 from app.alignment_service import LyricsAlignmentService
@@ -764,6 +775,35 @@ def create_app(
             raise HTTPException(
                 status_code=404, detail="源歌曲没有可重用的生成记录，无法重新生成"
             ) from exc
+
+    @application.post("/api/generation/batches")
+    def submit_generation_batch(body: AssistantBatchRequest) -> dict:
+        """批量登记生成任务：先校验全部提案，任一不合法则不创建任何任务。"""
+        try:
+            batch_id, results = assistant.submit_generation_batch(
+                [item.model_dump() for item in body.items],
+                body.batch_id,
+            )
+        except AssistantError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except JobNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail="源歌曲没有可重用的生成记录，无法重新生成"
+            ) from exc
+        return {
+            "batch_id": batch_id,
+            "items": [
+                {"tool_call_id": tool_call_id, "job": job}
+                for tool_call_id, job in results
+            ],
+        }
+
+    @application.post("/api/generation/batches/{batch_id}/cancel")
+    def cancel_generation_batch(batch_id: str) -> dict:
+        """取消批次中仍在排队的任务；运行中的任务需单独取消。"""
+        return {"batch_id": batch_id, "jobs": jobs.cancel_pending_batch(batch_id)}
 
     return application
 

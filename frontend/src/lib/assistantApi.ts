@@ -5,6 +5,7 @@ import type {
   AssistantConversation,
   AssistantConversationSummary,
   AssistantSseEvent,
+  GenerationBatchResult,
   GenerationJob,
   GenerationProposal,
 } from './types.ts';
@@ -48,6 +49,43 @@ export async function submitGenerationProposal(
   });
   if (!response.ok) throw await responseError(response, '生成任务提交失败');
   return (await response.json()) as GenerationJob;
+}
+
+export async function submitGenerationBatch(
+  batchId: string,
+  items: Array<{
+    proposal: GenerationProposal;
+    conversationId?: string | null;
+    toolCallId?: string | null;
+  }>,
+  options?: { override?: string },
+): Promise<GenerationBatchResult> {
+  const response = await backendFetch(`${await baseUrl(options?.override)}/api/generation/batches`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      batch_id: batchId,
+      items: items.map((item) => ({
+        proposal: item.proposal,
+        conversation_id: item.conversationId ?? null,
+        tool_call_id: item.toolCallId ?? null,
+      })),
+    }),
+  });
+  if (!response.ok) throw await responseError(response, '批量生成任务提交失败');
+  return (await response.json()) as GenerationBatchResult;
+}
+
+export async function cancelGenerationBatch(
+  batchId: string,
+  options?: { override?: string },
+): Promise<{ batch_id: string; jobs: GenerationJob[] }> {
+  const response = await backendFetch(
+    `${await baseUrl(options?.override)}/api/generation/batches/${encodeURIComponent(batchId)}/cancel`,
+    { method: 'POST', headers: JSON_HEADERS },
+  );
+  if (!response.ok) throw await responseError(response, '取消批次失败');
+  return (await response.json()) as { batch_id: string; jobs: GenerationJob[] };
 }
 
 export async function fetchConversationSummaries(

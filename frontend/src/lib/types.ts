@@ -69,6 +69,9 @@ export interface GenerationJob {
   progress: number | null;
   status_message: string | null;
   error: string | null;
+  batch_id: string | null;
+  batch_index: number | null;
+  batch_size: number | null;
   created_at: ISODateTime;
   updated_at: ISODateTime;
 }
@@ -89,6 +92,16 @@ export interface GenerationProposal {
   params: Record<string, unknown>;
   summary: GenerationProposalSummary;
   audit?: Record<string, unknown>;
+}
+
+export interface GenerationBatchItemResult {
+  tool_call_id: string | null;
+  job: GenerationJob;
+}
+
+export interface GenerationBatchResult {
+  batch_id: string;
+  items: GenerationBatchItemResult[];
 }
 
 export interface LyricsLine {

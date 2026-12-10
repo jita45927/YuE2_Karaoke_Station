@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import secrets
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -397,6 +398,9 @@ def _format_proposal_context(proposal: dict) -> str:
     return "\n".join(lines)
 
 
+_BATCH_ID = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
+
+
 class AssistantError(RuntimeError):
     pass
 
@@ -757,26 +761,19 @@ class AssistantService:
         except OSError:
             logger.exception("助手工具记录回写失败")
 
-    def submit_generation_proposal(
+    def _resolve_submission(
         self,
         proposal: dict,
-        conversation_id: str | None = None,
-        tool_call_id: str | None = None,
-    ) -> GenerationJob:
-        """用户点击「开始生成」后，真正登记生成任务。
+        conversation_id: str | None,
+        tool_call_id: str | None,
+    ) -> tuple:
+        """校验提案并解析成待登记参数，不产生任何任务。
 
-        点击即代表用户对「已展示提案」的最终确认：这里**不再经过助手、不再重跑歌词自审**，
-        只做 HTTP 边界的模型校验后直接登记，保证提交的参数与用户看到的完全一致。
-        参数校验 + 歌词自审已在出提案（_build_generation_payload / _build_regenerate_overrides）
-        阶段完成；校验失败抛 AssistantError，由路由转成 HTTP 400。
+        返回 ("generate", CreateGenerationJobRequest) 或
+        ("regenerate", song_id, overrides)；参数不合法抛 AssistantError。
         """
         if not isinstance(proposal, dict):
             raise AssistantError("提案格式无效")
-        # 同一提案已提交成功：直接返回既有任务，不再创建第二个付费任务。
-        job = self._submitted_job(conversation_id, tool_call_id)
-        if job is not None:
-            self._mark_tool_submitted(conversation_id, tool_call_id, job)
-            return job
         ptype = proposal.get("type")
         params = proposal.get("params")
         if not isinstance(params, dict):
@@ -797,16 +794,8 @@ class AssistantService:
                         proposal, conversation_id, tool_call_id
                     )
                     payload["request_id"] = request_id
-                body = CreateGenerationJobRequest.model_validate(payload)
-                try:
-                    job = self.jobs.create(body)
-                except JobConflictError:
-                    # 相同 request_id 并发/重试：返回已登记的既有任务，而不是报错。
-                    existing = self._job_by_request_id(request_id)
-                    if existing is None:
-                        raise
-                    job = existing
-            elif ptype == "regenerate":
+                return ("generate", CreateGenerationJobRequest.model_validate(payload))
+            if ptype == "regenerate":
                 song_id = params.get("song")
                 if not isinstance(song_id, str) or not song_id:
                     raise AssistantError("提案缺少源歌曲")
@@ -816,14 +805,133 @@ class AssistantService:
                     if key in params
                 }
                 overrides["duration_seconds"] = duration_cap()
-                job = self.jobs.regenerate(song_id, overrides)
-            else:
-                raise AssistantError(f"不支持的提案类型：{ptype}")
+                return ("regenerate", song_id, overrides)
+            raise AssistantError(f"不支持的提案类型：{ptype}")
         except ValidationError as exc:
             raise AssistantError(_validation_message(exc)) from exc
+
+    def submit_generation_proposal(
+        self,
+        proposal: dict,
+        conversation_id: str | None = None,
+        tool_call_id: str | None = None,
+    ) -> GenerationJob:
+        """用户点击「开始生成」后，真正登记生成任务。
+
+        点击即代表用户对「已展示提案」的最终确认：这里**不再经过助手、不再重跑歌词自审**，
+        只做 HTTP 边界的模型校验后直接登记，保证提交的参数与用户看到的完全一致。
+        参数校验 + 歌词自审已在出提案（_build_generation_payload / _build_regenerate_overrides）
+        阶段完成；校验失败抛 AssistantError，由路由转成 HTTP 400。
+        """
+        # 同一提案已提交成功：直接返回既有任务，不再创建第二个付费任务。
+        job = self._submitted_job(conversation_id, tool_call_id)
+        if job is not None:
+            self._mark_tool_submitted(conversation_id, tool_call_id, job)
+            return job
+        resolved = self._resolve_submission(proposal, conversation_id, tool_call_id)
+        if resolved[0] == "generate":
+            body = resolved[1]
+            try:
+                job = self.jobs.create(body)
+            except JobConflictError:
+                # 相同 request_id 并发/重试：返回已登记的既有任务，而不是报错。
+                existing = self._job_by_request_id(body.request_id or "")
+                if existing is None:
+                    raise
+                job = existing
+        else:
+            job = self.jobs.regenerate(resolved[1], resolved[2])
         # 回写持久化的工具记录：清掉提案、登记任务，避免刷新页面后再次出现按钮导致重复提交
         self._mark_tool_submitted(conversation_id, tool_call_id, job)
         return job
+
+    def submit_generation_batch(
+        self,
+        items: list[dict],
+        batch_id: str | None = None,
+    ) -> tuple[str, list[tuple[str | None, GenerationJob]]]:
+        """批量登记生成任务：先全量校验，再按顺序创建，任何一首不合法都不创建。
+
+        同一 batch_id 重复提交时直接返回既有任务（幂等）；所有任务共享
+        batch_id/batch_size，并带 batch_index 保证串行队列顺序稳定。
+        """
+        if not isinstance(items, list) or not 1 <= len(items) <= 20:
+            raise AssistantError("批量提交需包含 1～20 首歌曲")
+        if not isinstance(batch_id, str) or not _BATCH_ID.fullmatch(batch_id):
+            batch_id = f"batch-{uuid.uuid4().hex}"
+
+        existing_batch = self.jobs.list_batch(batch_id)
+        if existing_batch:
+            results: list[tuple[str | None, GenerationJob]] = []
+            for index, item in enumerate(items):
+                tool_call_id = item.get("tool_call_id") if isinstance(item, dict) else None
+                if index < len(existing_batch):
+                    results.append((tool_call_id, existing_batch[index]))
+            return batch_id, results
+
+        resolved_items: list[tuple[dict, tuple]] = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise AssistantError(f"第 {index + 1} 首：参数格式无效")
+            try:
+                resolved = self._resolve_submission(
+                    item.get("proposal"),
+                    item.get("conversation_id"),
+                    item.get("tool_call_id"),
+                )
+            except AssistantError as exc:
+                raise AssistantError(f"第 {index + 1} 首：{exc}") from exc
+            resolved_items.append((item, resolved))
+
+        batch_size = len(resolved_items)
+        before_ids = {job.id for job in self.jobs.list()}
+        created_ids: list[str] = []
+        created_jobs: list[GenerationJob] = []
+        by_request_id: dict[str, GenerationJob] = {}
+        try:
+            for index, (_, resolved) in enumerate(resolved_items):
+                if resolved[0] == "generate":
+                    body = resolved[1]
+                    if body.request_id and body.request_id in by_request_id:
+                        # 同一批次重复的 tool_call_id/request_id：复用首个任务，不重复登记。
+                        job = by_request_id[body.request_id]
+                    else:
+                        job = self.jobs.create(
+                            body,
+                            batch_id=batch_id,
+                            batch_index=index,
+                            batch_size=batch_size,
+                        )
+                        if body.request_id:
+                            by_request_id[body.request_id] = job
+                        if job.id not in before_ids:
+                            created_ids.append(job.id)
+                else:
+                    job = self.jobs.regenerate(
+                        resolved[1],
+                        resolved[2],
+                        batch_id=batch_id,
+                        batch_index=index,
+                        batch_size=batch_size,
+                    )
+                    created_ids.append(job.id)
+                created_jobs.append(job)
+        except Exception:
+            # 创建中途失败：回滚已登记任务，避免留下不完整批次。
+            for job_id in created_ids:
+                try:
+                    self.jobs.delete(job_id)
+                except Exception:
+                    logger.exception("回滚批量任务失败：%s", job_id)
+            raise
+
+        results = []
+        for (item, _), job in zip(resolved_items, created_jobs):
+            self._mark_tool_submitted(
+                item.get("conversation_id"), item.get("tool_call_id"), job
+            )
+            results.append((item.get("tool_call_id"), job))
+        return batch_id, results
 
     def stream(self, prepared: PreparedChat) -> Iterator[dict]:
         message_id = prepared.message_id

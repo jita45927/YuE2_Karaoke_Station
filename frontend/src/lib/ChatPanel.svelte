@@ -1,10 +1,12 @@
 <script lang="ts">
   import { afterUpdate, onDestroy, onMount } from 'svelte';
   import {
+    cancelGenerationBatch,
     fetchConversation,
     fetchConversationSummaries,
     fetchGenerationJobs,
     streamAssistantChat,
+    submitGenerationBatch,
     submitGenerationProposal,
   } from './assistantApi.ts';
   import { createStreamGuard } from './streamGuard.ts';
@@ -39,6 +41,13 @@
     submitted?: boolean;
     submitting?: boolean;
     superseded?: boolean;
+    batched?: boolean;
+  }
+
+  interface BatchItem {
+    toolId: string;
+    messageId: string;
+    proposal: GenerationProposal;
   }
 
   interface MessageView {
@@ -78,6 +87,11 @@
   let activeController: AbortController | null = null;
   let restoreController: AbortController | null = null;
   const streamGuard = createStreamGuard();
+  // 已加入批次但尚未提交的提案快照；刷新页面后不保留
+  let batchItems: BatchItem[] = [];
+  let batchSubmitting = false;
+  let batchError = '';
+  let cancellingBatchId = '';
 
   // 距底部不足 48px 视为仍在跟随最新消息，否则保持用户当前滚动位置
   function handleMessageScroll(): void {
@@ -429,6 +443,8 @@
     currentAssistantId = '';
     messages = [];
     jobs = [];
+    batchItems = [];
+    batchError = '';
     stickToBottom = true;
     showScrollButton = false;
     errorMessage = '';
@@ -528,6 +544,149 @@
     }
   }
 
+  /** 加入批次只保存提案快照，不创建任务。 */
+  function addToBatch(toolId: string): void {
+    const message = messages.find((item) => item.tools.some((tool) => tool.id === toolId));
+    const tool = message?.tools.find((item) => item.id === toolId);
+    if (!message || !tool?.proposal || tool.submitted || tool.superseded || tool.batched) return;
+    batchItems = [
+      ...batchItems,
+      { toolId, messageId: message.id, proposal: tool.proposal },
+    ];
+    updateAssistant(message.id, (item) => ({
+      ...item,
+      tools: item.tools.map((t) => (t.id === toolId ? { ...t, batched: true } : t)),
+    }));
+  }
+
+  function removeFromBatch(toolId: string): void {
+    const target = batchItems.find((item) => item.toolId === toolId);
+    if (!target) return;
+    batchItems = batchItems.filter((item) => item.toolId !== toolId);
+    updateAssistant(target.messageId, (item) => ({
+      ...item,
+      tools: item.tools.map((t) => (t.id === toolId ? { ...t, batched: false } : t)),
+    }));
+  }
+
+  function clearBatch(): void {
+    const ids = new Set(batchItems.map((item) => item.toolId));
+    messages = messages.map((message) => ({
+      ...message,
+      tools: message.tools.map((tool) => (ids.has(tool.id) ? { ...tool, batched: false } : tool)),
+    }));
+    batchItems = [];
+    batchError = '';
+  }
+
+  /** 一次性提交批次内全部提案；成功后把对应工具卡标记为已登记。 */
+  async function submitBatch(): Promise<void> {
+    if (batchSubmitting || batchItems.length === 0) return;
+    batchSubmitting = true;
+    batchError = '';
+    const submittingItems = [...batchItems];
+    try {
+      const result = await submitGenerationBatch(
+        requestId(),
+        submittingItems.map((item) => ({
+          proposal: item.proposal,
+          conversationId,
+          toolCallId: item.toolId,
+        })),
+        { override: backendUrl },
+      );
+      const jobsByTool = new Map<string, GenerationJob>();
+      for (const item of result.items) {
+        if (item.tool_call_id) jobsByTool.set(item.tool_call_id, item.job);
+      }
+      messages = messages.map((message) => ({
+        ...message,
+        tools: message.tools.map((tool) => {
+          const job = jobsByTool.get(tool.id);
+          if (!job) return tool;
+          return {
+            ...tool,
+            submitted: true,
+            submitting: false,
+            superseded: false,
+            batched: false,
+            jobId: job.id,
+            proposal: null,
+            state: job.status,
+            output: {
+              ok: true,
+              state: job.status,
+              job: {
+                id: job.id,
+                status: job.status,
+                status_message: job.status_message,
+                title: job.request.title,
+                song_title: job.request.title,
+              },
+            },
+          };
+        }),
+      }));
+      batchItems = [];
+      void refreshJobsNow(true);
+    } catch (error) {
+      batchError = error instanceof Error ? error.message : '批量提交失败';
+    } finally {
+      batchSubmitting = false;
+    }
+  }
+
+  async function cancelBatch(batchId: string): Promise<void> {
+    if (cancellingBatchId) return;
+    cancellingBatchId = batchId;
+    try {
+      await cancelGenerationBatch(batchId, { override: backendUrl });
+      await refreshJobsNow(true);
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : '取消批次失败';
+    } finally {
+      cancellingBatchId = '';
+    }
+  }
+
+  /** 从任务列表按 batch_id 归并，取最近 3 个批次展示进度。 */
+  function recentBatches(): Array<{ id: string; jobs: GenerationJob[] }> {
+    const grouped = new Map<string, GenerationJob[]>();
+    for (const job of jobs) {
+      if (!job.batch_id) continue;
+      const list = grouped.get(job.batch_id);
+      if (list) list.push(job);
+      else grouped.set(job.batch_id, [job]);
+    }
+    return [...grouped.entries()]
+      .map(([id, list]) => ({
+        id,
+        jobs: [...list].sort(
+          (left, right) => (left.batch_index ?? 0) - (right.batch_index ?? 0),
+        ),
+      }))
+      .sort(
+        (left, right) =>
+          Date.parse(right.jobs[0].created_at) - Date.parse(left.jobs[0].created_at),
+      )
+      .slice(0, 3);
+  }
+
+  function batchStatusLabel(job: GenerationJob): string {
+    const labels: Record<string, string> = {
+      queued: '排队中',
+      submitting: '提交中',
+      running: '生成中',
+      succeeded: '已完成',
+      failed: '失败',
+      download_failed: '下载失败',
+      cancelled: '已取消',
+      unknown: '状态未知',
+    };
+    return labels[job.status] ?? job.status;
+  }
+
+
   async function send(): Promise<void> {
     const text = draft.trim();
     if (!text || busy) return;
@@ -591,6 +750,8 @@
     currentAssistantId = '';
     messages = [];
     jobs = [];
+    batchItems = [];
+    batchError = '';
     showScrollButton = false;
     errorMessage = '';
     draft = '';
@@ -729,14 +890,24 @@
                         <div><dt>BPM</dt><dd>{tool.proposal.summary.bpm}</dd></div>
                       {/if}
                     </dl>
-                    <button
-                      type="button"
-                      class="proposal-submit"
-                      disabled={tool.submitting || tool.superseded}
-                      on:click={() => void submitProposal(tool.id)}
-                    >
-                      {#if tool.submitting}提交中…{:else if tool.superseded}对话已更新{:else}开始生成{/if}
-                    </button>
+                    <div class="proposal-actions">
+                      <button
+                        type="button"
+                        class="proposal-submit"
+                        disabled={tool.submitting || tool.superseded || tool.batched}
+                        on:click={() => void submitProposal(tool.id)}
+                      >
+                        {#if tool.submitting}提交中…{:else if tool.superseded}对话已更新{:else if tool.batched}已加入批次{:else}开始生成{/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="proposal-batch"
+                        disabled={tool.submitting || tool.superseded || tool.batched}
+                        on:click={() => addToBatch(tool.id)}
+                      >
+                        {tool.batched ? '已加入批次' : '加入批次'}
+                      </button>
+                    </div>
                     {#if tool.errorDetail}
                       <p class="proposal-error">{tool.errorDetail}</p>
                     {/if}
@@ -767,6 +938,82 @@
     <div class="chat-error" role="alert">{errorMessage}</div>
   {/if}
 
+  {#if batchItems.length > 0}
+    <section class="batch-panel" aria-label="待生成批次">
+      <header class="batch-head">
+        <strong>待生成批次 · {batchItems.length} 首</strong>
+        <span>按加入顺序串行生成；提交前不会创建任务</span>
+      </header>
+      <ul class="batch-list">
+        {#each batchItems as item (item.toolId)}
+          <li class="batch-item">
+            <div class="batch-item-main">
+              <strong>《{item.proposal.summary.title || '未命名'}》</strong>
+              <span>{item.proposal.summary.style || '未指定风格'}</span>
+              <span>{item.proposal.summary.lyrics_lines ?? 0} 行 · {item.proposal.summary.duration_seconds ?? '—'} 秒</span>
+            </div>
+            <button
+              type="button"
+              class="batch-remove"
+              aria-label={`从批次移除《${item.proposal.summary.title || '未命名'}》`}
+              disabled={batchSubmitting}
+              on:click={() => removeFromBatch(item.toolId)}
+            >×</button>
+          </li>
+        {/each}
+      </ul>
+      {#if batchError}
+        <p class="batch-error">{batchError}</p>
+      {/if}
+      <div class="batch-actions">
+        <button type="button" class="batch-clear" disabled={batchSubmitting} on:click={clearBatch}>清空</button>
+        <button
+          type="button"
+          class="proposal-submit"
+          disabled={batchSubmitting}
+          on:click={() => void submitBatch()}
+        >
+          {batchSubmitting ? '正在提交…' : `全部加入队列（${batchItems.length}）`}
+        </button>
+      </div>
+    </section>
+  {/if}
+
+  {#if recentBatches().length > 0}
+    <section class="batch-panel batch-progress" aria-label="批次进度">
+      {#each recentBatches() as batch (batch.id)}
+        {@const done = batch.jobs.filter((job) => job.status === 'succeeded').length}
+        {@const queued = batch.jobs.filter((job) => job.status === 'queued').length}
+        {@const running = batch.jobs.filter((job) => job.status === 'running' || job.status === 'submitting').length}
+        {@const failed = batch.jobs.filter((job) => ['failed', 'download_failed', 'cancelled', 'unknown'].includes(job.status)).length}
+        <div class="batch-progress-row">
+          <div class="batch-progress-head">
+            <strong>批次 {batch.id.slice(-6)}</strong>
+            <span>{done}/{batch.jobs.length} 完成 · 排队 {queued} · 运行 {running} · 失败 {failed}</span>
+          </div>
+          <ul class="batch-progress-list">
+            {#each batch.jobs as job (job.id)}
+              <li>
+                <span>{job.batch_index != null ? job.batch_index + 1 : '—'}. 《{job.request.title}》</span>
+                <span>{batchStatusLabel(job)}</span>
+              </li>
+            {/each}
+          </ul>
+          {#if queued > 0}
+            <button
+              type="button"
+              class="batch-clear"
+              disabled={cancellingBatchId === batch.id}
+              on:click={() => void cancelBatch(batch.id)}
+            >
+              {cancellingBatchId === batch.id ? '正在取消…' : `取消未开始项（${queued}）`}
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {/if}
+
   <form class="chat-composer" on:submit|preventDefault={() => void send()}>
     <textarea
       aria-label="创作对话"
@@ -776,7 +1023,7 @@
       disabled={busy}
       maxlength="20000"
       rows="3"
-      placeholder="描述你的音乐灵感；明确说“生成 / 开始 / 来一版”后，确认参数并点「开始生成」…"
+      placeholder="描述你的音乐灵感；明确说“生成 / 开始 / 来一版”后，确认参数并点「开始生成」或「加入批次」…"
     ></textarea>
     <div class="composer-footer">
       <span><i></i> 本机 YuE2 / RunningHub 双引擎</span>
@@ -789,7 +1036,7 @@
       </button>
     </div>
   </form>
-  <p class="composer-note">普通讨论不会生成；确认参数并点击「开始生成」才会提交</p>
+  <p class="composer-note">普通讨论不会生成；可逐首点「开始生成」，或加入批次后一次提交（串行执行）</p>
 </div>
 
 <style>
@@ -854,7 +1101,36 @@
   .proposal-summary dd { margin: 0; color: #cfcbbf; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
   .proposal-submit { padding: 7px 16px; border: 0; border-radius: 8px; color: var(--accent-contrast); background: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; }
   .proposal-submit:disabled { color: #8a8a92; background: #2b2b32; cursor: default; }
+  .proposal-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+  .proposal-batch { padding: 7px 14px; border: 1px solid rgba(214, 170, 80, .45); border-radius: 8px; color: #d9c48b; background: rgba(214, 170, 80, .08); font-size: 11px; font-weight: 500; cursor: pointer; }
+  .proposal-batch:hover:not(:disabled) { border-color: rgba(214, 170, 80, .75); background: rgba(214, 170, 80, .15); }
+  .proposal-batch:disabled { color: #74747c; border-color: rgba(255,255,255,.08); background: rgba(255,255,255,.02); cursor: default; }
   .proposal-error { margin: 7px 0 0; color: #c88d94; font-size: 10px; line-height: 1.5; }
+  .batch-panel { flex: 0 0 auto; margin-bottom: 8px; padding: 9px 11px; border: 1px solid rgba(214, 170, 80, .24); border-radius: 10px; background: rgba(214, 170, 80, .04); }
+  .batch-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 10px; margin-bottom: 7px; }
+  .batch-head strong { color: #d9c48b; font-size: 10px; font-weight: 600; }
+  .batch-head span { color: #77776a; font-size: 9px; }
+  .batch-list, .batch-progress-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .batch-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 7px; border-radius: 7px; background: rgba(255,255,255,.025); }
+  .batch-item-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; min-width: 0; }
+  .batch-item-main strong { color: #cfcbbf; font-size: 10px; font-weight: 500; }
+  .batch-item-main span { color: #85857a; font-size: 9px; overflow-wrap: anywhere; }
+  .batch-remove { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; color: #8d8164; background: transparent; font-size: 13px; line-height: 1; cursor: pointer; }
+  .batch-remove:hover:not(:disabled) { color: #e8d49a; background: rgba(255,255,255,.06); }
+  .batch-remove:disabled { opacity: .4; cursor: default; }
+  .batch-error { margin: 7px 0 0; color: #c88d94; font-size: 10px; line-height: 1.5; }
+  .batch-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  .batch-clear { padding: 6px 11px; border: 1px solid rgba(255,255,255,.1); border-radius: 7px; color: #9a9aa4; background: transparent; font-size: 10px; cursor: pointer; }
+  .batch-clear:hover:not(:disabled) { color: #dedde3; border-color: rgba(255,255,255,.2); }
+  .batch-clear:disabled { opacity: .45; cursor: default; }
+  .batch-progress-row { padding: 6px 0; border-top: 1px solid rgba(255,255,255,.05); }
+  .batch-progress-row:first-child { border-top: 0; padding-top: 0; }
+  .batch-progress-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 10px; margin-bottom: 4px; }
+  .batch-progress-head strong { color: #cfcbbf; font-size: 10px; font-weight: 500; }
+  .batch-progress-head span { color: #77776a; font-size: 9px; }
+  .batch-progress-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: #85857a; font-size: 9px; line-height: 1.5; }
+  .batch-progress-list li span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .batch-progress-list li span:last-child { flex: 0 0 auto; color: #a09a80; }
   .chat-error { flex: 0 0 auto; margin-bottom: 8px; padding: 8px 10px; border: 1px solid rgba(188,129,136,.16); border-radius: 7px; color: #c88d94; font-size: 10px; line-height: 1.5; background: rgba(188,129,136,.05); }
   .chat-composer { flex: 0 0 auto; padding: 12px 13px 10px; border: 1px solid #303038; border-radius: 13px; background: #1b1b21; box-shadow: 0 8px 28px rgba(0,0,0,.14); }
   textarea { width: 100%; resize: none; border: 0; outline: 0; color: #ddd; background: transparent; font-size: 12px; line-height: 1.6; }
