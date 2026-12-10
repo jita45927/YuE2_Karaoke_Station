@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,10 +43,41 @@ MAX_SEQ_TOKENS = 16384
 DOWNLOAD_CHUNK = 1024 * 1024
 DOWNLOAD_TIMEOUT = 60
 HF_REPO = "Serveurperso/YuE2-GGUF"
+
+
+@dataclass(frozen=True)
+class ModelVariant:
+    """可选的 3B 主模型量化规格；VAE 所有规格共用。"""
+
+    key: str
+    label: str
+    file_name: str
+    size: int
+
+
+MODEL_VARIANTS: dict[str, ModelVariant] = {
+    "q5_k_m": ModelVariant("q5_k_m", "Q5_K_M（最省显存）", "YuE2-3B-Q5_K_M.gguf", 2622936832),
+    "q6_k": ModelVariant("q6_k", "Q6_K（均衡）", "YuE2-3B-Q6_K.gguf", 2943331072),
+    "q8_0": ModelVariant("q8_0", "Q8_0（高质量）", "YuE2-3B-Q8_0.gguf", 3810232064),
+}
+DEFAULT_MODEL_VARIANT = "q8_0"
+VAE_FILE = ("YuE2-Vae-F32.gguf", 530497344)
+# 未指定规格时沿用原有行为：Q8_0 + VAE F32
 MODEL_FILES = (
-    ("YuE2-3B-Q8_0.gguf", 3810232064),
-    ("YuE2-Vae-F32.gguf", 530497344),
+    (MODEL_VARIANTS[DEFAULT_MODEL_VARIANT].file_name, MODEL_VARIANTS[DEFAULT_MODEL_VARIANT].size),
+    VAE_FILE,
 )
+
+
+def normalize_model_variant(value: str | None) -> str:
+    """未知规格回退默认值，保证旧配置也能正常启动。"""
+    return value if value in MODEL_VARIANTS else DEFAULT_MODEL_VARIANT
+
+
+def model_files(variant: str | None = None) -> tuple[tuple[str, int], ...]:
+    """当前规格所需的（文件名, 期望字节数）列表：主模型 + VAE。"""
+    selected = MODEL_VARIANTS[normalize_model_variant(variant)]
+    return ((selected.file_name, selected.size), VAE_FILE)
 # 只信任这三个 HuggingFace 端点，防止任意 HF_ENDPOINT 把下载引向不受信任的主机
 ALLOWED_HF_ENDPOINTS = (
     "https://www.modelscope.cn",
@@ -148,6 +180,14 @@ def _is_gguf(path: Path) -> bool:
         return False
 
 
+def _file_complete(path: Path, expected: int) -> bool:
+    """只按大小与 GGUF 头判断，供规格列表展示使用，避免逐个计算 SHA256。"""
+    try:
+        return path.is_file() and path.stat().st_size == expected and _is_gguf(path)
+    except OSError:
+        return False
+
+
 def _file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -230,12 +270,15 @@ class ModelDownloader:
         self,
         model_dir: Path,
         *,
-        files: tuple[tuple[str, int], ...] = MODEL_FILES,
+        variant: str = DEFAULT_MODEL_VARIANT,
+        files: tuple[tuple[str, int], ...] | None = None,
         base_urls: list[str] | None = None,
         sleep=time.sleep,
     ) -> None:
         self.model_dir = model_dir
-        self.files = files
+        self._files_override = files
+        self._variant = normalize_model_variant(variant)
+        self.files = files or model_files(self._variant)
         self.base_urls = base_urls or self._default_base_urls()
         self._sleep = sleep
         self._lock = threading.RLock()
@@ -245,11 +288,11 @@ class ModelDownloader:
             "state": "idle",
             "message": "",
             "downloaded_bytes": 0,
-            "total_bytes": sum(size for _, size in files),
+            "total_bytes": sum(size for _, size in self.files),
             "percent": 0.0,
             "files": [
                 {"name": name, "downloaded": 0, "total": size, "done": False}
-                for name, size in files
+                for name, size in self.files
             ],
             "error": None,
             "updated_at": _utc_now(),
@@ -274,9 +317,37 @@ class ModelDownloader:
     def _snapshot_locked(self) -> dict:
         return json.loads(json.dumps(self._state, ensure_ascii=False))
 
+    @property
+    def variant(self) -> str:
+        return self._variant
+
     def snapshot(self) -> dict:
         with self._lock:
-            return self._snapshot_locked()
+            return {**self._snapshot_locked(), "variant": self._variant}
+
+    def set_variant(self, variant: str) -> dict:
+        """切换主模型规格：停止旧下载并按新文件重置进度，已下载的旧规格保留。"""
+        variant = normalize_model_variant(variant)
+        if self._files_override is not None or variant == self._variant:
+            return self.snapshot()
+        self.cancel()
+        files = model_files(variant)
+        with self._lock:
+            self._variant = variant
+            self.files = files
+            self._state.update(
+                downloaded_bytes=0,
+                total_bytes=sum(size for _, size in files),
+                percent=0.0,
+                files=[
+                    {"name": name, "downloaded": 0, "total": size, "done": False}
+                    for name, size in files
+                ],
+                error=None,
+                updated_at=_utc_now(),
+            )
+        self._refresh_idle_state()
+        return self.snapshot()
 
     def model_paths(self) -> tuple[Path, Path]:
         return tuple(self.model_dir / name for name, _ in self.files)  # type: ignore[return-value]
@@ -492,9 +563,11 @@ class Yue2Engine:
         engine_dir: Path | str | None = None,
         base_url: str | None = None,
         log_path: Path | None = None,
+        variant: str = DEFAULT_MODEL_VARIANT,
     ) -> None:
         self.model_dir = Path(model_dir).resolve()
         self.engine_dir = resolve_engine_dir(engine_dir)
+        self._variant = normalize_model_variant(variant)
         port = _default_port()
         configured_url = os.environ.get("KARAOKE_YUE2_ENGINE_URL", "").strip()
         self.base_url = (base_url or configured_url or f"http://127.0.0.1:{port}").rstrip("/")
@@ -515,8 +588,16 @@ class Yue2Engine:
     def installed(self) -> bool:
         return self.server_exe is not None
 
+    @property
+    def variant(self) -> str:
+        return self._variant
+
+    def set_variant(self, variant: str) -> None:
+        """切换主模型规格；下次启动引擎时使用新权重。"""
+        self._variant = normalize_model_variant(variant)
+
     def models_ready(self) -> bool:
-        for name, size in MODEL_FILES:
+        for name, size in model_files(self._variant):
             path = self.model_dir / name
             try:
                 if not path.is_file() or path.stat().st_size != size or not _is_gguf(path):
@@ -605,7 +686,7 @@ class Yue2Engine:
         exe = self.server_exe
         if exe is None:
             raise LocalEngineError("本地引擎运行库缺失")
-        model, vae = (self.model_dir / name for name, _ in MODEL_FILES)
+        model, vae = (self.model_dir / name for name, _ in model_files(self._variant))
         if str(self.model_dir).isascii():
             cwd = exe.parent
             model_arg, vae_arg = str(model), str(vae)
@@ -762,12 +843,30 @@ class Yue2Engine:
         matches = list(_BACKEND_LOG.finditer(tail))
         return matches[-1].group(1) if matches else None
 
+    def _variant_views(self) -> list[dict]:
+        """可供选择的规格及本地是否已下载，供设置界面展示。"""
+        return [
+            {
+                "id": key,
+                "label": variant.label,
+                "file_name": variant.file_name,
+                "size": variant.size,
+                "downloaded": _file_complete(
+                    self.model_dir / variant.file_name, variant.size
+                ),
+                "selected": key == self._variant,
+            }
+            for key, variant in MODEL_VARIANTS.items()
+        ]
+
     def snapshot(self, downloader: ModelDownloader | None = None) -> dict:
         running = self.is_available()
         return {
             "installed": self.installed,
             "running": running,
             "models_ready": self.models_ready(),
+            "variant": self._variant,
+            "variants": self._variant_views(),
             # 未运行时没有可信的“当前后端”，避免展示上一次进程的旧值
             "device": self.current_device() if running else None,
             "url": self.base_url,

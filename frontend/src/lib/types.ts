@@ -287,6 +287,8 @@ export interface ServiceSettings {
   alignment_model_size: AlignmentModelSize;
   vram_policy: VramPolicy;
   vram_idle_minutes: number;
+  /** 本地主模型规格：q5_k_m / q6_k / q8_0 */
+  local_model_variant: string;
   /** 后端无法收紧设置文件权限时的提示，正常为 null */
   security_warning?: string | null;
 }
@@ -301,6 +303,7 @@ export interface UpdateSettingsRequest {
   alignment_model_size?: AlignmentModelSize;
   vram_policy?: VramPolicy;
   vram_idle_minutes?: number;
+  local_model_variant?: string;
 }
 
 export interface LocalEngineDownloadFile {
@@ -349,10 +352,23 @@ export interface UsageStatsResponse {
   llm: LlmUsageStats;
 }
 
+export interface LocalModelVariantInfo {
+  id: string;
+  label: string;
+  file_name: string;
+  size: number;
+  downloaded: boolean;
+  selected: boolean;
+}
+
 export interface LocalEngineState {
   installed: boolean;
   running: boolean;
   models_ready: boolean;
+  /** 当前选中的主模型规格 */
+  variant: string;
+  /** 可选规格及各规格的下载状态 */
+  variants: LocalModelVariantInfo[];
   /** 引擎运行中实际使用的计算后端，如 CUDA0 / Vulkan0 / CPU；未运行时为 null */
   device?: string | null;
   url: string;

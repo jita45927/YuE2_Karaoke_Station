@@ -168,8 +168,11 @@ def create_app(
     local = local_engine or Yue2Engine(
         data_dir / "models" / "yue2",
         log_path=data_dir / "logs" / "yue2-engine.log",
+        variant=store.local_model_variant(),
     )
-    downloader = model_downloader or ModelDownloader(local.model_dir)
+    downloader = model_downloader or ModelDownloader(
+        local.model_dir, variant=store.local_model_variant()
+    )
     jobs = job_service or GenerationJobService(
         data_dir, store, runninghub_client, local_engine=local
     )
@@ -369,6 +372,7 @@ def create_app(
                 detail="本机显存低于 8 GB，无法使用常驻显存策略；请选择定时释放或生成后释放",
             )
         previous_model = store.alignment_model()
+        previous_variant = store.local_model_variant()
         try:
             updated = store.update(patch)
         except ValidationError as exc:
@@ -384,6 +388,14 @@ def create_app(
         if updated.alignment_model_size != previous_model:
             # 只在用户选中新模型后下载该模型，其余模型不预下载
             setup.prepare_model(updated.alignment_model_size)
+        if updated.local_model_variant != previous_variant:
+            # 旧引擎进程仍加载着旧权重：切规格后先停止，等新文件就绪再按新规格启动
+            switch_variant = getattr(local, "set_variant", None)
+            if switch_variant is not None:
+                switch_variant(updated.local_model_variant)
+            switch_download = getattr(downloader, "set_variant", None)
+            if switch_download is not None:
+                switch_download(updated.local_model_variant)
         if updated.generation_engine == "local":
             # 切换到本地引擎后自动准备模型；已就绪时立即返回。
             if local.installed:
@@ -392,6 +404,9 @@ def create_app(
         else:
             downloader.cancel()
             # 切回云端后不必再占着本地显存：空闲立即释放，生成中则等结束
+            jobs.request_local_engine_release()
+        if updated.local_model_variant != previous_variant:
+            # 必须放在 cancel_pending_release 之后：否则“取消待释放”会抵消本次释放请求
             jobs.request_local_engine_release()
         return updated
 
