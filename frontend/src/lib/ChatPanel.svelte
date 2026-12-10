@@ -92,6 +92,8 @@
   let batchSubmitting = false;
   let batchError = '';
   let cancellingBatchId = '';
+  // 批次面板默认展开，可收起为一行，避免长列表持续挤压对话区
+  let batchExpanded = true;
 
   // 距底部不足 48px 视为仍在跟随最新消息，否则保持用户当前滚动位置
   function handleMessageScroll(): void {
@@ -549,6 +551,7 @@
     const message = messages.find((item) => item.tools.some((tool) => tool.id === toolId));
     const tool = message?.tools.find((item) => item.id === toolId);
     if (!message || !tool?.proposal || tool.submitted || tool.superseded || tool.batched) return;
+    if (batchItems.length === 0) batchExpanded = true;
     batchItems = [
       ...batchItems,
       { toolId, messageId: message.id, proposal: tool.proposal },
@@ -897,7 +900,7 @@
                         disabled={tool.submitting || tool.superseded || tool.batched}
                         on:click={() => void submitProposal(tool.id)}
                       >
-                        {#if tool.submitting}提交中…{:else if tool.superseded}对话已更新{:else if tool.batched}已加入批次{:else}开始生成{/if}
+                        {#if tool.submitting}提交中…{:else if tool.superseded}对话已更新{:else}开始生成{/if}
                       </button>
                       <button
                         type="button"
@@ -941,41 +944,55 @@
   {#if batchItems.length > 0}
     <section class="batch-panel" aria-label="待生成批次">
       <header class="batch-head">
-        <strong>待生成批次 · {batchItems.length} 首</strong>
-        <span>按加入顺序串行生成；提交前不会创建任务</span>
-      </header>
-      <ul class="batch-list">
-        {#each batchItems as item (item.toolId)}
-          <li class="batch-item">
-            <div class="batch-item-main">
-              <strong>《{item.proposal.summary.title || '未命名'}》</strong>
-              <span>{item.proposal.summary.style || '未指定风格'}</span>
-              <span>{item.proposal.summary.lyrics_lines ?? 0} 行 · {item.proposal.summary.duration_seconds ?? '—'} 秒</span>
-            </div>
-            <button
-              type="button"
-              class="batch-remove"
-              aria-label={`从批次移除《${item.proposal.summary.title || '未命名'}》`}
-              disabled={batchSubmitting}
-              on:click={() => removeFromBatch(item.toolId)}
-            >×</button>
-          </li>
-        {/each}
-      </ul>
-      {#if batchError}
-        <p class="batch-error">{batchError}</p>
-      {/if}
-      <div class="batch-actions">
-        <button type="button" class="batch-clear" disabled={batchSubmitting} on:click={clearBatch}>清空</button>
         <button
           type="button"
-          class="proposal-submit"
-          disabled={batchSubmitting}
-          on:click={() => void submitBatch()}
+          class="batch-toggle"
+          aria-expanded={batchExpanded}
+          on:click={() => (batchExpanded = !batchExpanded)}
         >
-          {batchSubmitting ? '正在提交…' : `全部加入队列（${batchItems.length}）`}
+          <span class="batch-chevron">{batchExpanded ? '▾' : '▸'}</span>
+          <strong>待生成批次 · {batchItems.length} 首</strong>
         </button>
-      </div>
+        <span>{batchExpanded ? '按加入顺序串行生成；提交前不会创建任务' : '点击展开核对'}</span>
+      </header>
+      {#if batchExpanded}
+        <ul class="batch-list">
+          {#each batchItems as item (item.toolId)}
+            <li class="batch-item">
+              <div class="batch-item-main">
+                <div class="batch-item-title">
+                  <strong>《{item.proposal.summary.title || '未命名'}》</strong>
+                  <span>{item.proposal.summary.lyrics_lines ?? 0} 行 · {item.proposal.summary.duration_seconds ?? '—'} 秒</span>
+                </div>
+                <span class="batch-item-style" title={item.proposal.summary.style || '未指定风格'}>
+                  {item.proposal.summary.style || '未指定风格'}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="batch-remove"
+                aria-label={`从批次移除《${item.proposal.summary.title || '未命名'}》`}
+                disabled={batchSubmitting}
+                on:click={() => removeFromBatch(item.toolId)}
+              >×</button>
+            </li>
+          {/each}
+        </ul>
+        {#if batchError}
+          <p class="batch-error">{batchError}</p>
+        {/if}
+        <div class="batch-actions">
+          <button type="button" class="batch-clear" disabled={batchSubmitting} on:click={clearBatch}>清空</button>
+          <button
+            type="button"
+            class="proposal-submit"
+            disabled={batchSubmitting}
+            on:click={() => void submitBatch()}
+          >
+            {batchSubmitting ? '正在提交…' : `全部加入队列（${batchItems.length}）`}
+          </button>
+        </div>
+      {/if}
     </section>
   {/if}
 
@@ -1106,15 +1123,24 @@
   .proposal-batch:hover:not(:disabled) { border-color: rgba(214, 170, 80, .75); background: rgba(214, 170, 80, .15); }
   .proposal-batch:disabled { color: #74747c; border-color: rgba(255,255,255,.08); background: rgba(255,255,255,.02); cursor: default; }
   .proposal-error { margin: 7px 0 0; color: #c88d94; font-size: 10px; line-height: 1.5; }
-  .batch-panel { flex: 0 0 auto; margin-bottom: 8px; padding: 9px 11px; border: 1px solid rgba(214, 170, 80, .24); border-radius: 10px; background: rgba(214, 170, 80, .04); }
+  .batch-panel { flex: 0 0 auto; min-height: 0; margin-bottom: 8px; padding: 9px 11px; border: 1px solid rgba(214, 170, 80, .24); border-radius: 10px; background: rgba(214, 170, 80, .04); }
+  .batch-progress { max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
   .batch-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 10px; margin-bottom: 7px; }
+  .batch-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+  .batch-chevron { width: 8px; color: #8d8164; font-size: 9px; }
   .batch-head strong { color: #d9c48b; font-size: 10px; font-weight: 600; }
   .batch-head span { color: #77776a; font-size: 9px; }
   .batch-list, .batch-progress-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  .batch-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 7px; border-radius: 7px; background: rgba(255,255,255,.025); }
-  .batch-item-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; min-width: 0; }
-  .batch-item-main strong { color: #cfcbbf; font-size: 10px; font-weight: 500; }
-  .batch-item-main span { color: #85857a; font-size: 9px; overflow-wrap: anywhere; }
+  .batch-list { max-height: 190px; overflow-y: auto; overscroll-behavior: contain; }
+  .batch-list::-webkit-scrollbar, .batch-progress::-webkit-scrollbar { width: 6px; }
+  .batch-list::-webkit-scrollbar-thumb, .batch-progress::-webkit-scrollbar-thumb { border-radius: 3px; background: rgba(214, 170, 80, .25); }
+  .batch-list::-webkit-scrollbar-track, .batch-progress::-webkit-scrollbar-track { background: transparent; }
+  .batch-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 7px; background: rgba(255,255,255,.025); }
+  .batch-item-main { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+  .batch-item-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
+  .batch-item-title strong { color: #cfcbbf; font-size: 10px; font-weight: 500; }
+  .batch-item-title span { color: #85857a; font-size: 9px; white-space: nowrap; }
+  .batch-item-style { overflow: hidden; color: #77776a; font-size: 9px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
   .batch-remove { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; color: #8d8164; background: transparent; font-size: 13px; line-height: 1; cursor: pointer; }
   .batch-remove:hover:not(:disabled) { color: #e8d49a; background: rgba(255,255,255,.06); }
   .batch-remove:disabled { opacity: .4; cursor: default; }
