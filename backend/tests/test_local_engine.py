@@ -97,6 +97,15 @@ class EngineLaunchArgsTests(unittest.TestCase):
         self.assertEqual(args[2], "YuE2-3B-Q8_0.gguf")
         self.assertEqual(args[4], "YuE2-Vae-F32.gguf")
 
+    def test_context_leaves_room_for_full_cot_and_300s_budget(self) -> None:
+        """完整 CoT 评分(最多 4096) + 300 秒预算(9000) + 提示前缀必须放得下。"""
+        model_dir = Path(self._temporary.name) / "models"
+        model_dir.mkdir()
+        args, _ = self._engine(model_dir)._engine_args()
+        index = args.index("--max-seq")
+        max_seq = int(args[index + 1])
+        self.assertGreaterEqual(max_seq, 4096 + 9000 + 1024)
+
 
 class ModelDownloaderStateTests(unittest.TestCase):
     def _write_model(self, directory: Path, name: str, size: int) -> None:

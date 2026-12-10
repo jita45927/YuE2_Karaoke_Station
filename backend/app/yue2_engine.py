@@ -36,6 +36,9 @@ QUERY_TIMEOUT = 15
 RESULT_TIMEOUT = 180
 MAX_RESULT_BYTES = 256 * 1024 * 1024
 START_TIMEOUT = 240
+# 上下文需同时容纳完整 CoT 评分（评分阶段最多 4096 token）、300 秒生成预算（约 9000）
+# 和提示前缀。12288 在评分偏长时会触发 AR FATAL 上下文溢出，因此留足余量。
+MAX_SEQ_TOKENS = 16384
 DOWNLOAD_CHUNK = 1024 * 1024
 DOWNLOAD_TIMEOUT = 60
 HF_REPO = "Serveurperso/YuE2-GGUF"
@@ -620,7 +623,7 @@ class Yue2Engine:
             "--port",
             str(self.port),
             "--max-seq",
-            "12288",
+            str(MAX_SEQ_TOKENS),
         ]
         return args, cwd
 

@@ -19,7 +19,8 @@ from app.lrc import parse_lrc, serialize_lrc
 from app.models import CreateGenerationJobRequest, GenerationJob, Song
 from app.runninghub_client import RunningHubError
 from app.assistant_tool_schemas import TOOL_NAMES, TOOL_SCHEMAS
-from app.assistant_guards import validate_generation_contract
+from app.assistant_guards import context_budget_issue, validate_generation_contract
+from app.yue2_engine import MAX_SEQ_TOKENS
 
 
 def _extend_cancel_schema() -> None:
@@ -905,6 +906,41 @@ def _proposal_request_id(ctx: ToolContext) -> str:
     return f"{base}-{call_id[:48]}"
 
 
+def _local_generation_enabled(ctx: ToolContext) -> bool:
+    """当前是否使用本地引擎；未知设置或测试替身按非本地处理。"""
+    jobs = getattr(ctx, "jobs", None)
+    settings = getattr(jobs, "settings", None)
+    getter = getattr(settings, "generation_engine", None)
+    if not callable(getter):
+        return False
+    try:
+        return str(getter()).lower() == "local"
+    except Exception:
+        return False
+
+
+def _assert_context_budget(
+    ctx: ToolContext,
+    *,
+    style: str,
+    lyrics: str,
+    cot: str,
+    duration_seconds: float,
+) -> None:
+    """本地引擎出提案前自审上下文预算；装不下时让助手压缩歌词后重试。"""
+    if not _local_generation_enabled(ctx):
+        return
+    issue = context_budget_issue(
+        style=style,
+        lyrics=lyrics,
+        cot=cot,
+        duration_seconds=duration_seconds,
+        max_seq_tokens=MAX_SEQ_TOKENS,
+    )
+    if issue:
+        raise ToolError(issue, code="context_budget", retryable=True)
+
+
 def _build_generation_payload(
     args: dict, ctx: ToolContext
 ) -> tuple[CreateGenerationJobRequest, dict]:
@@ -951,6 +987,16 @@ def _build_generation_payload(
         )
     if warnings:
         audit["warnings"] = warnings
+
+    # 本地引擎上下文自审：歌词 + CoT 评分 + 生成预算放不下时，
+    # 不展示生成按钮，先让助手自行压缩歌词并重新调用工具。
+    _assert_context_budget(
+        ctx,
+        style=str(payload.get("style") or ""),
+        lyrics=str(payload.get("lyrics") or ""),
+        cot=str(payload.get("cot") or "full"),
+        duration_seconds=float(payload.get("duration_seconds") or 0),
+    )
 
     payload.setdefault("request_id", _proposal_request_id(ctx))
     try:
@@ -1373,6 +1419,13 @@ def _regenerate(args: dict, ctx: ToolContext) -> dict:
     lyrics_lines = sum(
         1 for line in lyrics_for_summary.splitlines()
         if line.strip() and not line.strip().startswith("[")
+    )
+    _assert_context_budget(
+        ctx,
+        style=source_style,
+        lyrics=lyrics_for_summary,
+        cot=str(source_job.request.cot) if source_job is not None else "full",
+        duration_seconds=float(overrides.get("duration_seconds") or 0),
     )
     params = dict(overrides)
     # 保留 lyrics_from_song 作为提案来源标记；点击提交时会剥离，不再重新自审。

@@ -4,11 +4,60 @@ from __future__ import annotations
 import unittest
 
 from app.assistant_guards import (
+    context_budget_issue,
     extract_user_constraints,
     style_dimensions,
     validate_generation_contract,
 )
 from app.assistant_model_profiles import detect_profile
+
+
+class ContextBudgetTests(unittest.TestCase):
+    def test_typical_300s_lyrics_fit_extended_context(self):
+        lyrics = "\n".join(f"浴衣の袖が風に揺れて {index}" for index in range(40))
+        issue = context_budget_issue(
+            style="Japanese male rock ballad, 78 BPM, gritty male vocal, piano, strings",
+            lyrics=lyrics,
+            cot="full",
+            duration_seconds=300,
+            max_seq_tokens=16384,
+        )
+        self.assertIsNone(issue)
+
+    def test_extremely_long_lyrics_are_rejected_with_shrink_hint(self):
+        lyrics = "\n".join("这是一行很长的中文歌词用来占满上下文预算" for _ in range(320))
+        issue = context_budget_issue(
+            style="Chinese pop, female vocal, 90 BPM, warm piano",
+            lyrics=lyrics,
+            cot="full",
+            duration_seconds=300,
+            max_seq_tokens=16384,
+        )
+        self.assertIsNotNone(issue)
+        self.assertIn("压缩", issue)
+        self.assertIn("16384", issue)
+
+    def test_cot_off_frees_context_for_long_lyrics(self):
+        lyrics = "\n".join("这是一行很长的中文歌词用来占满上下文预算" for _ in range(320))
+        issue = context_budget_issue(
+            style="Chinese pop, female vocal, 90 BPM, warm piano",
+            lyrics=lyrics,
+            cot="off",
+            duration_seconds=300,
+            max_seq_tokens=16384,
+        )
+        self.assertIsNone(issue)
+
+    def test_short_duration_frees_context(self):
+        lyrics = "\n".join("这是一行很长的中文歌词用来占满上下文预算" for _ in range(320))
+        issue = context_budget_issue(
+            style="Chinese pop, female vocal, 90 BPM, warm piano",
+            lyrics=lyrics,
+            cot="full",
+            duration_seconds=45,
+            max_seq_tokens=16384,
+        )
+        self.assertIsNone(issue)
 
 
 class GuardTests(unittest.TestCase):

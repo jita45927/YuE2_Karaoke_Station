@@ -189,3 +189,79 @@ def validate_generation_contract(
             issues.append(f"用户明确要求「{label}」，但 style 未包含对应曲风标签")
 
     return issues, warnings
+
+
+# ── 本地引擎上下文预算自审 ────────────────────────────────────────────
+# yue-server 的生成预算约 30 token/秒；完整 CoT 评分阶段最多再占 4096 token。
+# 与 yue2_engine.MAX_SEQ_TOKENS 一起决定歌词最多能写多长。
+GENERATION_TOKENS_PER_SECOND = 30
+FULL_COT_SCORE_TOKENS = 4096
+PROMPT_OVERHEAD_TOKENS = 256
+CONTEXT_SAFETY_TOKENS = 256
+_CJK_CHAR = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+
+def _estimate_tokens(text: str) -> int:
+    """保守估算 token：CJK 按 1 字 1 token，其他字符按 3 字符 1 token。"""
+    cjk = len(_CJK_CHAR.findall(text))
+    other = len(text) - cjk
+    return cjk + (other + 2) // 3
+
+
+def context_budget_issue(
+    *,
+    style: str,
+    lyrics: str,
+    cot: str,
+    duration_seconds: float,
+    max_seq_tokens: int,
+) -> str | None:
+    """检查歌词与参数组合是否会超出本地引擎上下文；会超出时返回自审提示。
+
+    返回提示时调用方应让助手自行压缩歌词后重试，而不是把提案和生成按钮展示给用户。
+    """
+    duration = max(0.0, float(duration_seconds or 0))
+    generation_budget = int(round(duration * GENERATION_TOKENS_PER_SECOND))
+    # cot=off 不跑 CoT 评分；full/melody 保守按完整评分预算计算
+    score_budget = (
+        0 if str(cot or "").lower() == "off" else FULL_COT_SCORE_TOKENS
+    )
+    style_text = str(style or "")
+    lyrics_text = str(lyrics or "")
+    prompt_tokens = (
+        PROMPT_OVERHEAD_TOKENS
+        + _estimate_tokens(style_text)
+        + _estimate_tokens(lyrics_text)
+    )
+    total = prompt_tokens + score_budget + generation_budget + CONTEXT_SAFETY_TOKENS
+    if total <= max_seq_tokens:
+        return None
+
+    allowed_prompt = (
+        max_seq_tokens - score_budget - generation_budget - CONTEXT_SAFETY_TOKENS
+    )
+    allowed_lyrics = max(
+        0, allowed_prompt - PROMPT_OVERHEAD_TOKENS - _estimate_tokens(style_text)
+    )
+    lyrics_tokens = _estimate_tokens(lyrics_text)
+    body_lines = [
+        line
+        for line in lyrics_text.splitlines()
+        if line.strip() and not line.strip().startswith("[")
+    ]
+    if lyrics_tokens > 0 and body_lines:
+        ratio = min(1.0, allowed_lyrics / lyrics_tokens)
+        target_lines = max(2, int(len(body_lines) * ratio) - 1)
+        target = f"正文歌词压缩到约 {target_lines} 行以内（当前 {len(body_lines)} 行）"
+    else:
+        target = f"正文歌词压缩到约 {allowed_lyrics} 个字符以内"
+    return (
+        f"歌词与参数会超出本地引擎上下文（预计 {total}/{max_seq_tokens} token）："
+        f"{duration:.0f} 秒生成预算约 {generation_budget} token"
+        f"，完整 CoT 评分最多 {score_budget} token。"
+        f"请自行压缩歌词，{target}，保留 [Verse]/[Chorus] 等段落标记；"
+        "也可以把 cot 改为 off。压缩后立即重新调用工具，"
+        "并确保回复中展示的歌词与工具参数一致；"
+        "不要向用户索要歌词，也不要在回复中继续展示超长版本。"
+    )
+

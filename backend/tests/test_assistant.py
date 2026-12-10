@@ -220,6 +220,86 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(stats["llm"]["completion_tokens"], 5)
         self.assertEqual(stats["llm"]["total_tokens"], 35)
 
+    def test_local_context_overflow_makes_assistant_shorten_lyrics_before_proposal(self):
+        self.settings.update(SettingsUpdate(generation_engine="local"))
+        long_lyrics = "[Verse]\n" + "\n".join(
+            "这是一行很长的中文歌词用来占满上下文预算" for _ in range(320)
+        )
+        short_lyrics = "[Verse]\n风吹过旧街\n灯还亮着\n[Chorus]\n别回头\n继续走"
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "上下文自审",
+                            "style": "Chinese pop, female vocal, 90 BPM, warm piano",
+                            "lyrics": long_lyrics,
+                            "cot": "full",
+                        },
+                        "call-context-long",
+                    )
+                ],
+            },
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "上下文自审",
+                            "style": "Chinese pop, female vocal, 90 BPM, warm piano",
+                            "lyrics": short_lyrics,
+                            "cot": "full",
+                        },
+                        "call-context-short",
+                    )
+                ],
+            },
+        ]
+
+        _, events = self.chat("开始生成一首中文流行歌")
+
+        errors = [event for event in events if event["type"] == "tool.error"]
+        self.assertEqual(errors, [])
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["params"]["lyrics"], short_lyrics)
+        self.assertEqual(self.jobs.list(), [])
+
+    def test_context_self_review_error_surfaces_after_retry_still_too_long(self):
+        self.settings.update(SettingsUpdate(generation_engine="local"))
+        long_lyrics = "[Verse]\n" + "\n".join(
+            "这是一行很长的中文歌词用来占满上下文预算" for _ in range(320)
+        )
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "上下文自审失败",
+                            "style": "Chinese pop, female vocal, 90 BPM, warm piano",
+                            "lyrics": long_lyrics,
+                            "cot": "full",
+                        },
+                        f"call-context-{index}",
+                    )
+                ],
+            }
+            for index in range(2)
+        ]
+
+        _, events = self.chat("开始生成一首中文流行歌")
+
+        errors = [event for event in events if event["type"] == "tool.error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("压缩", errors[0]["error"])
+        self.assertEqual(self._proposals(events), [])
+        self.assertEqual(self.jobs.list(), [])
+
     @staticmethod
     def _proposals(events):
         """收集一轮对话里所有 tool.complete 携带的生成提案（去重前的原始提案）。"""

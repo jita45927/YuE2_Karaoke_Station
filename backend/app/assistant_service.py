@@ -1258,29 +1258,39 @@ class AssistantService:
                         )
                     else:
                         error = str(result.get("error") or "工具执行失败")
-                        tool_errors.append(error)
-                        if (
+                        retryable_generation_error = (
                             result.get("retryable")
                             and name in {"generate_music", "regenerate_song"}
-                        ):
+                        )
+                        # 上下文自审失败且还会自动重试时，不把中间错误卡展示给用户；
+                        # 只有重试后仍失败才按普通工具错误呈现。
+                        silent_self_review = (
+                            result.get("code") == "context_budget"
+                            and retryable_generation_error
+                            and not generation_retry_nudged
+                        )
+                        if not silent_self_review:
+                            tool_errors.append(error)
+                        if retryable_generation_error:
                             retryable_tool_error = {"name": name, "error": error}
-                        yield {
-                            "type": "tool.error",
-                            "tool_call_id": call_id,
-                            "tool": name,
-                            "error": error,
-                            "output": result,
-                        }
-                        tool_records.append(
-                            {
+                        if not silent_self_review:
+                            yield {
+                                "type": "tool.error",
                                 "tool_call_id": call_id,
                                 "tool": name,
-                                "status": "error",
-                                "detail": error,
-                                "job_id": None,
-                                "state": result.get("state"),
+                                "error": error,
+                                "output": result,
                             }
-                        )
+                            tool_records.append(
+                                {
+                                    "tool_call_id": call_id,
+                                    "tool": name,
+                                    "status": "error",
+                                    "detail": error,
+                                    "job_id": None,
+                                    "state": result.get("state"),
+                                }
+                            )
                     _record_submission(name, ok, result)
                     messages.append(
                         {
