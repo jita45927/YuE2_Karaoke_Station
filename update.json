@@ -1,6 +1,15 @@
 {
-  "version": "1.0.0-dev.10",
-  "released_at": "",
-  "notes": "",
-  "installers": {}
+  "version": "1.0.0-dev.18",
+  "released_at": "2026-12-12T17:44:34Z",
+  "notes": "自动更新、本地模型规格切换、助手下一步建议与资源状态条",
+  "installers": {
+    "win32-x64": {
+      "name": "YuE2-Karaoke-Station-1.0.0-dev.18-setup.exe",
+      "urls": [
+        "https://github.com/jita45927/YuE2_Karaoke_Station/releases/download/v1.0.0-dev.18/YuE2-Karaoke-Station-1.0.0-dev.18-setup.exe"
+      ],
+      "sha256": "3260d8b2642c745a9a19608dc4aa5a9784057b726d9695c9d4dafe55f6c0b1e7",
+      "size": 672765419
+    }
+  }
 }
