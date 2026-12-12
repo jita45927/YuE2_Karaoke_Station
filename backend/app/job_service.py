@@ -290,7 +290,14 @@ class GenerationJobService:
     def _job_provider(self) -> str:
         return "local" if self.settings.generation_engine() == "local" else "runninghub"
 
-    def _new_job(self, body: CreateGenerationJobRequest) -> GenerationJob:
+    def _new_job(
+        self,
+        body: CreateGenerationJobRequest,
+        *,
+        batch_id: str | None = None,
+        batch_index: int | None = None,
+        batch_size: int | None = None,
+    ) -> GenerationJob:
         now = utc_now()
         request = GenerationRequest.model_validate(body.model_dump(exclude={"request_id"}))
         return GenerationJob(
@@ -300,12 +307,22 @@ class GenerationJobService:
             status="queued",
             request_id=body.request_id,
             request=request,
+            batch_id=batch_id,
+            batch_index=batch_index,
+            batch_size=batch_size,
             status_message="等待生成",
             created_at=now,
             updated_at=now,
         )
 
-    def create(self, body: CreateGenerationJobRequest) -> GenerationJob:
+    def create(
+        self,
+        body: CreateGenerationJobRequest,
+        *,
+        batch_id: str | None = None,
+        batch_index: int | None = None,
+        batch_size: int | None = None,
+    ) -> GenerationJob:
         with self._condition:
             if body.request_id:
                 existing = next(
@@ -313,7 +330,12 @@ class GenerationJobService:
                 )
                 if existing is not None:
                     return existing.model_copy(deep=True)
-            job = self._new_job(body)
+            job = self._new_job(
+                body,
+                batch_id=batch_id,
+                batch_index=batch_index,
+                batch_size=batch_size,
+            )
             if job.provider == "local" and not self.local_engine.models_ready():
                 raise JobConflictError(
                     "本地生成模型尚未下载完成，请先在应用设置中等待模型下载"
@@ -332,7 +354,15 @@ class GenerationJobService:
             self._condition.notify_all()
             return job.model_copy(deep=True)
 
-    def regenerate(self, song_id: str, overrides: dict | None = None) -> GenerationJob:
+    def regenerate(
+        self,
+        song_id: str,
+        overrides: dict | None = None,
+        *,
+        batch_id: str | None = None,
+        batch_index: int | None = None,
+        batch_size: int | None = None,
+    ) -> GenerationJob:
         """沿用该歌曲最近一次任务的参数，换新种子重新登记，并给歌名追加版本编号。
 
         overrides 用于覆盖本轮已确认的歌词/风格/时长等参数；歌名、种子和请求号始终由系统生成。
@@ -367,7 +397,12 @@ class GenerationJobService:
                 seed=seed,
                 lm_seed=lm_seed,
             )
-            return self.create(body)
+            return self.create(
+                body,
+                batch_id=batch_id,
+                batch_index=batch_index,
+                batch_size=batch_size,
+            )
 
     def set_on_audio_ready(self, callback: Callable[[str], None] | None) -> None:
         self._on_audio_ready = callback
@@ -383,6 +418,27 @@ class GenerationJobService:
         with self._lock:
             jobs = sorted(self._jobs.values(), key=lambda job: job.created_at, reverse=True)
             return [job.model_copy(deep=True) for job in jobs]
+
+    def list_batch(self, batch_id: str) -> list[GenerationJob]:
+        """返回同一批次的任务，按 batch_index 升序（同一时刻只会有 1 个任务执行）。"""
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.batch_id == batch_id]
+            jobs.sort(key=lambda job: (job.batch_index if job.batch_index is not None else 0))
+            return [job.model_copy(deep=True) for job in jobs]
+
+    def cancel_pending_batch(self, batch_id: str) -> list[GenerationJob]:
+        """只取消该批次仍在排队的任务；运行中/已结束的任务保持不变。"""
+        with self._condition:
+            queued = [
+                job
+                for job in self._jobs.values()
+                if job.batch_id == batch_id and job.status == "queued"
+            ]
+            for job in queued:
+                self._set_status(
+                    job.id, expected="queued", status="cancelled", status_message="已取消排队"
+                )
+            return self.list_batch(batch_id)
 
     def _gpu_probe_info(self) -> GpuProbe | None:
         """返回硬件门槛探测结果；测试替身引擎默认不启用。"""
@@ -677,7 +733,14 @@ class GenerationJobService:
             candidates = active or [job for job in jobs if job.status == "queued"]
             if not candidates:
                 return None
-            return min(candidates, key=lambda job: job.created_at).model_copy(deep=True)
+            return min(
+                candidates,
+                key=lambda job: (
+                    job.created_at,
+                    job.batch_index if job.batch_index is not None else 0,
+                    job.id,
+                ),
+            ).model_copy(deep=True)
 
     def _running_timeout(self, job: GenerationJob) -> float:
         """running 状态允许的最长无进度时长（秒）。"""

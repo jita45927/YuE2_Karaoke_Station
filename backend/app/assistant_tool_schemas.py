@@ -4,31 +4,27 @@ _GENERATION_PROPERTIES = {
     "title": {"type": "string", "description": "简短歌名"},
     "style": {
         "type": "string",
-        "description": "英文风格标签：曲风、配器、人声、语言、情绪、BPM 与制作质感",
+        "description": "英文风格：曲风、配器、人声、语言、BPM",
     },
     "lyrics": {
         "type": "string",
-        "description": "完整中文歌词，分行并带 [Verse]/[Chorus] 等段落标记；纯器乐留空",
+        "description": "完整歌词，带 [Verse]/[Chorus] 等段落标记；纯器乐只写段落标记",
     },
     "duration_seconds": {
         "type": "number",
         "minimum": 15,
         "maximum": 300,
-        "description": "固定填 300（5 分钟上限）；系统会强制使用 300，唱到词尾会自然收尾",
+        "description": "固定填 300（5 分钟上限）",
     },
     "cot": {"type": "string", "enum": ["full", "melody", "off"]},
     "steps": {"type": "integer", "minimum": 4, "maximum": 64},
     "cfg": {"type": "number", "minimum": 1.0, "maximum": 5.0},
     "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
-    "abc": {"type": "string", "description": "可选 ABC 乐谱；通常留空由云端规划"},
+    "abc": {"type": "string", "description": "可选 ABC 乐谱，通常留空"},
     "lm_seed": {"type": ["integer", "null"], "minimum": 0, "maximum": 2147483647},
     "lyrics_from_song": {
         "type": "string",
-        "description": (
-            "可选：当用户要求“用曲库里某首歌（尤其是手动改过 LRC 的版本）的歌词来生成”时，"
-            "填歌名或歌曲 ID。系统会读取该歌当前最新的 LRC、去掉时间戳，强制校验 lyrics 正文与之一致；"
-            "不一致会自动改用 LRC 里的最新歌词，避免用过时或未修改的歌词生成。"
-        ),
+        "description": "可选：沿用曲库某首歌最新 LRC 的歌词，填歌名或歌曲 ID",
     },
 }
 
@@ -38,12 +34,8 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "generate_music",
             "description": (
-                "准备一次当前生成引擎的音乐生成提案并展示「开始生成」按钮；本工具不会真正登记、"
-                "不会扣费，只有用户点击按钮后才会提交。只要你判断生成条件已齐备、用户也表达了生成意图"
-                "（如要一首歌、来一版、按这个方案生成等），就调用；不需要特定确认口令，"
-                "展示提案本身就是向用户确认。讨论方案、询问方法或明确否定生成时不要调用。"
-                "用户只要求写歌词、起歌名或押韵时，先给出歌词草稿；参数齐备时可在同一轮调用本工具展示提案按钮（不会提交）。"
-                "曲库里已有歌曲要重做时改用 regenerate_song，不要用本工具重复同名歌名。"
+                "准备生成提案并展示「开始生成」按钮；不提交、不扣费。"
+                "用户有明确生成意图且参数齐备时调用；已有歌曲重做用 regenerate_song。"
             ),
             "parameters": {
                 "type": "object",
@@ -57,12 +49,12 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_status",
-            "description": "读取真实生成任务状态；可按任务 ID 或歌名查询。回答进度、失败原因前必须先调用，并依据 diagnosis 说明失败环节与应对策略。",
+            "description": "查询真实任务状态；回答进度或失败原因前先调用。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "job_id": {"type": "string", "description": "可选任务 ID"},
-                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首；留空则返回最近任务"},
+                    "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首；留空返回最近任务"},
                 },
                 "additionalProperties": False,
             },
@@ -72,7 +64,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "cancel_generation",
-            "description": "取消指定或当前正在排队的生成任务（云端或本机），结果以真实任务状态为准。",
+            "description": "取消指定或当前排队的生成任务，结果以真实状态为准。",
             "parameters": {
                 "type": "object",
                 "properties": {"job_id": {"type": "string", "description": "可选任务 ID"}},
@@ -84,7 +76,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "play_song",
-            "description": "发送播放事件；song 可为歌名、歌曲 ID 或第 N 首，留空播放最新可播放歌曲。",
+            "description": "发送播放事件；song 可为歌名、歌曲 ID 或第 N 首，留空播放最新歌曲。",
             "parameters": {
                 "type": "object",
                 "properties": {"song": {"type": "string"}},
@@ -104,8 +96,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_song_info",
-            "description": "读取曲库真实歌名、状态、时长与歌词状态，不得猜测。",
-            "parameters": {
+            "description": "读取曲库真实歌名、状态、时长与歌词状态，不得猜测。",            "parameters": {
                 "type": "object",
                 "properties": {"song": {"type": "string", "description": "留空则返回曲库摘要"}},
                 "additionalProperties": False,
@@ -117,13 +108,9 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "regenerate_song",
             "description": (
-                "为曲库里已有的一首歌准备重做提案（不提交、不扣费）：默认沿用该歌曲最近一次任务的参数，换新种子，"
-                "由用户点击「开始生成」按钮后才真正提交当前选择的生成引擎。"
-                "系统会自动把新版本命名为“原名 (编号)”，旧歌曲保持不变，绝不覆盖原名。"
-                "如果本轮已经和用户确认过修改后的歌词、风格或时长，必须把确认值通过 lyrics/style/duration_seconds 传入，"
-                "不能只传 song 让系统沿用旧参数。"
-                "用户说重新生成/重跑/再出一版/再来一版某首已有歌曲时调用；song 可为歌名、歌曲 ID 或第 N 首。"
-                "只是讨论、修改歌词或对齐歌词时不要调用。"
+                "为已有歌曲准备重做提案；不提交、不扣费。默认沿用最近参数并换种子，"
+                "新版本命名为“原名 (编号)”，不覆盖旧歌。用户要求重做/再出一版时调用；"
+                "本轮已确认的新歌词或风格必须通过参数传入。"
             ),
             "parameters": {
                 "type": "object",
@@ -131,11 +118,11 @@ TOOL_SCHEMAS = [
                     "song": {"type": "string", "description": "歌名、歌曲 ID 或第 N 首"},
                     "lyrics": {
                         "type": "string",
-                        "description": "本轮确认的新歌词（含 [Verse]/[Chorus] 等段落标记）；未修改时不要传",
+                        "description": "本轮确认的新歌词；未修改时不要传",
                     },
                     "style": {
                         "type": "string",
-                        "description": "本轮确认的新英文风格（含 BPM）；未修改时不要传",
+                        "description": "本轮确认的新英文风格；未修改时不要传",
                     },
                     "duration_seconds": {
                         "type": "number",
@@ -145,10 +132,7 @@ TOOL_SCHEMAS = [
                     },
                     "lyrics_from_song": {
                         "type": "string",
-                        "description": (
-                            "可选：要沿用另一首歌当前最新 LRC 的歌词重做时，填歌名或歌曲 ID。"
-                            "系统读取该歌 LRC 去掉时间戳，强制校验 lyrics 正文一致，不一致自动改用最新 LRC 歌词。"
-                        ),
+                        "description": "可选：沿用另一首歌最新 LRC 的歌词重做，填歌名或 ID",
                     },
                 },
                 "required": ["song"],
@@ -160,11 +144,7 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "retry_lyrics_alignment",
-            "description": (
-                "重新计算指定歌曲的歌词时间轴（本地对齐，不提交生成任务、不产生费用）。"
-                "用户说重新计算/重新对齐某首歌的歌词、歌词对齐失败要重试、对不太准要重跑时调用。"
-                "song 可为歌名、歌曲 ID 或第 N 首，不能猜测。"
-            ),
+            "description": "重跑指定歌曲的本地歌词对齐；不提交生成任务、不产生费用。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -180,10 +160,8 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_song_lrc",
             "description": (
-                "读取指定歌曲的歌词文本与歌词状态。source=current（默认）返回当前显示的 LRC（.lrc，带时间戳）；"
-                "source=original 返回生成时提交的原始歌词（lyrics.txt，只有正文、无时间戳）。"
-                "用户要求查看、修改、修正歌词时间轴，或询问歌词为何是估算时先用 current；"
-                "用户说“原歌词/原始歌词/旧歌词”时用 original。"
+                "读取歌曲歌词：current=当前 LRC（带时间戳，默认），original=生成时原始歌词。"
+                "修改时间轴前先用 current。"
             ),
             "parameters": {
                 "type": "object",
@@ -205,9 +183,8 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "update_song_lrc",
             "description": (
-                "用新的完整 LRC 文本覆盖指定歌曲的歌词文件（本地保存，不提交生成任务、不产生费用）。"
-                "用户明确要求修改/修正 LRC、删除【估算】标记或调整时间轴时调用；"
-                "必须先 get_song_lrc 读取原文，只改用户要求的部分，不要捏造未提供的时间戳。"
+                "用完整 LRC 覆盖歌曲歌词；本地保存，不生成、不扣费。"
+                "先 get_song_lrc 读原文，只改用户要求的部分，不捏造时间戳。"
             ),
             "parameters": {
                 "type": "object",

@@ -31,6 +31,17 @@ class AssistantProposalRequest(BaseModel):
     tool_call_id: str | None = None
 
 
+class BatchProposalItem(BaseModel):
+    proposal: dict
+    conversation_id: str | None = None
+    tool_call_id: str | None = None
+
+
+class AssistantBatchRequest(BaseModel):
+    batch_id: str | None = None
+    items: list[BatchProposalItem]
+
+
 from app.aligner_bridge import cuda_available
 from app.gpu import probe_gpu
 from app.alignment_service import LyricsAlignmentService
@@ -57,6 +68,7 @@ from app.models import (
 )
 from app.runninghub_client import RunningHubClient, RunningHubError
 from app.settings_store import ServiceSettings, SettingsStore, SettingsUpdate
+from app.system_monitor import system_stats
 from app.usage_store import UsageStore
 from app.yue2_engine import ModelDownloader, Yue2Engine
 
@@ -156,8 +168,11 @@ def create_app(
     local = local_engine or Yue2Engine(
         data_dir / "models" / "yue2",
         log_path=data_dir / "logs" / "yue2-engine.log",
+        variant=store.local_model_variant(),
     )
-    downloader = model_downloader or ModelDownloader(local.model_dir)
+    downloader = model_downloader or ModelDownloader(
+        local.model_dir, variant=store.local_model_variant()
+    )
     jobs = job_service or GenerationJobService(
         data_dir, store, runninghub_client, local_engine=local
     )
@@ -295,6 +310,10 @@ def create_app(
             nonce=os.getenv("KARAOKE_HEALTH_NONCE", "").strip(),
         )
 
+    @application.get("/api/system/stats")
+    def get_system_stats() -> dict:
+        return system_stats()
+
     @application.get("/api/alignment/setup")
     def get_alignment_setup() -> dict:
         return setup.snapshot()
@@ -353,6 +372,7 @@ def create_app(
                 detail="本机显存低于 8 GB，无法使用常驻显存策略；请选择定时释放或生成后释放",
             )
         previous_model = store.alignment_model()
+        previous_variant = store.local_model_variant()
         try:
             updated = store.update(patch)
         except ValidationError as exc:
@@ -368,6 +388,14 @@ def create_app(
         if updated.alignment_model_size != previous_model:
             # 只在用户选中新模型后下载该模型，其余模型不预下载
             setup.prepare_model(updated.alignment_model_size)
+        if updated.local_model_variant != previous_variant:
+            # 旧引擎进程仍加载着旧权重：切规格后先停止，等新文件就绪再按新规格启动
+            switch_variant = getattr(local, "set_variant", None)
+            if switch_variant is not None:
+                switch_variant(updated.local_model_variant)
+            switch_download = getattr(downloader, "set_variant", None)
+            if switch_download is not None:
+                switch_download(updated.local_model_variant)
         if updated.generation_engine == "local":
             # 切换到本地引擎后自动准备模型；已就绪时立即返回。
             if local.installed:
@@ -376,6 +404,9 @@ def create_app(
         else:
             downloader.cancel()
             # 切回云端后不必再占着本地显存：空闲立即释放，生成中则等结束
+            jobs.request_local_engine_release()
+        if updated.local_model_variant != previous_variant:
+            # 必须放在 cancel_pending_release 之后：否则“取消待释放”会抵消本次释放请求
             jobs.request_local_engine_release()
         return updated
 
@@ -707,6 +738,20 @@ def create_app(
             raise HTTPException(status_code=404, detail="会话不存在")
         return conversation
 
+    @application.get("/api/assistant/conversations/{conversation_id}/memory")
+    def get_assistant_memory(conversation_id: str) -> dict:
+        try:
+            return assistant.conversations.get_memory(conversation_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="会话不存在") from exc
+
+    @application.delete("/api/assistant/conversations/{conversation_id}/memory")
+    def clear_assistant_memory(conversation_id: str) -> dict:
+        ok = assistant.conversations.clear_memory(conversation_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"ok": True, "conversation_id": conversation_id}
+
     @application.delete("/api/assistant/conversations/{conversation_id}")
     def delete_assistant_conversation(conversation_id: str) -> dict:
         ok = assistant.conversations.delete(conversation_id)
@@ -764,6 +809,35 @@ def create_app(
             raise HTTPException(
                 status_code=404, detail="源歌曲没有可重用的生成记录，无法重新生成"
             ) from exc
+
+    @application.post("/api/generation/batches")
+    def submit_generation_batch(body: AssistantBatchRequest) -> dict:
+        """批量登记生成任务：先校验全部提案，任一不合法则不创建任何任务。"""
+        try:
+            batch_id, results = assistant.submit_generation_batch(
+                [item.model_dump() for item in body.items],
+                body.batch_id,
+            )
+        except AssistantError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except JobNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail="源歌曲没有可重用的生成记录，无法重新生成"
+            ) from exc
+        return {
+            "batch_id": batch_id,
+            "items": [
+                {"tool_call_id": tool_call_id, "job": job}
+                for tool_call_id, job in results
+            ],
+        }
+
+    @application.post("/api/generation/batches/{batch_id}/cancel")
+    def cancel_generation_batch(batch_id: str) -> dict:
+        """取消批次中仍在排队的任务；运行中的任务需单独取消。"""
+        return {"batch_id": batch_id, "jobs": jobs.cancel_pending_batch(batch_id)}
 
     return application
 

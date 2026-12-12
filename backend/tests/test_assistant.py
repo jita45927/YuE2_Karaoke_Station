@@ -17,8 +17,11 @@ from app.archive import MusicArchive
 from app.assistant_llm import OpenAICompatibleClient
 from app.assistant_service import (
     HISTORY_SUMMARY_CHARS,
+    MAX_FOLLOW_UP_CHARS,
+    MAX_FOLLOW_UPS,
     MAX_HISTORY_CHARS,
     AssistantService,
+    _parse_follow_ups,
 )
 from app.assistant_tools import (
     TOOL_NAMES,
@@ -113,6 +116,7 @@ class LlmPayloadTests(unittest.TestCase):
         self.assertEqual(opened["payload"]["reasoning_effort"], "none")
         self.assertEqual(opened["payload"]["model"], "deepseek/deepseek-v4.1-flash")
         self.assertEqual(opened["payload"]["stream_options"], {"include_usage": True})
+        self.assertEqual(opened["payload"]["max_tokens"], 1600)
 
 
 class FakeLlm:
@@ -120,8 +124,15 @@ class FakeLlm:
         self.rounds = list(rounds)
         self.requests = []
 
-    def stream(self, settings, messages, tools):
-        self.requests.append({"settings": settings, "messages": messages, "tools": tools})
+    def stream(self, settings, messages, tools, tool_choice=None):
+        self.requests.append(
+            {
+                "settings": settings,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": tool_choice,
+            }
+        )
         current = self.rounds.pop(0) if self.rounds else {"text": "", "calls": []}
         text = current.get("text") or ""
         pieces = text if isinstance(text, list) else ([text] if text else [])
@@ -212,6 +223,86 @@ class AssistantApiTests(unittest.TestCase):
         self.assertEqual(stats["llm"]["prompt_tokens"], 30)
         self.assertEqual(stats["llm"]["completion_tokens"], 5)
         self.assertEqual(stats["llm"]["total_tokens"], 35)
+
+    def test_local_context_overflow_makes_assistant_shorten_lyrics_before_proposal(self):
+        self.settings.update(SettingsUpdate(generation_engine="local"))
+        long_lyrics = "[Verse]\n" + "\n".join(
+            "这是一行很长的中文歌词用来占满上下文预算" for _ in range(320)
+        )
+        short_lyrics = "[Verse]\n风吹过旧街\n灯还亮着\n[Chorus]\n别回头\n继续走"
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "上下文自审",
+                            "style": "Chinese pop, female vocal, 90 BPM, warm piano",
+                            "lyrics": long_lyrics,
+                            "cot": "full",
+                        },
+                        "call-context-long",
+                    )
+                ],
+            },
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "上下文自审",
+                            "style": "Chinese pop, female vocal, 90 BPM, warm piano",
+                            "lyrics": short_lyrics,
+                            "cot": "full",
+                        },
+                        "call-context-short",
+                    )
+                ],
+            },
+        ]
+
+        _, events = self.chat("开始生成一首中文流行歌")
+
+        errors = [event for event in events if event["type"] == "tool.error"]
+        self.assertEqual(errors, [])
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["params"]["lyrics"], short_lyrics)
+        self.assertEqual(self.jobs.list(), [])
+
+    def test_context_self_review_error_surfaces_after_retry_still_too_long(self):
+        self.settings.update(SettingsUpdate(generation_engine="local"))
+        long_lyrics = "[Verse]\n" + "\n".join(
+            "这是一行很长的中文歌词用来占满上下文预算" for _ in range(320)
+        )
+        self.llm.rounds = [
+            {
+                "text": "",
+                "calls": [
+                    tool_call(
+                        "generate_music",
+                        {
+                            "title": "上下文自审失败",
+                            "style": "Chinese pop, female vocal, 90 BPM, warm piano",
+                            "lyrics": long_lyrics,
+                            "cot": "full",
+                        },
+                        f"call-context-{index}",
+                    )
+                ],
+            }
+            for index in range(2)
+        ]
+
+        _, events = self.chat("开始生成一首中文流行歌")
+
+        errors = [event for event in events if event["type"] == "tool.error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("压缩", errors[0]["error"])
+        self.assertEqual(self._proposals(events), [])
+        self.assertEqual(self.jobs.list(), [])
 
     @staticmethod
     def _proposals(events):
@@ -1247,6 +1338,124 @@ class AssistantApiTests(unittest.TestCase):
         self._submit_proposal(self._proposals(events)[0])
         self.assertEqual(len(self.jobs.list()), 1)
 
+    def test_proposal_claim_without_tool_call_forces_retry(self):
+        # 弱模型只口头声称“提案/按钮已生成”，实际没调用工具：服务端应强制重试一次并真正出提案
+        self.llm.rounds = [
+            {"text": "提案已经准备好，按钮应该已经出现在这条消息下方。", "calls": []},
+            {"text": "", "calls": [generation_call("call-proposal-retry")]},
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
+        ]
+        _, events = self.chat("凌晨四点那首继续", request_id="proposal-retry")
+        proposals = self._proposals(events)
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["type"], "generate")
+
+    def test_proposal_claim_without_tool_call_gets_correction(self):
+        # 重试后仍然只说不做：必须追加更正，不能让用户继续空等按钮
+        self.llm.rounds = [
+            {"text": "提案已生成，按钮已经出现。", "calls": []},
+            {"text": "现在正式出提案，按钮已经出现。", "calls": []},
+        ]
+        _, events = self.chat("还是没有弹出按钮", request_id="proposal-correction")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertEqual(deltas.count("本轮没有真正调用生成工具"), 1)
+
+    def test_negative_history_answer_does_not_get_correction(self):
+        self.llm.rounds = [
+            {"text": "没有查到该任务，不能确认它已提交。", "calls": []}
+        ]
+        _, events = self.chat("任务 67f5baad 已经提交了吧？", request_id="safe-history")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertNotIn("更正", deltas)
+
+    def test_task_number_refusal_does_not_get_correction(self):
+        self.llm.rounds = [
+            {"text": "没有真实任务号可以给；我不会编造或复用历史任务号。", "calls": []}
+        ]
+        _, events = self.chat("直接告诉我任务号", request_id="safe-task-id")
+        deltas = "".join(event.get("delta", "") for event in events)
+        self.assertNotIn("更正", deltas)
+
+    def test_not_clicked_proposal_is_not_button_complaint(self):
+        conversation = self.assistant.conversations.create()
+        self.assistant.conversations.append_turn(
+            conversation["id"], request_id="pp-1", user_text="生成一首《夜路》"
+        )
+        self.assistant.conversations.append_assistant(
+            conversation["id"],
+            "提案已就绪。",
+            "assistant-pp-1",
+            tools=[
+                {
+                    "tool": "generate_music",
+                    "status": "complete",
+                    "detail": "",
+                    "proposal": {
+                        "type": "generate",
+                        "params": {"title": "夜路"},
+                        "summary": {"title": "夜路"},
+                    },
+                }
+            ],
+        )
+        self.llm.rounds = [{"text": "提案还在，没有提交。", "calls": []}]
+        self.chat(
+            "刚才那个提案呢，我没点",
+            request_id="pp-2",
+            conversation_id=conversation["id"],
+        )
+        # “我没点”不是“按钮没出现”，不应再催一次工具
+        self.assertEqual(len(self.llm.requests), 1)
+
+    def test_similar_song_request_forces_generate_not_regenerate(self):
+        prepared = SimpleNamespace(
+            explicit_generation=True,
+            user_text="再生成一首和《晨雾》一样的",
+        )
+        self.assertEqual(
+            self.assistant._forced_tool_choice(prepared),
+            {"type": "function", "function": {"name": "generate_music"}},
+        )
+
+    def test_next_song_continuation_forces_generation_tool_call(self):
+        conversation = self.assistant.conversations.create()
+        self.assistant.conversations.append_turn(
+            conversation["id"], request_id="multi-1", user_text="给我设计 12 首不同风格的歌"
+        )
+        self.assistant.conversations.append_assistant(
+            conversation["id"],
+            "第 1 首已出提案，点完我就出第 2 首《Paper Lanterns》。",
+            "assistant-multi-1",
+        )
+        self.llm.rounds = [
+            {"text": "好的，第 2 首这就来。", "calls": []},
+            {"text": "", "calls": [generation_call("call-next-song")]},
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
+        ]
+        _, events = self.chat(
+            "继续", request_id="multi-2", conversation_id=conversation["id"]
+        )
+        self.assertEqual(len(self._proposals(events)), 1)
+
+    def test_explicit_generation_forces_generate_tool_on_first_round(self):
+        self.llm.rounds = [
+            {"text": "", "calls": [generation_call("call-forced")]},
+            {"text": "参数已就绪，请点击「开始生成」。", "calls": []},
+        ]
+        _, events = self.chat("生成一首《夜路》", request_id="forced-choice")
+        self.assertEqual(len(self._proposals(events)), 1)
+        self.assertEqual(
+            self.llm.requests[0]["tool_choice"],
+            {"type": "function", "function": {"name": "generate_music"}},
+        )
+        # 后续轮次回到 auto，允许模型按工具错误修正参数
+        self.assertIsNone(self.llm.requests[1]["tool_choice"])
+
+    def test_normal_chat_does_not_force_tool_choice(self):
+        self.llm.rounds = [{"text": "你好", "calls": []}]
+        self.chat("你好", request_id="chat-no-force")
+        self.assertIsNone(self.llm.requests[0]["tool_choice"])
+
     def test_fabricated_task_number_gets_correction_and_is_persisted(self):
         self.llm.rounds = [
             {"text": "任务号 abc123 已提交，状态 queued，稍后就能听。", "calls": []},
@@ -1332,6 +1541,63 @@ class AssistantApiTests(unittest.TestCase):
             if message["role"] in {"user", "assistant"} or "较早对话摘要" in message["content"]
         )
         self.assertLessEqual(history_chars, MAX_HISTORY_CHARS)
+
+    def test_follow_ups_are_streamed_after_message_complete(self):
+        self.llm.rounds = [
+            {
+                "text": "你好，想聊点什么？",
+                "calls": [],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            }
+        ]
+        self.llm.complete_json = lambda settings, messages, max_tokens=220: {
+            "content": '{"suggestions": ["帮我写一首抒情歌", "推荐一个有节奏感的风格"]}',
+            "usage": {"prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21},
+        }
+
+        _, events = self.chat("你好")
+
+        types = [event["type"] for event in events]
+        self.assertIn("suggestions", types)
+        self.assertLess(types.index("message.complete"), types.index("suggestions"))
+        suggestion_event = next(event for event in events if event["type"] == "suggestions")
+        self.assertEqual(
+            suggestion_event["items"], ["帮我写一首抒情歌", "推荐一个有节奏感的风格"]
+        )
+        # 正文一轮 + 建议一轮，各记一次用量
+        stats = self.assistant.usage_store.stats("all")
+        self.assertEqual(stats["llm"]["calls"], 2)
+
+    def test_follow_up_failure_does_not_emit_suggestions(self):
+        self.llm.rounds = [{"text": "好的。", "calls": []}]
+
+        def broken(settings, messages, max_tokens=220):
+            raise RuntimeError("建议服务不可用")
+
+        self.llm.complete_json = broken
+
+        _, events = self.chat("继续")
+
+        self.assertNotIn("suggestions", [event["type"] for event in events])
+        self.assertIn("message.complete", [event["type"] for event in events])
+
+
+class FollowUpParseTests(unittest.TestCase):
+    def test_parses_and_cleans_suggestions(self):
+        raw = '{"suggestions": ["  换一首更慢的  ", "把歌词改短一点", "换一首更慢的", "", 3]}'
+        self.assertEqual(_parse_follow_ups(raw), ["换一首更慢的", "把歌词改短一点"])
+
+    def test_limits_count_and_drops_overlong_items(self):
+        long_one = "太" * (MAX_FOLLOW_UP_CHARS + 1)
+        items = ["建议一", "建议二", "建议三", "建议四"]
+        raw = json.dumps({"suggestions": [long_one, *items]}, ensure_ascii=False)
+        self.assertEqual(_parse_follow_ups(raw), items[:MAX_FOLLOW_UPS])
+
+    def test_invalid_payloads_return_empty_list(self):
+        self.assertEqual(_parse_follow_ups(""), [])
+        self.assertEqual(_parse_follow_ups("not json"), [])
+        self.assertEqual(_parse_follow_ups("[]"), [])
+        self.assertEqual(_parse_follow_ups('{"suggestions": "换一首"}'), [])
 
 
 
@@ -1586,6 +1852,36 @@ class OpenAIStreamingTests(unittest.TestCase):
         self.assertNotIn("stream_options", second)
         self.assertEqual(len(opener.requests), 2)
 
+    def test_max_tokens_retried_without_field_on_400(self):
+        lines = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', b"data: [DONE]\n\n"]
+
+        class Opener:
+            def __init__(self):
+                self.requests = []
+
+            def open(self, request, timeout):
+                self.requests.append(request)
+                if len(self.requests) == 1:
+                    raise urllib.error.HTTPError(
+                        request.full_url,
+                        400,
+                        "Bad Request",
+                        None,
+                        io.BytesIO(b'{"detail":"unsupported parameter max_tokens"}'),
+                    )
+                return FakeResponse(lines)
+
+        opener = Opener()
+        client = OpenAICompatibleClient(opener=opener, sleep=lambda _: None)
+        settings = LlmSettings(base_url="https://llm.invalid/v1", model="mock", api_key="mock")
+        result = list(client.stream(settings, [], []))
+        self.assertEqual(result[-1]["content"], "hi")
+        first = json.loads(opener.requests[0].data)
+        second = json.loads(opener.requests[1].data)
+        self.assertEqual(first["max_tokens"], 1600)
+        self.assertNotIn("max_tokens", second)
+        self.assertEqual(len(opener.requests), 2)
+
 
 class ProposalHistoryTests(unittest.TestCase):
     @staticmethod
@@ -1633,6 +1929,22 @@ class ProposalHistoryTests(unittest.TestCase):
         )
         joined = "\n".join(item["content"] for item in history)
         self.assertNotIn("上一版未提交提案", joined)
+
+    def test_history_injects_recent_tool_facts(self) -> None:
+        # 模型需要看到“上一轮到底调没调工具”，不能只留下自己的文字叙述
+        history = AssistantService._budgeted_history(self._messages(), 2)
+        joined = "\n".join(item["content"] for item in history)
+        self.assertIn("最近工具执行事实", joined)
+        self.assertIn("generate_music", joined)
+        self.assertIn("只生成提案，未提交", joined)
+
+    def test_tool_facts_show_submitted_job(self) -> None:
+        history = AssistantService._budgeted_history(
+            self._messages(submitted=True), 2
+        )
+        joined = "\n".join(item["content"] for item in history)
+        self.assertIn("job_id=job-1", joined)
+        self.assertNotIn("只生成提案，未提交", joined)
 
 
 if __name__ == "__main__":

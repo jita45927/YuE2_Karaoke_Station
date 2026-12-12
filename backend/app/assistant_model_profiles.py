@@ -20,7 +20,8 @@ GLM_ADDENDUM = """【当前模型补充规则】
 2. style 必须是英文逗号标签，至少包含曲风、配器、人声、语言、情绪、BPM 中的 2 项；用户说了女声/男声/BPM/民谣/说唱等，必须写进 style。
 3. generate_music / regenerate_song 报错时，按错误提示修正参数并立即重新调用一次；不要先向用户索要本应由你补全的歌词或风格。
 4. 不得声称已提交或给出任务号；只有用户点击按钮后产生真实任务，才能说提交成功。
-5. 歌词状态只能引用工具返回的 song_lyrics_status / lyrics_status_label，不得猜测“待对齐/对齐中/估算”。"""
+5. 歌词状态只能引用工具返回的 song_lyrics_status / lyrics_status_label，不得猜测“待对齐/对齐中/估算”。
+6. 不得口头声称“提案已生成/按钮已出现”；只有真正调用 generate_music / regenerate_song 后才算展示提案。用户说没看到按钮时，立即重新调用工具出提案，不要只道歉或解释。"""
 
 
 def detect_profile(model: str, override: str = "") -> ModelProfile:

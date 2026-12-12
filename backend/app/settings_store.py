@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from app.secret_store import protect_secret, unprotect_secret
+from app.yue2_engine import DEFAULT_MODEL_VARIANT, MODEL_VARIANTS, normalize_model_variant
 
 logger = logging.getLogger(__name__)
 _HARDENED_PATHS: set[str] = set()
@@ -124,12 +125,26 @@ class VramSettings(BaseModel):
     idle_minutes: int = Field(default=10, ge=5, le=30)
 
 
+class LocalEngineSettings(BaseModel):
+    # 3B 主模型的 GGUF 量化规格；切换后只下载新规格，旧文件保留
+    model_variant: str = DEFAULT_MODEL_VARIANT
+
+    @field_validator("model_variant")
+    @classmethod
+    def validate_model_variant(cls, value: str) -> str:
+        if value not in MODEL_VARIANTS:
+            allowed = "、".join(MODEL_VARIANTS)
+            raise ValueError(f"不支持的本地模型规格，可选值：{allowed}")
+        return value
+
+
 class StoredSettings(BaseModel):
     generation_engine: GenerationEngine = "api"
     runninghub: RunningHubSettings = Field(default_factory=RunningHubSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
     alignment: AlignmentSettings = Field(default_factory=AlignmentSettings)
     vram: VramSettings = Field(default_factory=VramSettings)
+    local: LocalEngineSettings = Field(default_factory=LocalEngineSettings)
 
 
 class ServiceSettings(BaseModel):
@@ -142,6 +157,7 @@ class ServiceSettings(BaseModel):
     alignment_model_size: AlignmentModelSize = "small"
     vram_policy: VramPolicy = "idle"
     vram_idle_minutes: int = 10
+    local_model_variant: str = DEFAULT_MODEL_VARIANT
     security_warning: str | None = None
 
 
@@ -157,6 +173,15 @@ class SettingsUpdate(BaseModel):
     alignment_model_size: AlignmentModelSize | None = None
     vram_policy: VramPolicy | None = None
     vram_idle_minutes: int | None = Field(default=None, ge=5, le=30)
+    local_model_variant: str | None = None
+
+    @field_validator("local_model_variant")
+    @classmethod
+    def validate_local_model_variant(cls, value: str | None) -> str | None:
+        if value is not None and value not in MODEL_VARIANTS:
+            allowed = "、".join(MODEL_VARIANTS)
+            raise ValueError(f"不支持的本地模型规格，可选值：{allowed}")
+        return value
 
     @field_validator("runninghub_workflow_id")
     @classmethod
@@ -217,12 +242,16 @@ class SettingsStore:
         engine = raw.get("generation_engine", "api")
         if engine not in ("api", "local"):
             engine = "api"
+        local = section(LocalEngineSettings, "local")
+        # 手改配置可能写入未知规格：回退默认值，避免界面出现无效选项
+        local.model_variant = normalize_model_variant(getattr(local, "model_variant", None))
         return StoredSettings.model_construct(
             generation_engine=engine,
             runninghub=section(RunningHubSettings, "runninghub"),
             llm=section(LlmSettings, "llm"),
             alignment=section(AlignmentSettings, "alignment"),
             vram=section(VramSettings, "vram"),
+            local=local,
         )
 
     def _quarantine_corrupt(self) -> None:
@@ -244,6 +273,7 @@ class SettingsStore:
             alignment_model_size=settings.alignment.model_size,
             vram_policy=settings.vram.policy,
             vram_idle_minutes=settings.vram.idle_minutes,
+            local_model_variant=settings.local.model_variant,
             security_warning=self.permission_warning,
         )
 
@@ -286,6 +316,11 @@ class SettingsStore:
         with self._lock:
             return self._read().vram.idle_minutes
 
+    def local_model_variant(self) -> str:
+        """返回本地主模型的 GGUF 规格（q5_k_m / q6_k / q8_0）。"""
+        with self._lock:
+            return self._read().local.model_variant
+
     def update(self, patch: SettingsUpdate) -> ServiceSettings:
         with self._lock:
             settings = self._read()
@@ -311,6 +346,8 @@ class SettingsStore:
                 settings.vram.policy = patch.vram_policy
             if patch.vram_idle_minutes is not None:
                 settings.vram.idle_minutes = patch.vram_idle_minutes
+            if patch.local_model_variant is not None:
+                settings.local.model_variant = patch.local_model_variant
 
             self._write_atomic(settings)
             return self._public(settings)

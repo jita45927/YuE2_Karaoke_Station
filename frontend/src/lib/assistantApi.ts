@@ -4,7 +4,9 @@ import type {
   AssistantChatRequest,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantMemory,
   AssistantSseEvent,
+  GenerationBatchResult,
   GenerationJob,
   GenerationProposal,
 } from './types.ts';
@@ -24,8 +26,7 @@ async function backendFetch(url: string, init?: RequestInit): Promise<Response> 
   }
 }
 
-export async function fetchGenerationJobs(
-  override?: string,
+export async function fetchGenerationJobs(  override?: string,
   signal?: AbortSignal,
 ): Promise<GenerationJob[]> {
   const response = await backendFetch(`${await baseUrl(override)}/api/generation/jobs`, { signal });
@@ -48,6 +49,43 @@ export async function submitGenerationProposal(
   });
   if (!response.ok) throw await responseError(response, '生成任务提交失败');
   return (await response.json()) as GenerationJob;
+}
+
+export async function submitGenerationBatch(
+  batchId: string,
+  items: Array<{
+    proposal: GenerationProposal;
+    conversationId?: string | null;
+    toolCallId?: string | null;
+  }>,
+  options?: { override?: string },
+): Promise<GenerationBatchResult> {
+  const response = await backendFetch(`${await baseUrl(options?.override)}/api/generation/batches`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      batch_id: batchId,
+      items: items.map((item) => ({
+        proposal: item.proposal,
+        conversation_id: item.conversationId ?? null,
+        tool_call_id: item.toolCallId ?? null,
+      })),
+    }),
+  });
+  if (!response.ok) throw await responseError(response, '批量生成任务提交失败');
+  return (await response.json()) as GenerationBatchResult;
+}
+
+export async function cancelGenerationBatch(
+  batchId: string,
+  options?: { override?: string },
+): Promise<{ batch_id: string; jobs: GenerationJob[] }> {
+  const response = await backendFetch(
+    `${await baseUrl(options?.override)}/api/generation/batches/${encodeURIComponent(batchId)}/cancel`,
+    { method: 'POST', headers: JSON_HEADERS },
+  );
+  if (!response.ok) throw await responseError(response, '取消批次失败');
+  return (await response.json()) as { batch_id: string; jobs: GenerationJob[] };
 }
 
 export async function fetchConversationSummaries(
@@ -186,4 +224,27 @@ export async function streamAssistantChat(
 
   if (!terminalEventReceived) throw new Error(ASSISTANT_STREAM_INCOMPLETE_MESSAGE);
   return response.headers.get('x-conversation-id') || request.conversation_id || '';
+}
+
+export async function fetchConversationMemory(
+  conversationId: string,
+  options?: { override?: string; signal?: AbortSignal },
+): Promise<AssistantMemory> {
+  const response = await backendFetch(
+    `${await baseUrl(options?.override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}/memory`,
+    { signal: options?.signal },
+  );
+  if (!response.ok) throw await responseError(response, '读取会话记忆失败');
+  return (await response.json()) as AssistantMemory;
+}
+
+export async function clearConversationMemory(
+  conversationId: string,
+  options?: { override?: string },
+): Promise<void> {
+  const response = await backendFetch(
+    `${await baseUrl(options?.override)}/api/assistant/conversations/${encodeURIComponent(conversationId)}/memory`,
+    { method: 'DELETE' },
+  );
+  if (!response.ok) throw await responseError(response, '清除会话记忆失败');
 }

@@ -12,6 +12,7 @@ from app.yue2_engine import (
     ModelDownloader,
     Yue2Engine,
     _parse_multipart,
+    model_files,
     request_payload,
 )
 
@@ -97,6 +98,35 @@ class EngineLaunchArgsTests(unittest.TestCase):
         self.assertEqual(args[2], "YuE2-3B-Q8_0.gguf")
         self.assertEqual(args[4], "YuE2-Vae-F32.gguf")
 
+    def test_context_leaves_room_for_full_cot_and_300s_budget(self) -> None:
+        """完整 CoT 评分(最多 4096) + 300 秒预算(9000) + 提示前缀必须放得下。"""
+        model_dir = Path(self._temporary.name) / "models"
+        model_dir.mkdir()
+        args, _ = self._engine(model_dir)._engine_args()
+        index = args.index("--max-seq")
+        max_seq = int(args[index + 1])
+        self.assertGreaterEqual(max_seq, 4096 + 9000 + 1024)
+
+    def test_selected_variant_changes_model_file(self) -> None:
+        model_dir = Path(self._temporary.name) / "variant-models"
+        model_dir.mkdir()
+        engine = self._engine(model_dir)
+        engine.set_variant("q6_k")
+        args, _ = engine._engine_args()
+        self.assertEqual(args[2], str(model_dir.resolve() / "YuE2-3B-Q6_K.gguf"))
+        self.assertEqual(args[4], str(model_dir.resolve() / "YuE2-Vae-F32.gguf"))
+
+    def test_snapshot_lists_all_variants(self) -> None:
+        model_dir = Path(self._temporary.name) / "snapshot-models"
+        model_dir.mkdir()
+        snapshot = self._engine(model_dir).snapshot()
+        self.assertEqual(snapshot["variant"], "q8_0")
+        self.assertEqual(
+            [variant["id"] for variant in snapshot["variants"]],
+            ["q5_k_m", "q6_k", "q8_0"],
+        )
+        self.assertTrue(all(variant["downloaded"] is False for variant in snapshot["variants"]))
+
 
 class ModelDownloaderStateTests(unittest.TestCase):
     def _write_model(self, directory: Path, name: str, size: int) -> None:
@@ -122,6 +152,23 @@ class ModelDownloaderStateTests(unittest.TestCase):
             )
             self.assertFalse(downloader.is_ready())
             self.assertEqual(downloader.snapshot()["state"], "idle")
+
+    def test_variant_files_follow_selection(self) -> None:
+        self.assertEqual(model_files("q5_k_m")[0], ("YuE2-3B-Q5_K_M.gguf", 2622936832))
+        # 未知规格回退到默认 Q8_0，避免旧配置导致启动失败
+        self.assertEqual(model_files("q4_0")[0][0], "YuE2-3B-Q8_0.gguf")
+
+    def test_set_variant_resets_download_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            downloader = ModelDownloader(Path(temporary), variant="q6_k")
+            self.assertEqual(downloader.snapshot()["variant"], "q6_k")
+            snapshot = downloader.set_variant("q5_k_m")
+            self.assertEqual(snapshot["variant"], "q5_k_m")
+            self.assertEqual(
+                [item["name"] for item in snapshot["files"]],
+                ["YuE2-3B-Q5_K_M.gguf", "YuE2-Vae-F32.gguf"],
+            )
+            self.assertEqual(snapshot["total_bytes"], 2622936832 + 530497344)
 
 
 class FakeLocalEngine:

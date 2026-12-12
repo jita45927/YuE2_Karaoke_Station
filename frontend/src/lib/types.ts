@@ -69,6 +69,9 @@ export interface GenerationJob {
   progress: number | null;
   status_message: string | null;
   error: string | null;
+  batch_id: string | null;
+  batch_index: number | null;
+  batch_size: number | null;
   created_at: ISODateTime;
   updated_at: ISODateTime;
 }
@@ -89,6 +92,16 @@ export interface GenerationProposal {
   params: Record<string, unknown>;
   summary: GenerationProposalSummary;
   audit?: Record<string, unknown>;
+}
+
+export interface GenerationBatchItemResult {
+  tool_call_id: string | null;
+  job: GenerationJob;
+}
+
+export interface GenerationBatchResult {
+  batch_id: string;
+  items: GenerationBatchItemResult[];
 }
 
 export interface LyricsLine {
@@ -142,6 +155,8 @@ export type AssistantSseEvent =
   | { type: 'message.start'; message_id: string }
   | { type: 'message.delta'; message_id: string; delta: string }
   | { type: 'message.complete'; message_id: string }
+  /** 主回复结束后由独立小请求生成的可点击下一步建议；失败时不会出现 */
+  | { type: 'suggestions'; message_id: string; items: string[] }
   | {
       type: 'tool.start';
       tool_call_id: string;
@@ -232,6 +247,29 @@ export interface AssistantConversation {
   messages: AssistantConversationMessage[];
 }
 
+export interface AssistantMemoryFact {
+  key: string;
+  value: string;
+  updated_at?: ISODateTime;
+}
+
+export interface AssistantMemory {
+  facts: AssistantMemoryFact[];
+  updated_at?: ISODateTime | null;
+}
+
+export interface SystemUsageSample {
+  percent: number;
+  used_mib?: number;
+  total_mib?: number;
+}
+
+export interface SystemStats {
+  cpu: { percent: number | null };
+  memory: SystemUsageSample | null;
+  vram: SystemUsageSample | null;
+}
+
 export type AssistantEventCallback = (event: AssistantSseEvent) => void | Promise<void>;
 
 export type AlignmentModelSize = 'small' | 'medium' | 'large-v3';
@@ -249,6 +287,8 @@ export interface ServiceSettings {
   alignment_model_size: AlignmentModelSize;
   vram_policy: VramPolicy;
   vram_idle_minutes: number;
+  /** 本地主模型规格：q5_k_m / q6_k / q8_0 */
+  local_model_variant: string;
   /** 后端无法收紧设置文件权限时的提示，正常为 null */
   security_warning?: string | null;
 }
@@ -263,6 +303,7 @@ export interface UpdateSettingsRequest {
   alignment_model_size?: AlignmentModelSize;
   vram_policy?: VramPolicy;
   vram_idle_minutes?: number;
+  local_model_variant?: string;
 }
 
 export interface LocalEngineDownloadFile {
@@ -311,10 +352,23 @@ export interface UsageStatsResponse {
   llm: LlmUsageStats;
 }
 
+export interface LocalModelVariantInfo {
+  id: string;
+  label: string;
+  file_name: string;
+  size: number;
+  downloaded: boolean;
+  selected: boolean;
+}
+
 export interface LocalEngineState {
   installed: boolean;
   running: boolean;
   models_ready: boolean;
+  /** 当前选中的主模型规格 */
+  variant: string;
+  /** 可选规格及各规格的下载状态 */
+  variants: LocalModelVariantInfo[];
   /** 引擎运行中实际使用的计算后端，如 CUDA0 / Vulkan0 / CPU；未运行时为 null */
   device?: string | null;
   url: string;

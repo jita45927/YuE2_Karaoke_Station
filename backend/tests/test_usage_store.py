@@ -95,6 +95,7 @@ class UsageStoreTests(unittest.TestCase):
                 round_index=0,
                 model="deepseek-flash",
                 usage={"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+                context={"system_tokens": 80, "tool_tokens": 20, "total_tokens": 120},
             )
         )
         self.assertTrue(
@@ -108,6 +109,14 @@ class UsageStoreTests(unittest.TestCase):
         self.assertEqual(stats["llm"]["prompt_tokens"], 100)
         self.assertEqual(stats["llm"]["completion_tokens"], 20)
         self.assertEqual(stats["llm"]["total_tokens"], 120)
+        events = [
+            json.loads(line)
+            for line in self.store.path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(events[0]["context"]["system_tokens"], 80)
+        self.assertEqual(events[0]["context"]["tool_tokens"], 20)
+        self.assertNotIn("context", events[1])
 
     def test_week_starts_monday_local(self) -> None:
         # 北京时间 2026-12-09 12:00（周三），本周一 00:00 对应 UTC 2026-12-06T16:00Z

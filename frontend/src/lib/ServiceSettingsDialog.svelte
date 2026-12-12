@@ -23,6 +23,7 @@
     alignment_model_size: 'small',
     vram_policy: 'idle',
     vram_idle_minutes: 10,
+    local_model_variant: 'q8_0',
   };
 
   let settings = emptySettings;
@@ -189,6 +190,7 @@
       alignment_model_size: settings.alignment_model_size,
       vram_policy: settings.vram_policy,
       vram_idle_minutes: settings.vram_idle_minutes,
+      local_model_variant: settings.local_model_variant,
     };
     if (runninghubApiKey.trim()) payload.runninghub_api_key = runninghubApiKey.trim();
     if (llmApiKey.trim()) payload.llm_api_key = llmApiKey.trim();
@@ -347,6 +349,18 @@
 
           {#if settings.generation_engine === 'local'}
             <div class="engine-status">
+              {#if engineState?.local.installed && engineState.local.variants?.length}
+                <label class="variant-picker">
+                  <span>模型规格</span>
+                  <select bind:value={settings.local_model_variant}>
+                    {#each engineState.local.variants as variant (variant.id)}
+                      <option value={variant.id}>
+                        {variant.label} · {(variant.size / 1073741824).toFixed(2)} GB{variant.downloaded ? ' · 已下载' : ''}
+                      </option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
               {#if engineError}
                 <p class="settings-message error" role="alert">{engineError}</p>
               {/if}
@@ -403,7 +417,7 @@
                 {/if}
               {/if}
               <p class="field-hint">
-                模型下载到数据目录 models/yue2；保存设置后会自动开始下载，下载完成前不能提交本地生成。
+                模型下载到数据目录 models/yue2；保存设置后会自动下载当前所选规格。切换规格不会删除已下载的其它规格，可随时切回。
               </p>
             </div>
           {/if}
@@ -602,6 +616,7 @@
   .engine-option.active { border-color: rgba(var(--accent-rgb), .5); background: rgba(var(--accent-rgb), .08); }
   .engine-option.active strong { color: var(--accent); }
   .engine-status { grid-column: 1 / -1; display: grid; gap: 8px; padding-top: 4px; }
+  .variant-picker { grid-column: 1 / -1; }
   .download-bar { height: 6px; overflow: hidden; border-radius: 999px; background: #26262e; }
   .download-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
   @media (max-width: 620px) { .engine-choice, .vram-choices { grid-template-columns: 1fr; } }

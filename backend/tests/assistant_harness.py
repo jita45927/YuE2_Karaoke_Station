@@ -80,12 +80,13 @@ class ScriptedLlm:
     def reset(self, rounds: list[dict]) -> None:
         self.rounds = list(rounds)
 
-    def stream(self, settings, messages, tools):
+    def stream(self, settings, messages, tools, tool_choice=None):
         self.requests.append(
             {
                 "settings": settings,
                 "messages": copy.deepcopy(messages),
                 "tools": tools,
+                "tool_choice": tool_choice,
             }
         )
         current = self.rounds.pop(0) if self.rounds else {"text": "", "calls": []}

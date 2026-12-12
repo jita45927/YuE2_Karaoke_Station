@@ -80,6 +80,7 @@ class SettingsApiTests(unittest.TestCase):
                 "alignment_model_size": "small",
                 "vram_policy": "idle",
                 "vram_idle_minutes": 10,
+                "local_model_variant": "q8_0",
                 "security_warning": None,
             },
         )
@@ -103,6 +104,21 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(
             self.client.put("/api/settings", json={"vram_policy": "always"}).status_code, 422
         )
+
+    def test_local_model_variant_is_saved_and_validated(self) -> None:
+        response = self.client.put("/api/settings", json={"local_model_variant": "q6_k"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["local_model_variant"], "q6_k")
+        self.assertEqual(self.store.local_model_variant(), "q6_k")
+
+        rejected = self.client.put("/api/settings", json={"local_model_variant": "q4_0"})
+        self.assertEqual(rejected.status_code, 422)
+
+    def test_unknown_stored_variant_falls_back_to_default(self) -> None:
+        self.settings_path.write_text(
+            json.dumps({"local": {"model_variant": "q4_0"}}), encoding="utf-8"
+        )
+        self.assertEqual(self.store.local_model_variant(), "q8_0")
 
     def test_alignment_model_is_saved_and_download_requested(self) -> None:
         with patch("app.main.AlignmentSetupService.prepare_model") as prepare:

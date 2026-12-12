@@ -188,6 +188,7 @@ class UsageStore:
         round_index: int,
         model: str,
         usage: dict | None,
+        context: dict | None = None,
     ) -> bool:
         """记录一轮 LLM 调用；接口未返回 usage 时 token 记 0。"""
         payload = usage if isinstance(usage, dict) else {}
@@ -209,6 +210,8 @@ class UsageStore:
             "total_tokens": total,
             "has_usage": bool(payload),
         }
+        if isinstance(context, dict):
+            event["context"] = context
         return self._append(event)
 
     @staticmethod

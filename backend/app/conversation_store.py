@@ -9,9 +9,12 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.assistant_context import MEMORY_KEYS
+
 _ID = re.compile(r"^[a-z0-9-]{1,64}$")
 MAX_MESSAGES = 200
 MAX_CONTENT = 20000
+MAX_MEMORY_FACTS = 12
 
 
 def utc_now() -> str:
@@ -207,8 +210,7 @@ class ConversationStore:
             self._update_index_locked(conversation)
             return conversation
 
-    def mark_tool_submitted(
-        self,
+    def mark_tool_submitted(        self,
         conversation_id: str,
         tool_call_id: str,
         *,
@@ -245,6 +247,66 @@ class ConversationStore:
             assert path is not None
             self._write(path, conversation)
             self._update_index_locked(conversation)
+
+    def get_memory(self, conversation_id: str) -> dict:
+        """读取会话偏好；无记忆时返回空事实列表。"""
+        conversation = self.get(conversation_id)
+        if conversation is None:
+            raise LookupError(conversation_id)
+        raw = conversation.get("memory")
+        facts = raw.get("facts") if isinstance(raw, dict) else []
+        clean = [
+            fact
+            for fact in facts or []
+            if isinstance(fact, dict)
+            and fact.get("key") in MEMORY_KEYS
+            and str(fact.get("value") or "").strip()
+        ]
+        return {
+            "facts": clean[:MAX_MEMORY_FACTS],
+            "updated_at": raw.get("updated_at") if isinstance(raw, dict) else None,
+        }
+
+    def merge_memory(self, conversation_id: str, updates: dict[str, str]) -> dict:
+        """按 key 合并偏好；同 key 覆盖，最多保留 12 条。"""
+        if not updates:
+            return self.get_memory(conversation_id)
+        with self._lock:
+            conversation = self.get(conversation_id)
+            if conversation is None:
+                raise LookupError(conversation_id)
+            current = self.get_memory(conversation_id)["facts"]
+            by_key = {fact["key"]: fact for fact in current}
+            now = utc_now()
+            for key, value in updates.items():
+                text = str(value or "").strip()
+                if key not in MEMORY_KEYS or not text:
+                    continue
+                by_key[key] = {"key": key, "value": text[:80], "updated_at": now}
+            facts = list(by_key.values())[-MAX_MEMORY_FACTS:]
+            conversation["memory"] = {"updated_at": now, "facts": facts}
+            conversation["updated_at"] = now
+            path = self._path(conversation_id)
+            assert path is not None
+            self._write(path, conversation)
+            self._update_index_locked(conversation)
+            return {"facts": facts, "updated_at": now}
+
+    def clear_memory(self, conversation_id: str) -> bool:
+        """清除会话偏好，不删除对话本身。"""
+        with self._lock:
+            conversation = self.get(conversation_id)
+            if conversation is None:
+                return False
+            if "memory" not in conversation:
+                return True
+            conversation.pop("memory", None)
+            conversation["updated_at"] = utc_now()
+            path = self._path(conversation_id)
+            assert path is not None
+            self._write(path, conversation)
+            self._update_index_locked(conversation)
+            return True
 
     def delete(self, conversation_id: str) -> bool:
         """删除单个会话。返回是否成功删除。"""

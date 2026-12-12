@@ -143,14 +143,17 @@ class OpenAICompatibleClient:
         settings: LlmSettings,
         messages: list[dict],
         tools: list[dict],
+        tool_choice: Any = None,
+        max_tokens: int = 1600,
     ) -> Iterator[dict[str, Any]]:
         payload: dict[str, Any] = {
             "model": settings.model,
             "messages": messages,
             "stream": True,
             "temperature": 0.7,
+            "max_tokens": int(max_tokens),
             "tools": tools,
-            "tool_choice": "auto",
+            "tool_choice": tool_choice or "auto",
             # 兼容 OpenAI 协议：请求在最后一个分块返回 token 用量
             "stream_options": {"include_usage": True},
         }
@@ -186,11 +189,29 @@ class OpenAICompatibleClient:
                 lowered = detail.lower()
                 if (
                     exc.code in {400, 422}
+                    and "max_tokens" in payload
+                    and "max_tokens" in lowered
+                ):
+                    # 个别第三方实现不认识 max_tokens：去掉后立即重试一次
+                    payload.pop("max_tokens", None)
+                    request = build_request()
+                    continue
+                if (
+                    exc.code in {400, 422}
                     and "stream_options" in payload
                     and ("stream_options" in lowered or "include_usage" in lowered)
                 ):
                     # 个别第三方实现不认识 stream_options：去掉后立即重试一次
                     payload.pop("stream_options", None)
+                    request = build_request()
+                    continue
+                if (
+                    exc.code in {400, 422}
+                    and payload.get("tool_choice") not in (None, "auto")
+                    and ("tool_choice" in lowered or "tool choice" in lowered)
+                ):
+                    # 接口不支持强制工具调用时回退 auto，避免整轮失败
+                    payload["tool_choice"] = "auto"
                     request = build_request()
                     continue
                 last_error = _error_message(exc.code, detail)
@@ -275,3 +296,77 @@ class OpenAICompatibleClient:
                 "tool_calls": _collect_calls(slots),
                 "usage": usage,
             }
+
+    def complete_json(
+        self,
+        settings: LlmSettings,
+        messages: list[dict],
+        max_tokens: int = 220,
+    ) -> dict[str, Any]:
+        """非流式 JSON 输出，用于生成「下一步建议」这类可整体丢弃的附加内容。"""
+        payload: dict[str, Any] = {
+            "model": settings.model,
+            "messages": messages,
+            "stream": False,
+            "temperature": 0.3,
+            "max_tokens": int(max_tokens),
+            "response_format": {"type": "json_object"},
+        }
+        base_lower = settings.base_url.lower()
+        if "deepseek" in base_lower:
+            payload["thinking"] = {"type": "disabled"}
+        if "runninghub" in base_lower and "deepseek" in settings.model.lower():
+            payload["reasoning_effort"] = "none"
+
+        def build_request() -> urllib.request.Request:
+            return urllib.request.Request(
+                chat_url(settings.base_url),
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {settings.api_key}",
+                },
+            )
+
+        request = build_request()
+        response = None
+        last_error = "大模型接口请求失败"
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                response = self._opener.open(request, timeout=READ_TIMEOUT)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:500]
+                lowered = detail.lower()
+                if (
+                    exc.code in {400, 422}
+                    and "max_tokens" in payload
+                    and "max_tokens" in lowered
+                ):
+                    payload.pop("max_tokens", None)
+                    request = build_request()
+                    continue
+                if (
+                    exc.code in {400, 422}
+                    and "response_format" in payload
+                    and ("response_format" in lowered or "json" in lowered)
+                ):
+                    # 个别实现不支持 JSON 模式：去掉后重试，由调用方做解析兜底
+                    payload.pop("response_format", None)
+                    request = build_request()
+                    continue
+                last_error = _error_message(exc.code, detail)
+                if exc.code not in RETRY_STATUS or attempt + 1 >= MAX_ATTEMPTS:
+                    raise LlmError(last_error) from exc
+            except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+                last_error = f"大模型接口无法连接：{getattr(exc, 'reason', exc)}"
+                if attempt + 1 >= MAX_ATTEMPTS:
+                    raise LlmError(last_error) from exc
+            self._sleep(0.5 * (attempt + 1))
+        if response is None:
+            raise LlmError(last_error)
+        with response:
+            body = response.read().decode("utf-8", errors="replace")
+        result = _whole_message(body)
+        return {"content": result["content"], "usage": result["usage"]}

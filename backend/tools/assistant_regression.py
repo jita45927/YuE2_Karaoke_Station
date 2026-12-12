@@ -48,16 +48,21 @@ class TimedClient:
         self.calls: list[dict] = []
         self.requests: list[dict] = []
 
-    def stream(self, settings, messages, tools):
+    def stream(self, settings, messages, tools, tool_choice=None):
         self.requests.append(
-            {"settings": settings, "messages": copy.deepcopy(messages), "tools": tools}
+            {
+                "settings": settings,
+                "messages": copy.deepcopy(messages),
+                "tools": tools,
+                "tool_choice": tool_choice,
+            }
         )
         started = time.monotonic()
         usage = None
         tool_names: list[str] = []
         error = None
         try:
-            for chunk in self.inner.stream(settings, messages, tools):
+            for chunk in self.inner.stream(settings, messages, tools, tool_choice):
                 kind = chunk.get("type")
                 if kind == "done":
                     usage = chunk.get("usage")

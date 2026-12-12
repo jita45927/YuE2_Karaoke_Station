@@ -47,6 +47,10 @@ class GenerationJob(BaseModel):
     ]
     request_id: str | None = None
     request: GenerationRequest
+    # 批量提交的批次标识：同一批次共享 batch_id，按 batch_index 串行执行
+    batch_id: str | None = None
+    batch_index: int | None = None
+    batch_size: int | None = None
     # 云端已生成但下载失败时保留结果地址，重试下载无需重新生成
     audio_url: str | None = None
     progress: float | None = None
