@@ -11,9 +11,11 @@ const { once } = require('node:events');
 
 const {
   MANIFEST_URLS,
+  compareVersions,
   isNewerVersion,
   isTrustedDownloadUrl,
   normalizeManifest,
+  parseVersion,
   pickInstaller,
 } = require('./updatePolicy.cjs');
 
@@ -30,6 +32,41 @@ const PROGRESS_INTERVAL_MS = 250;
 const STALL_TIMEOUT_MS = 60000;
 const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const AUTO_CHECK_DELAY_MS = 10000;
+const PENDING_UPDATE_FILE = 'update-pending.json';
+
+/** 待确认更新记录：安装在后台静默执行，下次启动据此判断是否失败。 */
+function pendingUpdatePath(userDataPath) {
+  return path.join(String(userDataPath), PENDING_UPDATE_FILE);
+}
+
+function readPendingUpdate(userDataPath) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(pendingUpdatePath(userDataPath), 'utf8'));
+    if (!raw || typeof raw !== 'object') return null;
+    if (!parseVersion(raw.target_version)) return null;
+    return {
+      target_version: String(raw.target_version),
+      installer_name: typeof raw.installer_name === 'string' ? raw.installer_name : '',
+      started_at: typeof raw.started_at === 'string' ? raw.started_at : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingUpdate(userDataPath) {
+  try {
+    fs.rmSync(pendingUpdatePath(userDataPath), { force: true });
+  } catch {
+    // 清理失败不影响启动
+  }
+}
+
+/** 当前版本仍低于安装目标版本，说明上次静默安装没有生效。 */
+function isUpdateFailure(currentVersion, pending) {
+  if (!pending) return false;
+  return compareVersions(currentVersion, pending.target_version) < 0;
+}
 
 /** 拼接时间戳绕过 CDN 缓存，确保发布后能尽快读到新清单。 */
 function withCacheBuster(url, timestamp) {
@@ -48,6 +85,9 @@ class AutoUpdateController {
     manifestUrls,
     now = Date.now,
     allowUnpackaged = process.env.KARAOKE_UPDATE_ALLOW_UNPACKAGED === '1',
+    portable = Boolean(String(process.env.PORTABLE_EXECUTABLE_DIR || '').trim()),
+    prepareInstall,
+    quitDelayMs = 200,
   }) {
     this.app = app;
     this.ipcMain = ipcMain;
@@ -56,6 +96,9 @@ class AutoUpdateController {
     this.spawnImpl = spawnImpl;
     this.now = now;
     this.allowUnpackaged = allowUnpackaged;
+    this.portable = portable;
+    this.prepareInstall = prepareInstall;
+    this.quitDelayMs = quitDelayMs;
     this.fetchImpl = fetchImpl || ((...args) => require('electron').net.fetch(...args));
     const envUrl = String(process.env.KARAOKE_UPDATE_MANIFEST_URL || '').trim();
     this.manifestUrls = manifestUrls || (envUrl ? [envUrl, ...MANIFEST_URLS] : MANIFEST_URLS);
@@ -82,7 +125,14 @@ class AutoUpdateController {
   }
 
   get supported() {
+    // 便携版没有卸载/安装注册项，静默安装会落到默认目录并产生第二份安装，故不参与自更新。
+    if (this.portable) return false;
     return Boolean(this.app.isPackaged || this.allowUnpackaged);
+  }
+
+  /** 不支持更新时给出可读原因，便于界面与日志排查。 */
+  unsupportedReason() {
+    return this.portable ? '便携版不自动更新，请手动下载最新版本' : '当前为开发模式，不检查更新';
   }
 
   snapshot() {
@@ -156,7 +206,7 @@ class AutoUpdateController {
     if (this.busy) return this.snapshot();
     if (this.state.status === 'ready' || this.state.status === 'installing') return this.snapshot();
     if (!this.supported) {
-      this.update({ status: 'unsupported', error: '当前为开发模式，不检查更新' });
+      this.update({ status: 'unsupported', error: this.unsupportedReason() });
       return this.snapshot();
     }
     this.busy = true;
@@ -212,7 +262,7 @@ class AutoUpdateController {
   async download() {
     if (this.busy) return this.snapshot();
     if (!this.supported) {
-      this.update({ status: 'unsupported', error: '当前为开发模式，不支持自动更新' });
+      this.update({ status: 'unsupported', error: this.unsupportedReason() });
       return this.snapshot();
     }
     if (this.state.status !== 'available' || !this.installer) {
@@ -317,6 +367,28 @@ class AutoUpdateController {
     return this.snapshot();
   }
 
+  /** 安装前写入待确认记录；下次启动比对版本即可判断静默安装是否成功。 */
+  markPendingUpdate() {
+    try {
+      fs.writeFileSync(
+        pendingUpdatePath(this.app.getPath('userData')),
+        JSON.stringify({
+          target_version: this.manifest?.version || this.state.latest_version || '',
+          installer_name: path.basename(this.installerPath),
+          started_at: new Date(this.now()).toISOString(),
+        }),
+        'utf8',
+      );
+    } catch (error) {
+      console.error('[update] 写入待确认更新记录失败:', error.message);
+    }
+  }
+
+  /** 启动时发现上次更新未完成，恢复为错误状态供界面展示。 */
+  reportFailure(message) {
+    this.update({ status: 'error', error: message });
+  }
+
   install() {
     if (this.state.status !== 'ready' || !this.installerPath) return this.snapshot();
     if (!this.installerPath || !fs.existsSync(this.installerPath)) {
@@ -328,6 +400,9 @@ class AutoUpdateController {
       return this.snapshot();
     }
     try {
+      // 先同步终止本地 sidecar，避免安装器删除文件时后端进程仍占用
+      this.prepareInstall?.();
+      this.markPendingUpdate();
       // --updated 跳过“应用正在运行”提示，/S 静默安装，--force-run 安装后自动重启。
       const child = this.spawnImpl(
         this.installerPath,
@@ -336,6 +411,7 @@ class AutoUpdateController {
       );
       child.unref?.();
     } catch (error) {
+      clearPendingUpdate(this.app.getPath('userData'));
       this.update({
         status: 'error',
         error: `无法启动安装程序：${error instanceof Error ? error.message : String(error)}`,
@@ -343,7 +419,7 @@ class AutoUpdateController {
       return this.snapshot();
     }
     this.update({ status: 'installing', error: '' });
-    setTimeout(() => this.app.quit(), 800).unref?.();
+    setTimeout(() => this.app.quit(), this.quitDelayMs).unref?.();
     return this.snapshot();
   }
 
@@ -363,4 +439,9 @@ module.exports = {
   AutoUpdateController,
   CHECK_TIMEOUT_MS,
   CHANNELS,
+  PENDING_UPDATE_FILE,
+  clearPendingUpdate,
+  isUpdateFailure,
+  pendingUpdatePath,
+  readPendingUpdate,
 };

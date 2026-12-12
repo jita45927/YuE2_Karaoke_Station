@@ -9,7 +9,7 @@ const { findFreePort, waitForBackend } = require('./backendRuntime.cjs');
 const { terminateProcessTree } = require('./processTree.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 const { resolveUserDataPath } = require('./runtimePaths.cjs');
-const { AutoUpdateController } = require('./updateController.cjs');
+const { AutoUpdateController, clearPendingUpdate, isUpdateFailure, readPendingUpdate } = require('./updateController.cjs');
 const {
   SIDECAR_RESTART_DELAY_MS,
   SIDECAR_RESTART_LIMIT,
@@ -215,6 +215,32 @@ function failStartup(message) {
   console.error(message);
   dialog.showErrorBox('启动失败', message);
   app.quit();
+}
+
+/** 上次静默安装未生效时提示用户，避免“更新完仍是旧版本”没有任何反馈。 */
+function reportPendingUpdateFailure() {
+  const userDataPath = app.getPath('userData');
+  const pending = readPendingUpdate(userDataPath);
+  if (!pending) return;
+  clearPendingUpdate(userDataPath);
+  if (!isUpdateFailure(app.getVersion(), pending)) return;
+
+  const message = `更新到 ${pending.target_version} 未完成，已保留当前版本 ${app.getVersion()}。`;
+  updateController?.reportFailure(`${message}请重新检查更新，或手动下载最新安装包覆盖安装。`);
+  console.warn(`[update] ${message}`);
+  const show = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    void dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: '更新未完成',
+      message: '更新未完成，已保留当前版本',
+      detail: `${message}\n\n请点击顶栏「检查更新」重试；如果应用无法正常使用，请重新运行安装包覆盖安装。`,
+      buttons: ['知道了'],
+      noLink: true,
+    });
+  };
+  if (mainWindow?.isVisible()) show();
+  else mainWindow?.once('ready-to-show', show);
 }
 
 function stopSidecar() {
@@ -452,6 +478,8 @@ async function bootstrap() {
     ipcMain,
     getMainWindow: () => mainWindow,
     assertSender,
+    portable: Boolean(portableDir),
+    prepareInstall: () => stopSidecar(),
   });
   updateController.registerIpc();
 
@@ -468,6 +496,7 @@ async function bootstrap() {
   createWindow();
   desktopLyrics.setMainWindow(mainWindow);
   updateController.startAutoCheck();
+  reportPendingUpdateFailure();
 
   // 兜底：主窗口 15 秒内仍未就绪，也放行 splash 收尾
   const releaseTimer = setTimeout(markMainReady, 15000);

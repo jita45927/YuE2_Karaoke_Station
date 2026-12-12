@@ -1,8 +1,17 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 
-const { AutoUpdateController, CHANNELS } = require('../updateController.cjs');
+const {
+  AutoUpdateController,
+  CHANNELS,
+  clearPendingUpdate,
+  isUpdateFailure,
+  pendingUpdatePath,
+  readPendingUpdate,
+} = require('../updateController.cjs');
 
 const SHA256 = 'a'.repeat(64);
 
@@ -23,14 +32,26 @@ function manifest(overrides = {}) {
   };
 }
 
-function createHarness({ version = '1.0.0-dev.10', fetchImpl, isPackaged = true, manifestUrls } = {}) {
+function createHarness({
+  version = '1.0.0-dev.10',
+  fetchImpl,
+  isPackaged = true,
+  manifestUrls,
+  portable = false,
+  userDataDir,
+  spawnImpl,
+  prepareInstall,
+  quitDelayMs = 10,
+} = {}) {
   const handlers = new Map();
   const messages = [];
+  const userDataPath = userDataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'yue2-update-'));
+  let quitCount = 0;
   const app = {
     isPackaged,
     getVersion: () => version,
-    getPath: () => os.tmpdir(),
-    quit: () => {},
+    getPath: () => userDataPath,
+    quit: () => { quitCount += 1; },
   };
   const ipcMain = { handle: (channel, fn) => handlers.set(channel, fn) };
   const window = {
@@ -43,15 +64,18 @@ function createHarness({ version = '1.0.0-dev.10', fetchImpl, isPackaged = true,
     getMainWindow: () => window,
     assertSender: () => true,
     fetchImpl,
-    spawnImpl: () => {
+    spawnImpl: spawnImpl || (() => {
       throw new Error('测试中不应启动安装程序');
-    },
+    }),
+    prepareInstall,
+    quitDelayMs,
     manifestUrls: manifestUrls || ['https://gitee.com/manifest.json'],
     now: () => 12345,
     allowUnpackaged: false,
+    portable,
   });
   controller.registerIpc();
-  return { controller, handlers, messages };
+  return { controller, handlers, messages, userDataPath, quitCount: () => quitCount };
 }
 
 function okResponse(payload) {
@@ -111,6 +135,17 @@ test('开发模式不检查更新', async () => {
   assert.equal(state.status, 'unsupported');
 });
 
+test('便携版不参与自动更新，避免静默安装到默认目录产生第二份安装', async () => {
+  const { controller } = createHarness({
+    portable: true,
+    fetchImpl: async () => okResponse(manifest()),
+  });
+  assert.equal(controller.supported, false);
+  const state = await controller.check();
+  assert.equal(state.status, 'unsupported');
+  assert.match(state.error, /便携版/);
+});
+
 test('未发现更新时直接下载不会改变状态', async () => {
   const { controller } = createHarness({ fetchImpl: async () => okResponse(manifest()) });
   const state = await controller.download();
@@ -139,4 +174,73 @@ test('IPC 处理器返回当前状态', async () => {
   const state = await handlers.get(CHANNELS.getState)({});
   assert.equal(state.current_version, '1.0.0-dev.10');
   assert.equal(state.supported, true);
+});
+
+test('待确认更新记录可读写，并按版本判断安装是否失败', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yue2-pending-'));
+  assert.equal(readPendingUpdate(dir), null);
+  fs.writeFileSync(
+    pendingUpdatePath(dir),
+    JSON.stringify({ target_version: '1.0.0', installer_name: 'setup.exe' }),
+    'utf8',
+  );
+  const pending = readPendingUpdate(dir);
+  assert.equal(pending.target_version, '1.0.0');
+  assert.equal(isUpdateFailure('1.0.0-dev.16', pending), true);
+  assert.equal(isUpdateFailure('1.0.0', pending), false);
+  clearPendingUpdate(dir);
+  assert.equal(readPendingUpdate(dir), null);
+});
+
+test('启动安装前写入待确认记录、终止 sidecar 并退出应用', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yue2-install-'));
+  const installer = path.join(dir, 'setup.exe');
+  fs.writeFileSync(installer, 'stub');
+  let spawned = null;
+  let prepared = false;
+  const { controller, quitCount } = createHarness({
+    fetchImpl: async () => okResponse(manifest()),
+    prepareInstall: () => { prepared = true; },
+    spawnImpl: (file, args) => {
+      spawned = { file, args };
+      return { unref: () => {} };
+    },
+    userDataDir: dir,
+  });
+  await controller.check();
+  controller.state = { ...controller.state, status: 'ready' };
+  controller.manifest = { version: '1.0.0-dev.11' };
+  controller.installerPath = installer;
+
+  const state = controller.install();
+  assert.equal(state.status, 'installing');
+  assert.equal(prepared, true);
+  assert.equal(spawned.file, installer);
+  assert.deepEqual(spawned.args, ['--updated', '/S', '--force-run']);
+  assert.equal(readPendingUpdate(dir).target_version, '1.0.0-dev.11');
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(quitCount(), 1);
+});
+
+test('无法启动安装程序时清理待确认记录并保留应用', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yue2-install-fail-'));
+  const installer = path.join(dir, 'setup.exe');
+  fs.writeFileSync(installer, 'stub');
+  const { controller, quitCount } = createHarness({
+    fetchImpl: async () => okResponse(manifest()),
+    spawnImpl: () => { throw new Error('elevation required'); },
+    userDataDir: dir,
+  });
+  await controller.check();
+  controller.state = { ...controller.state, status: 'ready' };
+  controller.manifest = { version: '1.0.0-dev.11' };
+  controller.installerPath = installer;
+
+  const state = controller.install();
+  assert.equal(state.status, 'error');
+  assert.match(state.error, /无法启动安装程序/);
+  assert.equal(readPendingUpdate(dir), null);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(quitCount(), 0);
 });
