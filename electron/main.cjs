@@ -9,6 +9,7 @@ const { findFreePort, waitForBackend } = require('./backendRuntime.cjs');
 const { terminateProcessTree } = require('./processTree.cjs');
 const { attachLoadFailureHandlers } = require('./windowErrors.cjs');
 const { resolveUserDataPath } = require('./runtimePaths.cjs');
+const { AutoUpdateController } = require('./updateController.cjs');
 const {
   SIDECAR_RESTART_DELAY_MS,
   SIDECAR_RESTART_LIMIT,
@@ -86,6 +87,7 @@ if (app.isPackaged && !userDataOverride && portableDir) {
 let mainWindow = null;
 let splashWindow = null;
 let desktopLyrics = null;
+let updateController = null;
 let sidecar = null;
 let mainReady = false;
 let splashReadyResolve = null;
@@ -445,6 +447,14 @@ async function bootstrap() {
   });
   desktopLyrics.registerIpc();
 
+  updateController = new AutoUpdateController({
+    app,
+    ipcMain,
+    getMainWindow: () => mainWindow,
+    assertSender,
+  });
+  updateController.registerIpc();
+
   scheduleSplashFallback();
   createSplash();
   if (!startSidecar()) {
@@ -457,6 +467,7 @@ async function bootstrap() {
   }
   createWindow();
   desktopLyrics.setMainWindow(mainWindow);
+  updateController.startAutoCheck();
 
   // 兜底：主窗口 15 秒内仍未就绪，也放行 splash 收尾
   const releaseTimer = setTimeout(markMainReady, 15000);

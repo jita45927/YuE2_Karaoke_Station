@@ -12,6 +12,7 @@
   import PlayerControls from './lib/PlayerControls.svelte';
   import HelpDialog from './lib/HelpDialog.svelte';
   import ServiceSettingsDialog from './lib/ServiceSettingsDialog.svelte';
+  import UpdateDialog from './lib/UpdateDialog.svelte';
   import { getDesktopLyricsBridge, syncDesktopLyrics } from './lib/desktopLyrics.ts';
   import { getBackendUrl, JSON_HEADERS, responseError } from './lib/playerApi.ts';
   import {
@@ -32,12 +33,14 @@
     startLibrarySync,
     togglePlayback,
   } from './lib/playerStore.ts';
-  import type { HealthResponse, LyricsState, PlaybackState } from './lib/types';
+  import type { HealthResponse, LyricsState, PlaybackState, UpdateState } from './lib/types';
 
   let serviceState: 'connecting' | 'online' | 'offline' = 'connecting';
   let backendOfflineMessage = '';
   let settingsOpen = false;
   let helpOpen = false;
+  let updateDialogOpen = false;
+  let updateState: UpdateState | null = null;
   let themeMenuOpen = false;
   let accentTheme: AccentThemeId = readStoredAccentTheme();
   let localEngineRunning = false;
@@ -140,6 +143,19 @@
     let checking = false;
     const desktopBridge = getDesktopLyricsBridge();
     desktopSyncActive = Boolean(desktopBridge);
+    // 自动更新：主进程负责检查/下载，渲染层只展示状态并触发操作
+    const updateBridge = window.karaoke?.update;
+    let stopUpdateStatus = () => {};
+    if (updateBridge) {
+      stopUpdateStatus = updateBridge.onStatus((next) => { updateState = next; });
+      void updateBridge.getState()
+        .then((next) => {
+          if (active) updateState = next;
+        })
+        .catch(() => {
+          // 更新状态读取失败不影响主界面
+        });
+    }
     let lyricsTicker: ReturnType<typeof setInterval> | null = null;
     let desktopVisible = false;
     let desktopVisibilityKnown = false;
@@ -239,6 +255,7 @@
       stopLyricsTicker();
       stopDesktopSettings();
       stopLibrarySync();
+      stopUpdateStatus();
       stopDesktopToggle?.();
       stopBackendStatus?.();
       desktopSyncQueue = desktopSyncQueue.then(async () => {
@@ -311,6 +328,37 @@
         {serviceState === 'online' ? '本机服务已连接' : serviceState === 'offline' ? '本机服务未连接' : '正在连接本机服务'}
       </div>
       <DesktopLyricsToggle />
+      {#if updateState?.supported}
+        {#if updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'ready'}
+          <button
+            type="button"
+            class="update-badge"
+            title="查看更新详情"
+            on:click={() => { updateDialogOpen = true; }}
+          >
+            <span class="update-dot" aria-hidden="true"></span>
+            {#if updateState.status === 'downloading'}
+              {updateState.progress.percent === null ? '下载中…' : `下载中 ${updateState.progress.percent}%`}
+            {:else if updateState.status === 'ready'}
+              更新可安装
+            {:else}
+              发现新版本 {updateState.latest_version}
+            {/if}
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="settings-button update-check-button"
+          aria-label="检查更新"
+          title="检查更新"
+          on:click={() => { updateDialogOpen = true; void window.karaoke?.update?.check(); }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M20 12a8 8 0 1 1-2.34-5.66" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <path d="M20 4v6h-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      {/if}
       <div class="accent-picker">
         <button
           type="button"
@@ -411,6 +459,10 @@
   <HelpDialog on:close={() => { helpOpen = false; }} />
 {/if}
 
+{#if updateDialogOpen}
+  <UpdateDialog state={updateState} on:close={() => { updateDialogOpen = false; }} />
+{/if}
+
 <style>
   .backend-alert {    display: flex;
     align-items: center;
@@ -456,6 +508,33 @@
     background: rgba(var(--accent-rgb), .08);
   }
   .help-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .update-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border: 1px solid rgba(var(--accent-rgb), .45);
+    border-radius: 999px;
+    color: var(--accent);
+    background: rgba(var(--accent-rgb), .1);
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .update-badge:hover {
+    background: rgba(var(--accent-rgb), .18);
+  }
+  .update-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .25);
+  }
+  .update-check-button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }

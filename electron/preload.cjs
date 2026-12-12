@@ -22,6 +22,19 @@ const desktopLyrics = Object.freeze({
   },
 });
 
+const updates = Object.freeze({
+  getState: () => ipcRenderer.invoke('update:get-state'),
+  check: () => ipcRenderer.invoke('update:check'),
+  download: () => ipcRenderer.invoke('update:download'),
+  install: () => ipcRenderer.invoke('update:install'),
+  onStatus: (callback) => {
+    if (typeof callback !== 'function') throw new TypeError('callback 必须是函数');
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('update:status', listener);
+    return () => ipcRenderer.removeListener('update:status', listener);
+  },
+});
+
 contextBridge.exposeInMainWorld('karaoke', Object.freeze({
   getRuntimeInfo: () => ipcRenderer.invoke('app:get-runtime-info'),
   onBackendStatus: (callback) => {
@@ -31,4 +44,5 @@ contextBridge.exposeInMainWorld('karaoke', Object.freeze({
     return () => ipcRenderer.removeListener('backend:status', listener);
   },
   desktopLyrics,
+  update: updates,
 }));

@@ -469,8 +469,50 @@ export interface BackendStatus {
   message?: string;
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'unsupported'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'installing'
+  | 'error';
+
+export interface UpdateProgress {
+  received: number;
+  total: number;
+  percent: number | null;
+}
+
+export interface UpdateState {
+  status: UpdateStatus;
+  /** 开发态通常为 false，界面据此隐藏更新入口 */
+  supported: boolean;
+  current_version: string;
+  latest_version: string | null;
+  notes: string;
+  released_at: string;
+  installer_name: string;
+  installer_size: number;
+  source: string;
+  error: string;
+  progress: UpdateProgress;
+}
+
+export interface DesktopUpdateBridge {
+  getState(): Promise<UpdateState>;
+  check(): Promise<UpdateState>;
+  download(): Promise<UpdateState>;
+  install(): Promise<UpdateState>;
+  onStatus(callback: (state: UpdateState) => void): () => void;
+}
+
 export interface DesktopBridge {
   getRuntimeInfo(): Promise<DesktopRuntimeInfo>;
   onBackendStatus(callback: (status: BackendStatus) => void): () => void;
   desktopLyrics: DesktopLyricsBridge;
+  /** 旧版本预加载脚本没有该字段，调用前需判空 */
+  update?: DesktopUpdateBridge;
 }
